@@ -410,15 +410,41 @@ void PathTraceRays()
             }
 #endif // SHARC_QUERY
 
+            // Bounce order keeps the material (OpenPBRData pbr, dozens of floats) dead across the shadow
+            // ray: everything that reads it -- emission, the unshadowed light evaluation, the BSDF sample
+            // for the next ray -- runs first, and the shadow ray is traced last. With pbr live across it,
+            // that TraceRay was the shader's register peak (126 -> 16 warps/SM).
+            // Same semantics as the previous order: emission and the BSDF sample are skipped on the last
+            // bounce, NEE is weighted by the throughput before roulette, SharcUpdateHit sees this hit's
+            // full radiance (NEE included) and runs before the roulette / absorption breaks take effect.
+            const bool lastBounce = bounce > BOUNCES_MAX; // terminate early on the last bounce (no BSDF sample)
+
+#if !(SHARC_UPDATE && SHARC_SEPARATE_EMISSIVE)
+            if (!lastBounce)
+            {
+#ifndef SHARC_UPDATE // == SHARC_QUERY
+                // The primary surface's own emission is direct light, like the NEE: sampleRadiance
+                // becomes the ReSTIR GI sample, reprojected and shared between pixels, which would drag
+                // the emitter's colour across the screen whenever the camera or the object moves.
+                if (bounce == 0)
+                    accumulatedSampleData.radiance += pbr.emission;
+                else
+#endif
+                    sampleRadiance += pbr.emission * throughput;
+            }
+#endif
+
+            // Direct light (next event estimation): one light, evaluated unshadowed here
+            float3 neeRadiance = 0.0f;      // already weighted by the current throughput (not on bounce 0)
+            float3 neeDirection = 0.0f;
+            float neeDistance = 0.0f;
+            bool neeShadowRay = false;
             if (rtParameters.enableLighting)
             {
-                // Evaluate direct light (next event estimation), start by sampling one light
                 HLSL::Light light;
                 float lightWeight;
-
                 if (SampleLightRIS(rngState, hitPos, geometryNormal, light, lightWeight, AccelerationStructure))
                 {
-                    // Prepare data needed to evaluate the light
                     float3 incidentVector;
                     float lightDistance;
                     float irradiance;
@@ -429,92 +455,93 @@ void PathTraceRays()
                     irradiance *= lightFalloff;
                     float3 vectorToLight = -incidentVector;
 
-                    // Cast shadow ray towards the selected light
-                    float3 lightVisibility = light.castShadow ? CastShadowRay(AccelerationStructure, hitPos, geometryNormal, vectorToLight, lightDistance) : float3(1, 1, 1);
-                    if (any(lightVisibility > 0.0f))
-                    {
-                        // If light is not in shadow, evaluate BRDF and accumulate its contribution into radiance
-                        // This is an entry point for evaluation of all other BRDFs based on selected configuration (for direct light)
-                        float3 lightContribution = light.color.xyz * irradiance * lightWeight * lightVisibility;
-                        // Directional lights are defined at the top of the atmosphere (as the sky is)
-                        if (light.type == HLSL::LightType::Directional && viewContext.atmosphere.transmittanceLUT != HLSL::invalidUINT)
-                            lightContribution *= SampleTransmittance(viewContext.atmosphere, AtmospherePosition(viewContext.atmosphere, hitPos), vectorToLight);
-                        float bsdfPdf;
-                        lightContribution *= OpenPBREval(pbr, vectorToLight, bsdfPdf);
+                    float3 lightContribution = light.color.xyz * irradiance * lightWeight;
+                    // Directional lights are defined at the top of the atmosphere (as the sky is)
+                    if (light.type == HLSL::LightType::Directional && viewContext.atmosphere.transmittanceLUT != HLSL::invalidUINT)
+                        lightContribution *= SampleTransmittance(viewContext.atmosphere, AtmospherePosition(viewContext.atmosphere, hitPos), vectorToLight);
+                    float bsdfPdf;
+                    lightContribution *= OpenPBREval(pbr, vectorToLight, bsdfPdf);
+#ifndef SHARC_UPDATE // bounce 0 goes to accumulatedSampleData, unweighted
+                    if (bounce != 0)
+#endif
+                        lightContribution *= throughput;
 
-#ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
-                        if (bounce == 0)
-                            accumulatedSampleData.radiance += lightContribution; // direct light (UpdateSampleData is a plain +=)
-                        else
-#endif // !(SHARC_UPDATE)
-                            sampleRadiance += lightContribution * throughput;
+                    if (any(lightContribution > 0.0f)) // also skips the shadow ray where the BSDF is black
+                    {
+                        neeRadiance = lightContribution;
+                        neeShadowRay = light.castShadow;
+                        neeDirection = vectorToLight;
+                        neeDistance = lightDistance;
                     }
                 }
             }
 
-            // Terminate the loop early on the last bounce (we don't need to sample the BRDF)
-            //if (bounce > rtParameters.bouncesMax)
-            if(bounce > BOUNCES_MAX)
+            // Russian roulette and the BSDF sample for the next ray: decided now, the path only stops
+            // after the shadow ray (continuePath)
+            bool continuePath = !lastBounce;
+            if (continuePath && rtParameters.enableRussianRoulette && (bounce > BOUNCES_MIN))
             {
-                break;
+                float rrProbability = min(0.95f, luminance(throughput));
+                if (rrProbability < RNG(rngState))
+                    continuePath = false;
+                else
+                    throughput /= rrProbability;
+            }
+            if (continuePath)
+            {
+                float3 bsdfWeight;
+                float bsdfPdf;
+                uint bsdfFlags;
+                float lobeRoughness;
+                float3 nextDirection;
+                if (!OpenPBRSample(pbr, float3(RNG(rngState), RNG(rngState), RNG(rngState)), nextDirection, bsdfWeight, bsdfPdf, bsdfFlags, lobeRoughness))
+                    continuePath = false; // the sample was absorbed
+                else
+                {
+                    bool transition = (bsdfFlags & OpenPBRSampleTransmission) != 0;
+                    // a reflection the shading normal sent under the triangle: lost
+                    if (!transition && dot(geometryNormal, nextDirection) <= 0.0f)
+                        continuePath = false;
+                    else
+                    {
+                        // The lobe picked off the primary surface decides whether the bounce-1 hit distance
+                        // recorded above counts as a specular hit distance for DLSS-RR.
+                        if (bounce == 0)
+                            isDiffusePath = (bsdfFlags & OpenPBRSampleGlossy) == 0;
+#ifndef SHARC_UPDATE // == SHARC_QUERY
+                        materialRoughnessPrev += lobeRoughness;
+#endif
+                        ray.Direction = nextDirection;
+                        // Transmission requires the ray offset to go in the opposite direction
+                        ray.Origin = OffsetRay(hitPos, transition ? -geometryNormal : geometryNormal);
+                        // inside a closed medium the back faces are the ones to hit
+                        if (bsdfFlags & OpenPBRSampleCrossesMedium)
+                            internalRay = !internalRay;
+                        throughput *= bsdfWeight;
+                    }
+                }
             }
 
-#if !(SHARC_UPDATE && SHARC_SEPARATE_EMISSIVE)
-#ifndef SHARC_UPDATE // == SHARC_QUERY
-            // The primary surface's own emission is direct light, like the NEE above: sampleRadiance
-            // becomes the ReSTIR GI sample, reprojected and shared between pixels, which would drag
-            // the emitter's colour across the screen whenever the camera or the object moves.
-            if (bounce == 0)
-                accumulatedSampleData.radiance += pbr.emission;
-            else
-#endif
-                sampleRadiance += pbr.emission * throughput;
-#endif
+            // pbr is dead from here on: the shadow ray
+            if (any(neeRadiance > 0.0f))
+            {
+                float3 lightVisibility = neeShadowRay ? CastShadowRay(AccelerationStructure, hitPos, geometryNormal, neeDirection, neeDistance) : float3(1, 1, 1);
+#ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
+                if (bounce == 0)
+                    accumulatedSampleData.radiance += neeRadiance * lightVisibility; // direct light (UpdateSampleData is a plain +=)
+                else
+#endif // !(SHARC_UPDATE)
+                    sampleRadiance += neeRadiance * lightVisibility;
+            }
+
+            if (lastBounce)
+                break;
 
             if (!SharcUpdateHit(sharcParameters, sharcState, sharcHitData, sampleRadiance, RNG(rngState)))
                 break;
 
-            // Russian roulette
-            if (rtParameters.enableRussianRoulette && (bounce > BOUNCES_MIN))
-            {
-                float rrProbability = min(0.95f, luminance(throughput));
-                const bool terminate = (rrProbability < RNG(rngState));
-                if (terminate)
-                    break;
-                else
-                    throughput /= rrProbability;
-            }
-
-            // Sample the BSDF for the next ray
-            float3 bsdfWeight;
-            float bsdfPdf;
-            uint bsdfFlags;
-            float lobeRoughness;
-            if (!OpenPBRSample(pbr, float3(RNG(rngState), RNG(rngState), RNG(rngState)), ray.Direction, bsdfWeight, bsdfPdf, bsdfFlags, lobeRoughness))
-                break; // the sample was absorbed
-
-            bool transition = (bsdfFlags & OpenPBRSampleTransmission) != 0;
-            // a reflection the shading normal sent under the triangle: lost
-            if (!transition && dot(geometryNormal, ray.Direction) <= 0.0f)
+            if (!continuePath)
                 break;
-
-            // The lobe picked off the primary surface decides whether the bounce-1 hit distance
-            // recorded above counts as a specular hit distance for DLSS-RR.
-            if (bounce == 0)
-                isDiffusePath = (bsdfFlags & OpenPBRSampleGlossy) == 0;
-
-//#if SHARC_QUERY
-#ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
-            materialRoughnessPrev += lobeRoughness;
-#endif // SHARC_QUERY
-
-            // Transmission requires the ray offset to go in the opposite direction
-            ray.Origin = OffsetRay(hitPos, transition ? -geometryNormal : geometryNormal);
-            // inside a closed medium the back faces are the ones to hit
-            if (bsdfFlags & OpenPBRSampleCrossesMedium)
-                internalRay = !internalRay;
-
-            throughput *= bsdfWeight;
 
             SharcSetThroughput(sharcState, throughput);
             if (!isUpdatePass && luminance(throughput) < rtParameters.throughputThreshold * 0.00001f)
