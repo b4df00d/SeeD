@@ -19,7 +19,6 @@ public:
         uint storageIndex = ~0u; // this asset's key in the storage above -- needed to erase it (see TextureStorage::Release)
         uint lastGetFrameCount = 0;
     };
-    static AssetLibrary* instance;
     // https://www.youtube.com/watch?v=cGB3wT0U5Ao&ab_channel=CppCon
     // used Open Addressing Hash Map ?
     // plf::colony ?
@@ -54,10 +53,9 @@ public:
     void On()
     {
         ZoneScoped;
-        instance = this;
         for (uint i = 0; i < FRAMEBUFFERING; i++)
         {
-            commandBuffer.Get(i).On(GPU::instance->graphicQueue, name); // not copyQueue: BLAS builds need it. Not compute: the frame-start passes waiting on it are on graphics (see Renderer.h)
+            commandBuffer.Get(i).On(gpu.graphicQueue, name); // not copyQueue: BLAS builds need it. Not compute: the frame-start passes waiting on it are on graphics (see Renderer.h)
         }
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -76,7 +74,6 @@ public:
         map.clear();
         assetsAlive.clear();
         loadingRequest.clear();
-        instance = nullptr;
     }
 
     void Open()
@@ -98,14 +95,14 @@ public:
 #ifdef USE_PIX
         PIXBeginEvent(commandBuffer->cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name), name);
 #endif
-        Profiler::instance->StartProfile(commandBuffer.Get(), name);
+        profiler.StartProfile(commandBuffer.Get(), name);
     }
 
     void Close()
     {
         ZoneScoped;
 
-        Profiler::instance->EndProfile(commandBuffer.Get());
+        profiler.EndProfile(commandBuffer.Get());
 #ifdef USE_PIX
         PIXEndEvent(commandBuffer->cmd);
 #endif
@@ -151,7 +148,7 @@ public:
                 {
                     if (item.type == AssetLibrary::AssetType::texture)
                     {
-                        TextureStorage::instance->Release(item.storageIndex);
+                        textureStorage.Release(item.storageIndex);
                         item.data = nullptr;
                         item.storageIndex = ~0u;
                         assetsAlive[i] = assetsAlive.back();
@@ -217,7 +214,7 @@ public:
         if (it == map.end() || it->second.data == nullptr)
             return;
         if (it->second.type == AssetType::texture)
-            TextureStorage::instance->Release(it->second.storageIndex);
+            textureStorage.Release(it->second.storageIndex);
         it->second.data = nullptr;
         it->second.storageIndex = ~0u;
         it->second.lastGetFrameCount = 0;
@@ -339,7 +336,7 @@ public:
         return "";
     }
 };
-AssetLibrary* AssetLibrary::instance = nullptr;
+AssetLibrary assetLibrary;
 
 #include <wincodec.h>
 //#include "../../Third/DirectXTex-main/WICTextureLoader/WICTextureLoader12.h"
@@ -376,7 +373,6 @@ inline bool LoadImageFromDisk(String path, DirectX::ScratchImage& imageOut, Dire
 class TextureLoader
 {
 public:
-    static TextureLoader* instance;
     IWICImagingFactory* wicFactory = NULL;
     IDStorageFactory* factory;
     IDStorageCompressionCodec* compression;
@@ -394,7 +390,6 @@ public:
     void On()
     {
 		ZoneScoped;
-        instance = this;
         HRESULT hr;
         CoInitialize(NULL);// Initialize the COM library
         hr = CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory));// create the WIC factory
@@ -410,7 +405,7 @@ public:
         queueDesc.Capacity = DSTORAGE_MAX_QUEUE_CAPACITY;
         queueDesc.Priority = DSTORAGE_PRIORITY_NORMAL;
         queueDesc.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
-        queueDesc.Device = GPU::instance->device;
+        queueDesc.Device = gpu.device;
 
         hr = factory->CreateQueue(&queueDesc, IID_PPV_ARGS(&queue));
     }
@@ -422,7 +417,6 @@ public:
         queue->Release();
         compression->Release();
         factory->Release();
-        instance = nullptr;
     }
 
     Resource Read(String path, String name)
@@ -601,7 +595,7 @@ public:
 
     String CacheVersionPath(assetID id)
     {
-        return std::format("{}{}.texver", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        return std::format("{}{}.texver", assetLibrary.assetsPath.c_str(), id.hash);
     }
 
     assetID IsCached(String name)
@@ -610,7 +604,7 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.tex", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
 
         std::ifstream fin(path, std::ios::binary);
         if (fin.is_open())
@@ -619,7 +613,7 @@ public:
 
             // Rebuild a stale entry when its source is at hand: written by an older import
             // pipeline, or the source image changed since. Without a source, keep what we have.
-            String source = AssetLibrary::instance->FindInImportPath(name);
+            String source = assetLibrary.FindInImportPath(name);
             if (!source.empty())
             {
                 uint32_t version = 0;
@@ -637,7 +631,7 @@ public:
                     return assetID::Invalid;
                 }
             }
-            return AssetLibrary::instance->Add(path, name, id);
+            return assetLibrary.Add(path, name, id);
             //return id;
         }
         return assetID::Invalid;
@@ -656,14 +650,14 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.dds", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.dds", assetLibrary.assetsPath.c_str(), id.hash);
 
-        String originalPath = AssetLibrary::instance->FindInImportPath(name);
+        String originalPath = assetLibrary.FindInImportPath(name);
         if (originalPath.empty())
         {
             if (logMisses)
                 IOs::Log("  texture '{}': no file with that name under import path '{}' (lookup is by file "
-                         "name only, case-insensitive)", name.c_str(), AssetLibrary::instance->importPath.c_str());
+                         "name only, case-insensitive)", name.c_str(), assetLibrary.importPath.c_str());
             return assetID::Invalid;
         }
 
@@ -754,7 +748,7 @@ public:
         UINT64 subresourceTotalByteCount = 0;
 
         // Determine layout for disk.
-        GPU::instance->device->GetCopyableFootprints(&resourceDesc
+        gpu.device->GetCopyableFootprints(&resourceDesc
             , 0, subresourceCount
             , 0, &subresourceFootprints[0]
             , &subresourceRowsCount[0]
@@ -794,14 +788,14 @@ public:
         }
 
         HANDLE metadataFileHandle = INVALID_HANDLE_VALUE;
-        path = std::format("{}{}.meta", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.meta", assetLibrary.assetsPath.c_str(), id.hash);
         if (!CreateFileOnDisk(path.ToWString().c_str(), &metadataFileHandle))
         {
             return assetID::Invalid;
         }
 
         HANDLE texturedataFileHandle = INVALID_HANDLE_VALUE;
-        path = std::format("{}{}.tex", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
         if (!CreateFileOnDisk(path.ToWString().c_str(), &texturedataFileHandle))
         {
             return assetID::Invalid;
@@ -874,8 +868,8 @@ public:
             ver.write((const char*)&TextureCacheVersion, sizeof(TextureCacheVersion));
         }
 
-        path = std::format("{}{}.tex", AssetLibrary::instance->assetsPath.c_str(), id.hash);
-        return AssetLibrary::instance->Add(path, name, id);
+        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
+        return assetLibrary.Add(path, name, id);
     }
 
     // Generic "import this file (by name, resolved via FindInImportPath) as a texture asset"
@@ -900,13 +894,12 @@ public:
         return Components::Handle<Components::Texture>{ ent };
     }
 };
-TextureLoader* TextureLoader::instance = nullptr;
+TextureLoader textureLoader;
 
 #include "../../Third/meshoptimizer-master/src/meshoptimizer.h"
 class MeshLoader
 {
 public:
-    static MeshLoader* instance;
 
     struct MeshOriginal
     {
@@ -918,13 +911,11 @@ public:
 	void On()
 	{
 		ZoneScoped;
-        instance = this;
 	}
 
 	void Off()
 	{
 		ZoneScoped;
-        instance = nullptr;
 	}
 
     static const uint32_t MeshFileMagic = 0x4853454D;   // 'MESH'
@@ -975,7 +966,7 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.mesh", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.mesh", assetLibrary.assetsPath.c_str(), id.hash);
 
         // Import always rebuilds the cache entry. A previous {hash}.omm sidecar is indexed by the
         // old triangles: drop it, the import-time bake rewrites it if this mesh still needs one.
@@ -1007,7 +998,7 @@ public:
             fout.close();
         }
 
-        String metaPath = std::format("{}{}.meta", AssetLibrary::instance->assetsPath.c_str(), id.hash);
+        String metaPath = std::format("{}{}.meta", assetLibrary.assetsPath.c_str(), id.hash);
         std::ofstream meta(metaPath, std::ios::binary);
         if (meta.is_open())
         {
@@ -1019,8 +1010,8 @@ public:
             meta.close();
         }
 
-        AssetLibrary::instance->Add(path, name, id);
-        AssetLibrary::instance->DropResident(id); // already streamed in this session -> reload the new geometry
+        assetLibrary.Add(path, name, id);
+        assetLibrary.DropResident(id); // already streamed in this session -> reload the new geometry
         return id;
     }
 
@@ -1249,7 +1240,7 @@ public:
         return Components::Handle<Components::Mesh>{ ent };
     }
 };
-MeshLoader* MeshLoader::instance = nullptr;
+MeshLoader meshLoader;
 
 #include "../../Third/assimp-master/include/assimp/Importer.hpp"
 #include "../../Third/assimp-master/include/assimp/Exporter.hpp"
@@ -1491,7 +1482,7 @@ namespace OMMBake
             omm::DestroyBaker(baker);
         }
 
-        MeshLoader::instance->WriteOMM(meshPath, ommData);
+        meshLoader.WriteOMM(meshPath, ommData);
 
         // one greppable line per bake, to calibrate maxWorkloadSize on real imports
         IOs::Log("OMM bake: {} | tris={} tex={}x{} (src {}x{}) estWorkload={} budget={} prep={:.1f}ms bake={:.1f}ms micromaps={} arrayData={}KB -> {}",
@@ -1516,15 +1507,12 @@ class SceneLoader
     uint meshCount = 2; // std mesh(containing lods) + rtmesh
 
 public:
-    static SceneLoader* instance;
     void On()
     {
-        instance = this;
     }
 
     void Off()
     {
-        instance = nullptr;
     }
 
     void Load(String path)
@@ -1774,11 +1762,11 @@ public:
                 assetID idRT = assetID::Invalid;
                 if (originalMesh.indices.size() != 0)
                 {
-                    MeshData mesh = MeshLoader::instance->Process(originalMesh, 0, 3);
-                    id = MeshLoader::instance->Write(mesh, std::format("{}{}", m->mName.C_Str(), i));
+                    MeshData mesh = meshLoader.Process(originalMesh, 0, 3);
+                    id = meshLoader.Write(mesh, std::format("{}{}", m->mName.C_Str(), i));
 
-                    MeshData meshRT = MeshLoader::instance->Process(originalMesh, 2, 2);
-                    idRT = MeshLoader::instance->Write(meshRT, std::format("{}{}_RTMesh", m->mName.C_Str(), i));
+                    MeshData meshRT = meshLoader.Process(originalMesh, 2, 2);
+                    idRT = meshLoader.Write(meshRT, std::format("{}{}_RTMesh", m->mName.C_Str(), i));
 
                     BakeOMM(_scene, m, mesh, id);
                 }
@@ -1818,7 +1806,7 @@ public:
         String exts[] = { "jpg", "jpeg", "tif", "png" };
         while (true)
         {
-            String originalPath = AssetLibrary::instance->FindInImportPath(texName);
+            String originalPath = assetLibrary.FindInImportPath(texName);
             if (originalPath.size() > 0 && LoadImageFromDisk(originalPath, imageOut))
             {
                 texNameOut = texName;
@@ -1862,7 +1850,7 @@ public:
         if (!LoadAlbedoImageForOMM(mat, texName, image))
             return;
 
-        String meshPath = std::format("{}{}.mesh", AssetLibrary::instance->assetsPath.c_str(), meshId.hash);
+        String meshPath = std::format("{}{}.mesh", assetLibrary.assetsPath.c_str(), meshId.hash);
         OMMBake::BakeAndWrite(std::move(image), std::hash<std::string>{}(texName), mesh, meshPath);
     }
 
@@ -1924,9 +1912,9 @@ public:
             {
                 // if the texture is found id should stay the same
                 // if not it will be assetID::invalid
-                id = TextureLoader::instance->IsCached(texName);
+                id = textureLoader.IsCached(texName);
                 if(id == assetID::Invalid)
-                    id = TextureLoader::instance->Write(texName, extensionTested == 0);
+                    id = textureLoader.Write(texName, extensionTested == 0);
 
                 if (id != assetID::Invalid)
                 {
@@ -1990,13 +1978,13 @@ public:
         World::Entity shader;
         shader.Make(Components::Shader::mask);
         auto& shaderCmp = shader.Get<Components::Shader>();
-        shaderCmp.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+        shaderCmp.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
         strcpy_s(shaderCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
 
         World::Entity shaderCutout;
         shaderCutout.Make(Components::Shader::mask);
         auto& shaderCutoutCmp = shaderCutout.Get<Components::Shader>();
-        shaderCutoutCmp.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
+        shaderCutoutCmp.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
         strcpy_s(shaderCutoutCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultGCutout");
 
         IOs::Log("  materials : {}", _scene->mNumMaterials);
@@ -2276,14 +2264,18 @@ public:
         }
     }
 };
-SceneLoader* SceneLoader::instance = nullptr;
+SceneLoader sceneLoader;
 
-// TODO : find a better way to avoid this forward declared stuff
-// Declared in Main.cpp ahead of World.h, so World::Load can dispatch to the importer.
-void ImportSceneFile(String path)
+// Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
+// (gltf / glb / fbx ...) goes through the importer.
+World::LoadResult LoadScene(String path)
 {
-    if (SceneLoader::instance)
-        SceneLoader::instance->Load(path);
+    if (World::IsWorldFile(path))
+        return world.Load(path);
+    sceneLoader.Load(path);
+    World::LoadResult result;
+    result.imported = true;
+    return result;
 }
 
 #include <deque>
@@ -2297,14 +2289,12 @@ void ImportSceneFile(String path)
 class OMMBaker
 {
 public:
-    static OMMBaker* instance;
 
     void On()
     {
-        instance = this;
         // populate AssetLibrary's lazy import-file map now, on the main thread: afterwards
         // FindInImportPath is read-only and safe to call from the worker
-        AssetLibrary::instance->FindInImportPath("");
+        assetLibrary.FindInImportPath("");
     }
 
     void Off()
@@ -2312,7 +2302,6 @@ public:
         stop = true;
         if (worker.joinable())
             worker.join();
-        instance = nullptr;
     }
 
     // called from the editor UI (main thread): resolve everything that touches the world
@@ -2328,14 +2317,14 @@ public:
             return;
         }
         assetID meshId = instanceCmp.mesh.Get().id;
-        if (!AssetLibrary::instance->map.contains(meshId))
+        if (!assetLibrary.map.contains(meshId))
         {
             IOs::Log("bake OMM: mesh is not in the asset library");
             return;
         }
 
         Request req;
-        req.meshPath = AssetLibrary::instance->GetPath(meshId);
+        req.meshPath = assetLibrary.GetPath(meshId);
         req.texName = World::Entity(materialCmp.baseColorTexture).Get<Components::Name>().name;
         IOs::Log("bake OMM: queued {} <- {}", req.meshPath.c_str(), req.texName.c_str());
 
@@ -2373,7 +2362,7 @@ private:
                 continue;
             }
 
-            String srcPath = AssetLibrary::instance->FindInImportPath(req.texName);
+            String srcPath = assetLibrary.FindInImportPath(req.texName);
             if (srcPath.size() == 0)
             {
                 IOs::Log("bake OMM: source image not found for {}", req.texName.c_str());
@@ -2385,7 +2374,7 @@ private:
                 IOs::Log("bake OMM: failed to load {}", srcPath.c_str());
                 continue;
             }
-            MeshData mesh = MeshLoader::instance->Read(req.meshPath);
+            MeshData mesh = meshLoader.Read(req.meshPath);
             if (mesh.vertices.size() == 0 || mesh.LODs.size() == 0)
                 continue;
             OMMBake::BakeAndWrite(std::move(image), std::hash<std::string>{}(req.texName), mesh, req.meshPath);
@@ -2397,7 +2386,7 @@ private:
     std::mutex lock;
     std::deque<Request> queue;
 };
-OMMBaker* OMMBaker::instance = nullptr;
+OMMBaker ommBakeQueue;
 
 namespace Components
 {
@@ -2409,8 +2398,8 @@ namespace Components
 
         Instance* instance = (Instance*)p;
         ImGui::Spacing();
-        if (OMMBaker::instance != nullptr && ImGui::Button("bake OMM"))
-            OMMBaker::instance->RequestBake(*instance);
+        if (ImGui::Button("bake OMM"))
+            ommBakeQueue.RequestBake(*instance);
     }
 }
 
@@ -2436,7 +2425,6 @@ struct ReflectionStats
 // keyed by render-pass zone name (see Profiler), written by WriteCsv().
 struct ShaderStatsCollector
 {
-    static ShaderStatsCollector* instance;
 
     struct Stage
     {
@@ -2563,30 +2551,27 @@ struct ShaderStatsCollector
 
         f << "#PASSES\n";
         f << "zone,queue,gpu_ms_avg,gpu_ms_min,gpu_ms_max\n";
-        if (Profiler::instance != nullptr)
+        const char* qn[3] = { "graphic", "compute", "copy" };
+        for (uint q = 0; q < 3; q++)
         {
-            const char* qn[3] = { "graphic", "compute", "copy" };
-            for (uint q = 0; q < 3; q++)
+            for (auto& e : profiler.queueProfile[q].entries)
             {
-                for (auto& e : Profiler::instance->queueProfile[q].entries)
+                if (e.name == nullptr || e.name[0] == '\0') continue;
+                double avg = 0, mn = 0, mx = 0;
+                int n = 0;
+                for (uint s = 0; s < Profiler::ProfileData::FilterSize; s++)
                 {
-                    if (e.name == nullptr || e.name[0] == '\0') continue;
-                    double avg = 0, mn = 0, mx = 0;
-                    int n = 0;
-                    for (uint s = 0; s < Profiler::ProfileData::FilterSize; s++)
+                    double t = e.TimeSamples[s];
+                    if (t > 0.0)
                     {
-                        double t = e.TimeSamples[s];
-                        if (t > 0.0)
-                        {
-                            if (n == 0) { mn = t; mx = t; }
-                            else { mn = std::min(mn, t); mx = std::max(mx, t); }
-                            avg += t;
-                            n++;
-                        }
+                        if (n == 0) { mn = t; mx = t; }
+                        else { mn = std::min(mn, t); mx = std::max(mx, t); }
+                        avg += t;
+                        n++;
                     }
-                    if (n > 0) avg /= n;
-                    f << e.name << "," << qn[q] << "," << avg << "," << mn << "," << mx << "\n";
                 }
+                if (n > 0) avg /= n;
+                f << e.name << "," << qn[q] << "," << avg << "," << mn << "," << mx << "\n";
             }
         }
 
@@ -2601,11 +2586,11 @@ struct ShaderStatsCollector
         // optimize loop watches each pass's reloadId (bumps on recompile) + secondsSinceReload.
         if (options.shaderStatsCsv)
         {
-            float dt = Time::instance->deltaSeconds;
-            if (AssetLibrary::instance->shaderLoaded > 0)
+            float dt = engineTime.deltaSeconds;
+            if (assetLibrary.shaderLoaded > 0)
             {
                 shaderStatsSecondsSinceReload = 0.0f;
-                Profiler::instance->ResetSamples();
+                profiler.ResetSamples();
             }
             else
             {
@@ -2620,22 +2605,18 @@ struct ShaderStatsCollector
         }
     }
 };
-ShaderStatsCollector* ShaderStatsCollector::instance = nullptr;
+ShaderStatsCollector shaderStats;
 thread_local ShaderStatsCollector::Pass* ShaderStatsCollector::current = nullptr;
 
 class ShaderLoader
 {
 public :
-    static ShaderLoader* instance;
     IDxcUtils* DxcUtils{};
     IDxcCompiler3* DxcCompiler{};
 
     void On()
     {
         ZoneScoped;
-        instance = this;
-        static ShaderStatsCollector statsCollector;
-        ShaderStatsCollector::instance = &statsCollector;
         HRESULT hr;
         hr = DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&DxcUtils));
         if (FAILED(hr)) GPU::PrintDeviceRemovedReason(hr);
@@ -2648,7 +2629,6 @@ public :
 		ZoneScoped;
 		DxcUtils->Release();
 		DxcCompiler->Release();
-        instance = nullptr;
 	}
 
     D3D12_SHADER_BYTECODE Compile(String file, String entry, String type, Shader* shader, std::vector<String>* defines)
@@ -2744,7 +2724,7 @@ public :
             std::string errorMsg = std::string((char*)pErrors->GetStringPointer());
             IOs::Log("---------------------- {} COMPILE FAILED -------------------", file.c_str());
             IOs::Log(errorMsg);
-            if (ShaderStatsCollector::instance) ShaderStatsCollector::instance->RecordError(errorMsg);
+            shaderStats.RecordError(errorMsg);
             return D3D12_SHADER_BYTECODE{};
         }
         // Quit if the compilation failed.
@@ -2752,7 +2732,7 @@ public :
         pResults->GetStatus(&hrStatus);
         if (!SUCCEEDED(hrStatus))
         {
-            if (ShaderStatsCollector::instance) ShaderStatsCollector::instance->RecordError("compile failed (no error blob)");
+            shaderStats.RecordError("compile failed (no error blob)");
             return D3D12_SHADER_BYTECODE{};
         }
 
@@ -2767,8 +2747,7 @@ public :
 
         ReflectionStats refl{};
         ShaderReflection(pResults, shader, &refl);
-        if (ShaderStatsCollector::instance)
-            ShaderStatsCollector::instance->RecordStage(entry, type, refl, (uint)shaderBytecode.BytecodeLength);
+        shaderStats.RecordStage(entry, type, refl, (uint)shaderBytecode.BytecodeLength);
 
 #if 0
         // Save pdb.
@@ -2811,7 +2790,7 @@ public :
         pResults->GetOutput(DXC_OUT_ROOT_SIGNATURE, IID_PPV_ARGS(&pSig), &pSigName);
         if (pSig != nullptr)
         {
-            auto hr = GPU::instance->device->CreateRootSignature(0, pSig->GetBufferPointer(), pSig->GetBufferSize(), IID_PPV_ARGS(&shader->rootSignature));
+            auto hr = gpu.device->CreateRootSignature(0, pSig->GetBufferPointer(), pSig->GetBufferSize(), IID_PPV_ARGS(&shader->rootSignature));
             if (!SUCCEEDED(hr))
             {
                 seedAssert(false);
@@ -2822,7 +2801,7 @@ public :
             IDxcBlob* pShader = nullptr;
             IDxcBlobUtf16* pShaderName = nullptr;
             pResults->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&pShader), &pShaderName);
-            auto hr = GPU::instance->device->CreateRootSignature(1, pShader->GetBufferPointer(), pShader->GetBufferSize(), IID_PPV_ARGS(&shader->rootSignature));
+            auto hr = gpu.device->CreateRootSignature(1, pShader->GetBufferPointer(), pShader->GetBufferSize(), IID_PPV_ARGS(&shader->rootSignature));
             if (!SUCCEEDED(hr))
             {
                 seedAssert(false);
@@ -2856,7 +2835,7 @@ public :
 
             commandSignatureDesc.pArgumentDescs = argumentDescs;
             commandSignatureDesc.NumArgumentDescs = _countof(argumentDescs);
-            auto hr = GPU::instance->device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
+            auto hr = gpu.device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
             if (FAILED(hr))
             {
                 GPU::PrintDeviceRemovedReason(hr);
@@ -2877,7 +2856,7 @@ public :
 
             commandSignatureDesc.pArgumentDescs = argumentDescs;
             commandSignatureDesc.NumArgumentDescs = _countof(argumentDescs);
-            auto hr = GPU::instance->device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
+            auto hr = gpu.device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
             if (FAILED(hr))
             {
                 GPU::PrintDeviceRemovedReason(hr);
@@ -2899,7 +2878,7 @@ public :
 
             commandSignatureDesc.pArgumentDescs = argumentDescs;
             commandSignatureDesc.NumArgumentDescs = _countof(argumentDescs);
-            auto hr = GPU::instance->device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
+            auto hr = gpu.device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
             if (FAILED(hr))
             {
                 GPU::PrintDeviceRemovedReason(hr);
@@ -2921,7 +2900,7 @@ public :
 
             commandSignatureDesc.pArgumentDescs = argumentDescs;
             commandSignatureDesc.NumArgumentDescs = _countof(argumentDescs);
-            auto hr = GPU::instance->device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
+            auto hr = gpu.device->CreateCommandSignature(&commandSignatureDesc, shader->rootSignature, IID_PPV_ARGS(&shader->commandSignature));
             if (FAILED(hr))
             {
                 GPU::PrintDeviceRemovedReason(hr);
@@ -3168,10 +3147,10 @@ public :
         // referencing OMM-linked BLAS); plain CONFIG on pre-1.2 tiers
         D3D12_RAYTRACING_PIPELINE_CONFIG1 pipelineConfig = {};
         pipelineConfig.MaxTraceRecursionDepth = HLSL::maxRTDepth;
-        pipelineConfig.Flags = GPU::instance->features.raytracingTier12 ? D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS : D3D12_RAYTRACING_PIPELINE_FLAG_NONE;
+        pipelineConfig.Flags = gpu.features.raytracingTier12 ? D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS : D3D12_RAYTRACING_PIPELINE_FLAG_NONE;
 
         D3D12_STATE_SUBOBJECT pipelineConfigObject = {};
-        pipelineConfigObject.Type = GPU::instance->features.raytracingTier12 ? D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1 : D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG;
+        pipelineConfigObject.Type = gpu.features.raytracingTier12 ? D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1 : D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG;
         pipelineConfigObject.pDesc = &pipelineConfig;
         subobjects[currentIndex++] = pipelineConfigObject;
 
@@ -3182,7 +3161,7 @@ public :
         pipelineDesc.pSubobjects = subobjects.data();
 
         // Create the state object
-        HRESULT hr = GPU::instance->device->CreateStateObject(&pipelineDesc, IID_PPV_ARGS(&shader->rtStateObject));
+        HRESULT hr = gpu.device->CreateStateObject(&pipelineDesc, IID_PPV_ARGS(&shader->rtStateObject));
         if (FAILED(hr))
         {
             //throw std::logic_error("Could not create the raytracing state object");
@@ -3220,7 +3199,7 @@ public :
         {
             //throw std::logic_error("Could not serialize the local root signature");
         }
-        hr = GPU::instance->device->CreateRootSignature(0, serializedRootSignature->GetBufferPointer(), serializedRootSignature->GetBufferSize(), IID_PPV_ARGS(&m_dummyLocalRootSignature));
+        hr = gpu.device->CreateRootSignature(0, serializedRootSignature->GetBufferPointer(), serializedRootSignature->GetBufferSize(), IID_PPV_ARGS(&m_dummyLocalRootSignature));
 
         serializedRootSignature->Release();
         if (FAILED(hr))
@@ -3239,7 +3218,7 @@ public :
         if (vs.pShaderBytecode != nullptr || ms.pShaderBytecode != nullptr || cs.pShaderBytecode != nullptr)
         {
             D3D12_PIPELINE_STATE_STREAM_DESC pipelineStateStreamDesc = { sizeof(PipelineStateStream), &stream };
-            HRESULT hr = GPU::instance->device->CreatePipelineState(&pipelineStateStreamDesc, IID_PPV_ARGS(&pso));
+            HRESULT hr = gpu.device->CreatePipelineState(&pipelineStateStreamDesc, IID_PPV_ARGS(&pso));
             if (FAILED(hr))
             {
                 GPU::PrintDeviceRemovedReason(hr);
@@ -3707,15 +3686,15 @@ public :
 
     bool Load(Shader& shader, String file, String shaderName)
     {
-        if (ShaderStatsCollector::instance) ShaderStatsCollector::instance->BeginPass(file, shaderName);
+        shaderStats.BeginPass(file, shaderName);
         bool compiled = Parse(shader, file, shaderName);
-        if (ShaderStatsCollector::instance) ShaderStatsCollector::instance->EndPass(compiled);
+        shaderStats.EndPass(compiled);
         if (compiled)
             IOs::Log("compiled {}", file.c_str());
         return compiled;
     }
 };
-ShaderLoader* ShaderLoader::instance = nullptr;
+ShaderLoader shaderLoader;
 
 
 inline void AssetLibrary::LoadAssets()
@@ -3746,12 +3725,12 @@ inline void AssetLibrary::LoadAsset(assetID id, bool ignoreBudget)
     {
         if (ignoreBudget || meshLoaded < meshLoadingLimit)
         {
-            MeshData meshData = MeshLoader::instance->Read(map[id].path);
+            MeshData meshData = meshLoader.Read(map[id].path);
             if (meshData.vertices.size() > 0)
             {
                 OMMData ommData;
-                bool hasOMM = MeshLoader::instance->ReadOMM(map[id].path, ommData);
-                Mesh& mesh = MeshStorage::instance->GetOrCreate(meshData, commandBuffer.Get(), hasOMM ? &ommData : nullptr);
+                bool hasOMM = meshLoader.ReadOMM(map[id].path, ommData);
+                Mesh& mesh = meshStorage.GetOrCreate(meshData, commandBuffer.Get(), hasOMM ? &ommData : nullptr);
                 lock.lock();
                 map[id].data = &mesh;
                 map[id].storageIndex = mesh.storageIndex;
@@ -3770,13 +3749,13 @@ inline void AssetLibrary::LoadAsset(assetID id, bool ignoreBudget)
             auto tokens = map[id].path.Split("|");
 
             Shader shader;
-            bool compiled = ShaderLoader::instance->Load(shader, tokens[0], tokens[1]);
+            bool compiled = shaderLoader.Load(shader, tokens[0], tokens[1]);
             if (compiled)
             {
                 lock.lock();
                 bool firstLoad = map[id].data == nullptr;
                 uint index;
-                Shader& slot = ShaderStorage::instance->GetOrCreate(firstLoad ? ~0u : map[id].storageIndex, index);
+                Shader& slot = shaderStorage.GetOrCreate(firstLoad ? ~0u : map[id].storageIndex, index);
                 if (firstLoad)
                 {
                     map[id].data = &slot;
@@ -3804,12 +3783,12 @@ inline void AssetLibrary::LoadAsset(assetID id, bool ignoreBudget)
     {
         if (ignoreBudget || textureLoaded < textureLoadingLimit)
         {
-            Resource texture = TextureLoader::instance->Read(map[id].path, map[id].originalFilePath);
+            Resource texture = textureLoader.Read(map[id].path, map[id].originalFilePath);
             if (texture.allocation != nullptr)
             {
                 lock.lock();
                 uint index;
-                Resource& slot = TextureStorage::instance->GetOrCreate(texture, index);
+                Resource& slot = textureStorage.GetOrCreate(texture, index);
                 map[id].data = &slot;
                 map[id].storageIndex = index;
                 map[id].lastGetFrameCount = 0;

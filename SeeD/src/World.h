@@ -14,10 +14,6 @@
 #include <functional>
 #include <memory>
 
-#define SUBTASKWORLD(system) tf::Task system##Task = subflow.emplace([this, &system](){system->Update(this);}).name(#system)
-
-class World;
-
 struct assetID
 {
     static const assetID Invalid;
@@ -872,6 +868,7 @@ namespace Components
 // declaration in ComponentMetaTypes.h covers the callers below.
 
 class World;
+extern World world; // the one world, defined after the class: World::Entity and friends reach it
 
 namespace Systems
 {
@@ -958,13 +955,13 @@ public:
         template <Components::IsComponent T>
         bool Has()
         {
-            auto& poolpool = World::instance->components[pool];
+            auto& poolpool = world.components[pool];
             return (poolpool.mask & T::mask) != 0;
         }
 
         char* Get(uint bucketIndex)
         {
-            auto& poolpool = World::instance->components[pool];
+            auto& poolpool = world.components[pool];
             seedAssert(bucketIndex < Components::componentMaxCount);
             seedAssert(poolpool.data[bucketIndex] != nullptr);
             char* data = (char*)poolpool.data[bucketIndex];
@@ -974,7 +971,7 @@ public:
         template <Components::IsComponent T>
         T& Get()
         {
-            auto& poolpool = World::instance->components[pool];
+            auto& poolpool = world.components[pool];
             seedAssert((poolpool.mask & T::mask) == T::mask); // the pool must own the whole component mask
             T* data = (T*)Get(T::bucketIndex);
             return *data;
@@ -1009,13 +1006,12 @@ public:
         // member initializers of a component struct ARE that component's defaults.
         Entity Make(Components::Mask mask, String name = "", bool permanent = false)
         {
-            *this = World::instance->CreateEntity(mask, name, permanent);
+            *this = world.CreateEntity(mask, name, permanent);
             return *this;
         }
 
         Entity Clone(String name = "", bool permanent = false)
         {
-            World& world = *World::instance;
             Entity newEntity = world.CreateEntity(GetMask(), "", permanent);
             CopyComponents(world.entitySlots[id], world.entitySlots[newEntity.id]);
             newEntity.Get<Components::Entity>() = newEntity; // the copy brought this entity's self id along
@@ -1028,7 +1024,7 @@ public:
         void Release()
         {
             seedAssert(IsValid());
-            World::instance->deferredRelease.push_back(*this);
+            world.deferredRelease.push_back(*this);
             CallRemoveCallbacks();
         }
 
@@ -1036,28 +1032,28 @@ public:
         {
             seedAssert(IsValid());
             CallRemoveCallbacks();
-            World::instance->FreeEntity(id);
+            world.FreeEntity(id);
         }
 
         Components::Mask GetMask()
         {
             seedAssert(IsValid());
-            auto& slot = World::instance->entitySlots[id];
-            return World::instance->components[slot.pool].mask;
+            auto& slot = world.entitySlots[id];
+            return world.components[slot.pool].mask;
         }
 
         template <Components::IsComponent T>
         bool Has()
         {
             seedAssert(IsValid());
-            auto& slot = World::instance->entitySlots[id];
+            auto& slot = world.entitySlots[id];
             return slot.Has<T>();
         }
 
         char* Get(uint bucketIndex)
         {
             seedAssert(IsValid());
-            auto& slot = World::instance->entitySlots[id];
+            auto& slot = world.entitySlots[id];
             return slot.Get(bucketIndex);
         }
 
@@ -1065,7 +1061,7 @@ public:
         T& Get()
         {
             seedAssert(IsValid());
-            auto& slot = World::instance->entitySlots[id];
+            auto& slot = world.entitySlots[id];
             return slot.Get<T>();
         }
 
@@ -1073,13 +1069,13 @@ public:
         void Add(Components::Mask mask)
         {
             seedAssert(IsValid());
-            World::instance->Relocate(id, GetMask() | mask);
+            world.Relocate(id, GetMask() | mask);
         }
 
         void Remove(Components::Mask mask)
         {
             seedAssert(IsValid());
-            World::instance->Relocate(id, GetMask() & ~mask);
+            world.Relocate(id, GetMask() & ~mask);
         }
 
         template <Components::IsComponent T>
@@ -1097,7 +1093,7 @@ public:
         // Copies every component the two rows' pools have in common.
         static void CopyComponents(EntitySlot from, EntitySlot to)
         {
-            Components::Mask common = World::instance->components[from.pool].mask & World::instance->components[to.pool].mask;
+            Components::Mask common = world.components[from.pool].mask & world.components[to.pool].mask;
             for (uint i = 0; i < Components::componentMaxCount; i++)
                 if (common[i])
                     memcpy(to.Get(i), from.Get(i), Components::strides[i]);
@@ -1106,9 +1102,9 @@ public:
         // if found set the calling entity to the found entity
         bool Find(String name)
         {
-            for (uint i = 0; i < World::instance->components.size(); i++)
+            for (uint i = 0; i < world.components.size(); i++)
             {
-                Pool& pool = World::instance->components[i];
+                Pool& pool = world.components[i];
                 if (pool.Satisfy(Components::Name::mask, 0))
                 {
                     for (uint j = 0; j < pool.count; j++)
@@ -1219,7 +1215,6 @@ public:
         entityFreeSlots.push_back(id);
     }
 
-    static World* instance;
 
     std::vector<EntitySlot> entitySlots;
     std::vector<uint> entityFreeSlots;
@@ -1234,7 +1229,6 @@ public:
 
     void On()
     {
-        instance = this;
         structureChanged = false;
         entitySlots.reserve(1024 * 1024);
         entityFreeSlots.reserve(entitySlots.size());
@@ -1242,7 +1236,6 @@ public:
 
     void Off()
     {
-        instance = nullptr;
     }
 
     void ClearImmediate()
@@ -1282,17 +1275,6 @@ public:
         ZoneScoped;
 
         LoadResult result;
-
-        // TODO : not good, not terrible... think about it.
-        // Everything that is not a world snapshot goes to the importer -- the same
-        // path a file drop takes. Routed here so callers have one way to load a
-        // scene rather than each one repeating the extension test.
-        if (!IsWorldFile(name))
-        {
-            result.imported = true;
-            ImportSceneFile(name);
-            return result;
-        }
 
         InitKnownComponents();
         VerifyKnownComponents();
@@ -2053,7 +2035,7 @@ public:
         return countQuery;
     }
 };
-World* World::instance;
+World world;
 namespace std 
 {
     template<>
@@ -2069,7 +2051,7 @@ namespace std
 
 bool EntityBase::IsValid()
 {
-    return id != entityInvalid.id && rev == World::instance->entitySlots[id].rev && World::instance->entitySlots[id].pool != poolInvalid;
+    return id != entityInvalid.id && rev == world.entitySlots[id].rev && world.entitySlots[id].pool != poolInvalid;
 }
 
 namespace Components
@@ -2164,6 +2146,10 @@ float Rand01()
 {
     return float(std::rand()) / float(RAND_MAX);
 }
+
+// The main view's camera as the renderer last computed it (MainView::UpdateCameras): what the player
+// sees, for the systems that care (terrain streaming LOD, the physics debug draw's shape LOD).
+HLSL::Camera mainViewCamera = {};
 
 // What Systems::Driver (Driver.h) hands to Systems::Player's chase camera. It is the only state
 // that crosses between two ECS systems, and World::Schedule emplaces them as independent tasks with
@@ -2313,7 +2299,7 @@ namespace Systems
                     chaseLookAtVelocity = float3(0);
                 }
 
-                float dt = Time::instance->deltaSeconds;
+                float dt = engineTime.deltaSeconds;
                 if (mode == Components::FollowCamera::Mode::targetOnly)
                 {
                     // The camera is wherever the free-fly keys (or the Transform field) put it.
@@ -2392,21 +2378,21 @@ namespace Systems
         {
             float4x4 matrix = Matrix(trans.position, trans.rotation, trans.scale);
 
-            sensibility += IOs::instance->mouse.mouseWheel * .001f * sensibility;
+            sensibility += ios.mouse.mouseWheel * .001f * sensibility;
             sensibility = clamp(float1(sensibility), 0.0025f, 1000.0f);
 
-            float sensDt = sensibility * Time::instance->deltaSeconds;
-            if (IOs::instance->keys.down[VK_W] || IOs::instance->keys.down[VK_Z])
+            float sensDt = sensibility * engineTime.deltaSeconds;
+            if (ios.keys.down[VK_W] || ios.keys.down[VK_Z])
                 trans.position = trans.position + (float3(matrix[2].xyz) * sensDt);
-            if (IOs::instance->keys.down[VK_S])
+            if (ios.keys.down[VK_S])
                 trans.position = trans.position - (float3(matrix[2].xyz) * sensDt);
-            if (IOs::instance->keys.down[VK_D])
+            if (ios.keys.down[VK_D])
                 trans.position = trans.position + (float3(matrix[0].xyz) * sensDt);
-            if (IOs::instance->keys.down[VK_A] || IOs::instance->keys.down[VK_Q])
+            if (ios.keys.down[VK_A] || ios.keys.down[VK_Q])
                 trans.position = trans.position - (float3(matrix[0].xyz) * sensDt);
-            if (IOs::instance->keys.down[VK_SPACE])
+            if (ios.keys.down[VK_SPACE])
                 trans.position = trans.position + (float3(matrix[1].xyz) * sensDt);
-            if (IOs::instance->keys.down[VK_SHIFT])
+            if (ios.keys.down[VK_SHIFT])
                 trans.position = trans.position - (float3(matrix[1].xyz) * sensDt);
         }
 
@@ -2431,11 +2417,11 @@ namespace Systems
             mat.matrix = Matrix(trans.position, trans.rotation, trans.scale);
 
             float sensLookDt = sensibilityLook;
-            if (IOs::instance->mouse.mouseButtonLeft)
+            if (ios.mouse.mouseButtonLeft)
             {
-                trans.rotation = mul(quaternion::rotation_axis(float3(mat.matrix[0].xyz), (float)IOs::instance->mouse.mouseDelta.y * sensLookDt), trans.rotation);
+                trans.rotation = mul(quaternion::rotation_axis(float3(mat.matrix[0].xyz), (float)ios.mouse.mouseDelta.y * sensLookDt), trans.rotation);
                 mat.matrix = Matrix(trans.position, trans.rotation, trans.scale);
-                trans.rotation = mul(quaternion::rotation_axis(float3(mat.matrix[1].xyz), (float)IOs::instance->mouse.mouseDelta.x * sensLookDt), trans.rotation);
+                trans.rotation = mul(quaternion::rotation_axis(float3(mat.matrix[1].xyz), (float)ios.mouse.mouseDelta.x * sensLookDt), trans.rotation);
                 mat.matrix = Matrix(trans.position, trans.rotation, trans.scale);
             }
 
@@ -2484,7 +2470,7 @@ namespace Systems
             }
             inst.created.clear();
             inst.loaded = false;
-            World::instance->structureChanged = true;
+            world.structureChanged = true;
         }
 
         void UnloadAll()
@@ -2555,3 +2541,5 @@ namespace Systems
     };
 
 }
+Systems::Player player;
+Systems::PrefabStreaming prefabStreaming;

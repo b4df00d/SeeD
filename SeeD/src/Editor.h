@@ -14,9 +14,9 @@ class ProfilerWindow : public EditorWindow
     double GatherBars(std::vector<Bar>* lanes)
     {
         double span = 0.0;
-        for (uint q = 0; q < ARRAYSIZE(Profiler::instance->queueProfile); q++)
+        for (uint q = 0; q < ARRAYSIZE(profiler.queueProfile); q++)
         {
-            for (Profiler::ProfileData& profile : Profiler::instance->queueProfile[q].entries)
+            for (Profiler::ProfileData& profile : profiler.queueProfile[q].entries)
             {
                 if (profile.name == nullptr || profile.name[0] == '\0')
                     continue;
@@ -190,7 +190,7 @@ public:
         ImGui::RadioButton("max", &statMode, Stat_Max); ImGui::SameLine();
         ImGui::Text("| cpu %.2f ms (%.0f fps)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate); ImGui::SameLine();
         ImGui::Text("| gpu %.2f ms", span); ImGui::SameLine();
-        ImGui::Text("| instances %u | meshlets %u", Profiler::instance->frameData.instancesCount, Profiler::instance->frameData.meshletsCount);
+        ImGui::Text("| instances %u | meshlets %u", profiler.frameData.instancesCount, profiler.frameData.meshletsCount);
 
         ImGui::Separator();
 
@@ -239,10 +239,10 @@ public:
         ImGui::SeparatorText("Quadtree node churn");
         const char* churnNames[4] = { "unchanged", "rewritten", "created  ", "released " };
         uint churnValues[4] = {
-            Profiler::instance->frameData.terrainReusedUnchanged,
-            Profiler::instance->frameData.terrainReusedRewritten,
-            Profiler::instance->frameData.terrainCreated,
-            Profiler::instance->frameData.terrainReleased };
+            profiler.frameData.terrainReusedUnchanged,
+            profiler.frameData.terrainReusedRewritten,
+            profiler.frameData.terrainCreated,
+            profiler.frameData.terrainReleased };
         for (uint i = 0; i < 4; i++)
         {
             churnStats[i].Push(churnValues[i]);
@@ -272,7 +272,7 @@ public:
 
         if (ImGui::Button("Clear"))
         {
-            AssetLibrary::instance->map.clear();
+            assetLibrary.map.clear();
         }
         ImGui::SameLine();
         if (ImGui::Checkbox("Show Only Loaded", &showOnlyLoaded))
@@ -280,14 +280,14 @@ public:
         }
 
         char path[256];
-        strcpy(path, AssetLibrary::instance->importPath.c_str());
+        strcpy(path, assetLibrary.importPath.c_str());
         if (ImGui::InputText("Import path", path, 256))
         {
-            AssetLibrary::instance->importPath = path;
+            assetLibrary.importPath = path;
         }
         ImGui::Separator();
 
-        for (auto& item : AssetLibrary::instance->map)
+        for (auto& item : assetLibrary.map)
         {
             bool loaded = item.second.data != nullptr;
             if (!showOnlyLoaded || loaded)
@@ -315,7 +315,7 @@ class HierarchyWindow : public EditorWindow
         uint                        indexInParent;  // Maintaining this allows us to implement linear traversal more easily
     };
 
-    TreeNode world;
+    TreeNode root;
     std::vector<TreeNode> nodes;
 
     int componentFilterIndex = 0;
@@ -358,7 +358,7 @@ class HierarchyWindow : public EditorWindow
             tree_node_flags |= ImGuiTreeNodeFlags_Leaf;
         if (selection->Contains(node->entity.ToUInt()))
             tree_node_flags |= ImGuiTreeNodeFlags_Selected;
-        if (node == &world)
+        if (node == &root)
             tree_node_flags |= ImGuiTreeNodeFlags_DefaultOpen;
 
         bool usingFilter = strlen(filterName) > 0;
@@ -449,15 +449,15 @@ public:
     {
         ZoneScoped;
 
-        if (editorState.dirtyHierarchy || World::instance->structureChanged)
+        if (editorState.dirtyHierarchy || world.structureChanged)
         {
             nodes.clear();
 
-            world.entity = entityInvalid;
-            world.name = "world";
-            world.parent = NULL;
-            world.childs.clear();
-            world.indexInParent = 0;
+            root.entity = entityInvalid;
+            root.name = "world";
+            root.parent = NULL;
+            root.childs.clear();
+            root.indexInParent = 0;
 
             Components::Mask mask = Components::Entity::mask;
             if (knownComponents.size() > 0)
@@ -465,7 +465,7 @@ public:
             // Transient entities are listed only when they have a name: the editor camera does (its
             // FollowCamera is edited from here), the terrain quadtree nodes -- thousands of them,
             // rebuilt by the streaming every frame -- do not.
-            World::EntityList result = World::instance->Query(mask, 0, true);
+            World::EntityList result = world.Query(mask, 0, true);
 
             for (uint i = 0; i < result.size(); i++)
             {
@@ -483,7 +483,7 @@ public:
                 {
                     newNode.name = std::format("{}{}", "un-name", i);
                 }
-                newNode.parent = &world;
+                newNode.parent = &root;
                 if (showUnname || hasName)
                     nodes.push_back(newNode);
             }
@@ -498,14 +498,14 @@ public:
                 bool hasParent = nodeEnt.Has<Components::Parent>();
                 if (!hasParent)
                 {
-                    node.parent = &world;
+                    node.parent = &root;
                 }
                 else
                 {
                     auto& pent = nodeEnt.Get<Components::Parent>().entity;
                     if (!pent.IsValid())// || !World::Entity(pent.Get().index).Has<Components::Instance>())
                     {
-                        node.parent = &world;
+                        node.parent = &root;
                     }
                     else
                     {
@@ -565,14 +565,14 @@ public:
             // Kept local to the tree: the 20px is what gives the filter/combo widgets above their
             // pill shape, and those are drawn outside this scope.
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, ImGui::GetStyle().FramePadding.y));
-            if (world.childs.size() > 0 && ImGui::BeginChild("##Tree", ImVec2(-FLT_MIN, -FLT_MIN), ImGuiChildFlags_FrameStyle))
+            if (root.childs.size() > 0 && ImGui::BeginChild("##Tree", ImVec2(-FLT_MIN, -FLT_MIN), ImGuiChildFlags_FrameStyle))
             {
                 ImGuiMultiSelectFlags ms_flags = ImGuiMultiSelectFlags_ClearOnEscape | ImGuiMultiSelectFlags_BoxSelect2d;
                 ImGuiMultiSelectIO* ms_io = ImGui::BeginMultiSelect(ms_flags, selection.Size, -1);
-                ApplySelectionRequests(ms_io, &world, &selection);
-                DrawNode(&world, &selection);
+                ApplySelectionRequests(ms_io, &root, &selection);
+                DrawNode(&root, &selection);
                 ms_io = ImGui::EndMultiSelect();
-                ApplySelectionRequests(ms_io, &world, &selection);
+                ApplySelectionRequests(ms_io, &root, &selection);
 
                 void* it = NULL;
                 ImGuiID id = 0;
@@ -591,7 +591,7 @@ public:
         if (editorState.selectedObject != entityInvalid)
             selection.SetItemSelected(editorState.selectedObject.ToUInt(), true);
 
-        if ((ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Delete)) || IOs::instance->keys.pressed[VK_DELETE])
+        if ((ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Delete)) || ios.keys.pressed[VK_DELETE])
         {
             void* it = NULL;
             ImGuiID id = 0;
@@ -663,9 +663,9 @@ private:
         // Create temporary command allocator + list on COPY queue
         ID3D12CommandAllocator* alloc = nullptr;
         ID3D12GraphicsCommandList* cmd = nullptr;
-        hr = GPU::instance->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&alloc));
+        hr = gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&alloc));
         if (FAILED(hr)) { GPU::PrintDeviceRemovedReason(hr); return; }
-        hr = GPU::instance->device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, alloc, nullptr, IID_PPV_ARGS(&cmd));
+        hr = gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, alloc, nullptr, IID_PPV_ARGS(&cmd));
         if (FAILED(hr)) { GPU::PrintDeviceRemovedReason(hr); alloc->Release(); return; }
 
         // Transition src -> COPY_SOURCE and dst -> COPY_DEST
@@ -737,7 +737,7 @@ private:
             return;
         }
 
-        Renderer::instance->ExecuteImmediate(cmd, GPU::instance->copyQueue);
+        renderer.ExecuteImmediate(cmd, gpu.copyQueue);
 
         // cleanup
         cmd->Release();
@@ -937,7 +937,7 @@ public:
                         srvDesc.Texture2D.PlaneSlice = 0;
                         srvDesc.Texture2D.ResourceMinLODClamp = 0.0f;
 
-                        GPU::instance->device->CreateShaderResourceView(viewRes, &srvDesc, UI::instance->imgCPUHandle);
+                        gpu.device->CreateShaderResourceView(viewRes, &srvDesc, ui.imgCPUHandle);
                     }
                 }
                 else // TEXTURE2D / TEXTURE1D
@@ -948,10 +948,10 @@ public:
                     srvDesc.Texture2D.MipLevels = -1;
                     srvDesc.Texture2D.PlaneSlice = 0;
                     srvDesc.Texture2D.ResourceMinLODClamp = 0;
-                    GPU::instance->device->CreateShaderResourceView(selectedResource.GetResource(), &srvDesc, UI::instance->imgCPUHandle);
+                    gpu.device->CreateShaderResourceView(selectedResource.GetResource(), &srvDesc, ui.imgCPUHandle);
                 }
 
-                ImTextureID my_tex_id = UI::instance->imgGPUHandle.ptr;
+                ImTextureID my_tex_id = ui.imgGPUHandle.ptr;
 
                 ImVec2 pos = ImGui::GetCursorScreenPos();
                 ImVec2 uv_min = ImVec2(0.0f, 0.0f);                 // Top-left
@@ -990,12 +990,7 @@ public:
     // the VRAM the pool is holding onto.
     void DrawUploadPoolStats()
     {
-        UploadBufferPool* pool = GPU::instance ? &GPU::instance->uploadBufferPool : nullptr;
-        if (pool == nullptr)
-        {
-            ImGui::TextUnformatted("Upload buffer pool not initialized.");
-            return;
-        }
+        UploadBufferPool* pool = &gpu.uploadBufferPool;
 
         const double toMB = 1.0 / (1024.0 * 1024.0);
 
@@ -1092,7 +1087,7 @@ public:
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
-            for (auto& item : Renderer::instance->mainView.viewWorld.instances.cpuData)
+            for (auto& item : renderer.mainView.viewWorld.instances.cpuData)
             {
                 ImGui::TableNextRow();
                 uint col = 0;
@@ -1122,7 +1117,7 @@ public:
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
-            for (auto& item : Renderer::instance->mainView.viewWorld.instancesReadBackDebug)
+            for (auto& item : renderer.mainView.viewWorld.instancesReadBackDebug)
             {
                 ImGui::TableNextRow();
                 uint col = 0;
@@ -1164,7 +1159,7 @@ public:
             return;
         }
 
-        auto& rt = Renderer::instance->mainView.raytracingContext.rtParameters;
+        auto& rt = renderer.mainView.raytracingContext.rtParameters;
 
         if (ImGui::CollapsingHeader("Debug View"))
         {
@@ -1247,7 +1242,7 @@ public:
 
         if (ImGui::CollapsingHeader("Upscaling", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            MainView& view = Renderer::instance->mainView;
+            MainView& view = renderer.mainView;
             DLSS& dlss = view.dlss;
 
             // Axis 1: technique. dlss = Super Resolution, dlssd = Ray Reconstruction (separate NGX
@@ -1350,13 +1345,11 @@ class MeshStorageWindow : public EditorWindow
 
     // storageIndex -> asset file name, rebuilt only when the library or the storage changed size
     // (plus a slow periodic refresh to catch assets loaded into an already counted slot)
-    void RefreshNames(MeshStorage* ms)
+    void RefreshNames()
     {
-        if (AssetLibrary::instance == nullptr)
-            return;
-        uint frame = GPU::instance != nullptr ? GPU::instance->frameNumber : 0;
-        size_t assetCount = AssetLibrary::instance->map.size();
-        size_t meshCount = ms->allMeshes.size();
+        uint frame = gpu.frameNumber;
+        size_t assetCount = assetLibrary.map.size();
+        size_t meshCount = meshStorage.allMeshes.size();
         if (assetCount == namesAssetCount && meshCount == namesMeshCount && frame - namesFrame < 120)
             return;
         namesAssetCount = assetCount;
@@ -1364,7 +1357,7 @@ class MeshStorageWindow : public EditorWindow
         namesFrame = frame;
 
         namesByStorageIndex.clear();
-        for (auto& kv : AssetLibrary::instance->map)
+        for (auto& kv : assetLibrary.map)
         {
             if (kv.second.type != AssetLibrary::AssetType::mesh || kv.second.storageIndex == ~0u)
                 continue;
@@ -1375,14 +1368,14 @@ class MeshStorageWindow : public EditorWindow
         }
     }
 
-    void DrawASTable(MeshStorage* ms, double toMB)
+    void DrawASTable(double toMB)
     {
-        RefreshNames(ms);
+        RefreshNames();
 
         rows.clear();
         {
-            std::lock_guard<std::mutex> lk(ms->asBuildsLock);
-            for (auto& kv : ms->asBuilds)
+            std::lock_guard<std::mutex> lk(meshStorage.asBuildsLock);
+            for (auto& kv : meshStorage.asBuilds)
             {
                 auto& b = kv.second;
                 Row& r = rows.emplace_back();
@@ -1402,8 +1395,8 @@ class MeshStorageWindow : public EditorWindow
                 }
                 // a terrain node's BLAS belongs to an override mesh : follow it back to the
                 // source asset, which is the name that means something to the reader
-                auto src = ms->overrideSourceByIndex.find(b.index);
-                if (src != ms->overrideSourceByIndex.end())
+                auto src = meshStorage.overrideSourceByIndex.find(b.index);
+                if (src != meshStorage.overrideSourceByIndex.end())
                 {
                     r.meshIndex = src->second;
                     r.isOverride = true;
@@ -1455,7 +1448,7 @@ class MeshStorageWindow : public EditorWindow
                 }
             }
 
-            uint frameNumber = GPU::instance != nullptr ? GPU::instance->frameNumber : 0;
+            uint frameNumber = gpu.frameNumber;
             for (auto& r : rows)
             {
                 ImGui::TableNextRow();
@@ -1490,15 +1483,7 @@ public:
             return;
         }
 
-        MeshStorage* ms = MeshStorage::instance;
-        if (ms == nullptr)
-        {
-            ImGui::TextDisabled("Mesh storage not initialized.");
-            ImGui::End();
-            return;
-        }
-
-        const std::lock_guard<std::recursive_mutex> lock(ms->lock);
+        const std::lock_guard<std::recursive_mutex> lock(meshStorage.lock);
 
         const double toMB = 1.0 / (1024.0 * 1024.0);
         auto bytes = [](uint count, size_t stride) { return (double)count * (double)stride; };
@@ -1515,50 +1500,50 @@ public:
             };
 
         ImGui::SeparatorText("Buffers");
-        bar("meshes", ms->nextMeshOffset, ms->meshesAllocatedCount, sizeof(HLSL::Mesh));
-        bar("meshlets", ms->nextMeshletOffset, ms->meshletsAllocatedCount, sizeof(HLSL::Meshlet));
-        bar("meshlet vertices", ms->nextMeshletVertexOffset, ms->meshletVerticesAllocatedCount, sizeof(unsigned int));
-        bar("meshlet triangles", ms->nextMeshletTriangleOffset, ms->meshletTrianglesAllocatedCount, sizeof(unsigned char));
-        bar("vertices", ms->nextVertexOffset, ms->verticesAllocatedCount, sizeof(VertexPacked));
-        bar("indices", ms->nextIndexOffset, ms->indicesAllocatedCount, sizeof(unsigned int));
+        bar("meshes", meshStorage.nextMeshOffset, meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh));
+        bar("meshlets", meshStorage.nextMeshletOffset, meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
+        bar("meshlet vertices", meshStorage.nextMeshletVertexOffset, meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int));
+        bar("meshlet triangles", meshStorage.nextMeshletTriangleOffset, meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
+        bar("vertices", meshStorage.nextVertexOffset, meshStorage.verticesAllocatedCount, sizeof(VertexPacked));
+        bar("indices", meshStorage.nextIndexOffset, meshStorage.indicesAllocatedCount, sizeof(unsigned int));
 
         double totalUsed =
-            bytes(ms->nextMeshOffset, sizeof(HLSL::Mesh)) +
-            bytes(ms->nextMeshletOffset, sizeof(HLSL::Meshlet)) +
-            bytes(ms->nextMeshletVertexOffset, sizeof(unsigned int)) +
-            bytes(ms->nextMeshletTriangleOffset, sizeof(unsigned char)) +
-            bytes(ms->nextVertexOffset, sizeof(VertexPacked)) +
-            bytes(ms->nextIndexOffset, sizeof(unsigned int));
+            bytes(meshStorage.nextMeshOffset, sizeof(HLSL::Mesh)) +
+            bytes(meshStorage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
+            bytes(meshStorage.nextMeshletVertexOffset, sizeof(unsigned int)) +
+            bytes(meshStorage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
+            bytes(meshStorage.nextVertexOffset, sizeof(VertexPacked)) +
+            bytes(meshStorage.nextIndexOffset, sizeof(unsigned int));
         double totalCap =
-            bytes(ms->meshesAllocatedCount, sizeof(HLSL::Mesh)) +
-            bytes(ms->meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
-            bytes(ms->meshletVerticesAllocatedCount, sizeof(unsigned int)) +
-            bytes(ms->meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
-            bytes(ms->verticesAllocatedCount, sizeof(VertexPacked)) +
-            bytes(ms->indicesAllocatedCount, sizeof(unsigned int));
+            bytes(meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
+            bytes(meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
+            bytes(meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int)) +
+            bytes(meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
+            bytes(meshStorage.verticesAllocatedCount, sizeof(VertexPacked)) +
+            bytes(meshStorage.indicesAllocatedCount, sizeof(unsigned int));
 
         ImGui::Separator();
         ImGui::Text("Total %.2f / %.2f MB across %zu meshes",
-            totalUsed * toMB, totalCap * toMB, ms->allMeshes.size());
+            totalUsed * toMB, totalCap * toMB, meshStorage.allMeshes.size());
 
         ImGui::SeparatorText("BLAS scratch");
-        uint scratchPeakFrame = ms->scratchPeakLastFrame.load(std::memory_order_relaxed);
-        uint scratchPeakEver = ms->scratchPeakEver.load(std::memory_order_relaxed);
-        bar("last frame", scratchPeakFrame, ms->maxScratchSizeInBytes, 1);
+        uint scratchPeakFrame = meshStorage.scratchPeakLastFrame.load(std::memory_order_relaxed);
+        uint scratchPeakEver = meshStorage.scratchPeakEver.load(std::memory_order_relaxed);
+        bar("last frame", scratchPeakFrame, meshStorage.maxScratchSizeInBytes, 1);
         ImGui::Text("session peak %.2f MB (%.1f%% of the %.0f MB reserved)",
             scratchPeakEver * toMB,
-            ms->maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / ms->maxScratchSizeInBytes : 0.0,
-            ms->maxScratchSizeInBytes * toMB);
-        ImGui::Text("extra batches last frame %u", ms->scratchBatchesLastFrame.load(std::memory_order_relaxed));
+            meshStorage.maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / meshStorage.maxScratchSizeInBytes : 0.0,
+            meshStorage.maxScratchSizeInBytes * toMB);
+        ImGui::Text("extra batches last frame %u", meshStorage.scratchBatchesLastFrame.load(std::memory_order_relaxed));
 
         // broad AS totals: a plain walk of the builds, no copies
         ImGui::SeparatorText("Acceleration structures");
         size_t asCount = 0;
         uint resultTotal = 0, batchEndMax = 0;
         {
-            std::lock_guard<std::mutex> lk(ms->asBuildsLock);
-            asCount = ms->asBuilds.size();
-            for (auto& kv : ms->asBuilds)
+            std::lock_guard<std::mutex> lk(meshStorage.asBuildsLock);
+            asCount = meshStorage.asBuilds.size();
+            for (auto& kv : meshStorage.asBuilds)
             {
                 resultTotal += kv.second.resultBytes;
                 batchEndMax = max(batchEndMax, kv.second.scratchEnd);
@@ -1570,12 +1555,12 @@ public:
         {
             ImGui::Text("%zu structures | %.2f MB live", asCount, resultTotal * toMB);
             ImGui::Text("largest batch end %.2f MB -> what the %.0f MB reservation must cover",
-                batchEndMax * toMB, ms->maxScratchSizeInBytes * toMB);
+                batchEndMax * toMB, meshStorage.maxScratchSizeInBytes * toMB);
         }
 
         // per-structure table and per-mesh layout: only paid for when expanded
         if (asCount > 0 && ImGui::CollapsingHeader("Acceleration structure details"))
-            DrawASTable(ms, toMB);
+            DrawASTable(toMB);
 
         if (!ImGui::CollapsingHeader("Vertex buffer layout"))
         {
@@ -1591,13 +1576,13 @@ public:
         ImVec2 p1 = ImVec2(p0.x + width, p0.y + height);
         dl->AddRectFilled(p0, p1, IM_COL32(40, 40, 40, 255));
 
-        uint cap = ms->verticesAllocatedCount;
+        uint cap = meshStorage.verticesAllocatedCount;
         if (cap > 0)
         {
             // allMeshes is a sparse unordered_map (holds both regular and override meshes,
             // recycled slots leave holes) -- iterate it directly rather than by numeric index.
             uint i = 0;
-            for (auto& kv : ms->allMeshes)
+            for (auto& kv : meshStorage.allMeshes)
             {
                 auto& m = kv.second;
                 float x0 = p0.x + width * ((float)m.vertexOffset / cap);
@@ -1628,17 +1613,11 @@ public:
             return;
         }
 
-        if (Renderer::instance == nullptr)
-        {
-            ImGui::TextDisabled("Renderer not initialized.");
-            ImGui::End();
-            return;
-        }
 
         // Snapshot under the registry's own lock (see ShaderBucketRegistry::GetDebugStats) --
         // separate from BuildFrameSnapshot, which the render loop uses every frame and must
         // stay minimal, so this window carries its own (slightly heavier) per-bucket walk.
-        std::vector<ShaderBucketDebugEntry> stats = Renderer::instance->mainView.viewWorld.shaderBucketRegistry.GetDebugStats();
+        std::vector<ShaderBucketDebugEntry> stats = renderer.mainView.viewWorld.shaderBucketRegistry.GetDebugStats();
 
         uint totalMeshlets = 0;
         uint totalInstances = 0;
@@ -1667,8 +1646,8 @@ public:
                 ImGui::Text("%u", s.bucketIndex);
 
                 ImGui::TableNextColumn();
-                if (AssetLibrary::instance != nullptr && AssetLibrary::instance->map.contains(s.shaderAssetId))
-                    ImGui::TextUnformatted(AssetLibrary::instance->map[s.shaderAssetId].path.c_str());
+                if (assetLibrary.map.contains(s.shaderAssetId))
+                    ImGui::TextUnformatted(assetLibrary.map[s.shaderAssetId].path.c_str());
                 else
                     ImGui::TextDisabled("<unknown %llu>", (unsigned long long)s.shaderAssetId.hash);
 
@@ -1754,8 +1733,8 @@ public:
 
     void Open(Components::Mask mask, EntityBase* _handle)
     {
-        uint resCount = World::instance->CountQuery(mask, 0);
-        World::EntityList result = World::instance->Query(mask, 0, false);
+        uint resCount = world.CountQuery(mask, 0);
+        World::EntityList result = world.Query(mask, 0, false);
 
         entries.clear();
         for (uint i = 0; i < result.size(); i++)
@@ -1786,7 +1765,7 @@ public:
 
     bool KeyEvent() override
     {
-        if (IOs::instance->keys.pressed[VK_ESCAPE])
+        if (ios.keys.pressed[VK_ESCAPE])
         {
             Close();
             return true;
@@ -1892,7 +1871,7 @@ public:
         if (!isOpen)
             return false;
 
-        doubleClickTimer += Time::instance->deltaSeconds * 1000;
+        doubleClickTimer += engineTime.deltaSeconds * 1000;
 
         String OutSelectedPath;
 
@@ -2134,7 +2113,7 @@ public:
 
     bool KeyEvent() override
     {
-        if (IOs::instance->keys.pressed[VK_ESCAPE])
+        if (ios.keys.pressed[VK_ESCAPE])
         {
             Close();
             return true;
@@ -2149,7 +2128,7 @@ FileBrowserWindow fileBrowserWindow;
 void RCSetupFile::Dialog(bool save, void (*result)(String))
 {
     namespace fs = std::filesystem;
-    fs::path dir = Project::instance != nullptr ? fs::path(Project::instance->projectDir.c_str()) / "RCSetups" : fs::current_path();
+    fs::path dir = fs::path(project.projectDir.c_str()) / "RCSetups";
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (save)
@@ -2234,7 +2213,7 @@ std::vector<EntityBase> CollectHierarchy(World::Entity root)
     if (!root.IsValid())
         return order;
 
-    World::EntityList result = World::instance->Query(Components::Parent::mask, 0, false);
+    World::EntityList result = world.Query(Components::Parent::mask, 0, false);
     std::vector<std::pair<uint, EntityBase>> parentToChild; // (parent id, child)
     parentToChild.reserve(result.size());
     for (uint i = 0; i < result.size(); i++)
@@ -2386,7 +2365,7 @@ void DefaultPropertyDraw(Components::Mask mask, char* cmpData)
             case PropertyTypes::_assetID:
             {
                 assetID id = *(assetID*)element;
-                if (AssetLibrary::instance->map.contains(id))
+                if (assetLibrary.map.contains(id))
                 {
                     if (ImGui::SmallButton("o"))
                     {
@@ -2399,7 +2378,7 @@ void DefaultPropertyDraw(Components::Mask mask, char* cmpData)
                         );
                     }
                     ImGui::SameLine();
-                    ImGui::Text(AssetLibrary::instance->map[id].originalFilePath.c_str());
+                    ImGui::Text(assetLibrary.map[id].originalFilePath.c_str());
                 }
             }
             break;
@@ -2446,7 +2425,7 @@ namespace Components
         // rather than a cache that can only go stale.
         static std::vector<ShaderFile> shaderFiles;
         static bool scanned = false;
-        if (!scanned && ShaderLoader::instance != nullptr)
+        if (!scanned)
         {
             scanned = true;
             std::error_code ec;
@@ -2456,7 +2435,7 @@ namespace Components
                     continue;
                 ShaderFile shaderFile;
                 shaderFile.path = String(ShaderLoader::shadersPath + entry.path().filename().string());
-                ShaderLoader::instance->ListVariations(shaderFile.path, shaderFile.variations);
+                shaderLoader.ListVariations(shaderFile.path, shaderFile.variations);
                 if (!shaderFile.variations.empty())
                     shaderFiles.push_back(shaderFile);
             }
@@ -2701,7 +2680,7 @@ public:
                             // rtFlags by UpdateInstances, which only revisits dirty instances
                             if (metaData.mask == Components::Mesh::mask)
                             {
-                                World::EntityList result = World::instance->Query(Components::Instance::mask, 0, false);
+                                World::EntityList result = world.Query(Components::Instance::mask, 0, false);
                                 for (uint r = 0; r < result.size(); r++)
                                 {
                                     if (World::Entity(result[r].Get<Components::Instance>().mesh) == editorState.selectedObject)
@@ -2996,8 +2975,8 @@ public:
         // the selected track's points, editable in the viewport (Track.h)
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Track>())
             trackGizmo3D.Update(editorState.selectedObject, ImGuizmo::IsOver());
-        else if (Systems::TrackBuilder::instance)
-            Systems::TrackBuilder::instance->interacting3D = false;
+        else
+            trackBuilder.interacting3D = false;
     }
 };
 Guizmo guizmo;
@@ -3021,14 +3000,14 @@ public:
         {
             ImGui::TableNextColumn();
 
-            auto& slots = World::instance->entitySlots;
+            auto& slots = world.entitySlots;
             ImGui::Text(StringFormat("used slots {}", slots.size()).c_str());
             for (uint i = 0; i < slots.size(); i++)
             {
                 ImGui::Text(StringFormat("    {} {} {} {}", (size_t)slots[i].permanent, (size_t)slots[i].rev, (size_t)slots[i].pool, (size_t)slots[i].index).c_str());
             }
 
-            auto& freeslots = World::instance->entityFreeSlots;
+            auto& freeslots = world.entityFreeSlots;
             ImGui::Text(StringFormat("free slots {}", freeslots.size()).c_str());
             for (uint i = 0; i < freeslots.size(); i++)
             {
@@ -3037,7 +3016,7 @@ public:
 
             ImGui::TableNextColumn();
 
-            auto& components = World::instance->components;
+            auto& components = world.components;
             ImGui::Text(StringFormat("components {}", components.size()).c_str());
             for (uint i = 0; i < components.size(); i++)
             {
@@ -3080,7 +3059,7 @@ public:
 
         ImGui::Separator();
 
-        World::EntityList result = World::instance->Query(Components::Light::mask, 0, true);
+        World::EntityList result = world.Query(Components::Light::mask, 0, true);
 
         if (result.empty())
         {
@@ -3190,13 +3169,13 @@ public:
     {
         namespace fs = std::filesystem;
         fs::path base = editorState.currentWorldPath.empty()
-            ? fs::path(Project::instance->projectDir.c_str()) / "Save.seed"
+            ? fs::path(project.projectDir.c_str()) / "Save.seed"
             : fs::path(editorState.currentWorldPath.c_str());
         fileBrowserWindow.OpenSave(base.parent_path().string(), base.filename().string(),
             { ".seed" }, [](String path) // non-capturing -> converts to the callback fn ptr
             {
                 if (path.empty()) return; // cancelled / blank name
-                World::instance->Save(path);
+                world.Save(path);
                 editorState.currentWorldPath = path; // remember for the next Save World
             });
     }
@@ -3211,7 +3190,7 @@ public:
             if (editorState.currentWorldPath.empty())
                 OpenSaveWorldBrowser();
             else
-                World::instance->Save(editorState.currentWorldPath);
+                world.Save(editorState.currentWorldPath);
         }
 
         if (ImGui::BeginMenuBar())
@@ -3221,7 +3200,7 @@ public:
             {
                 if (ImGui::MenuItem("Save Project"))
                 {
-                    Project::instance->Save();       // write the single project file
+                    project.Save();       // write the single project file
                 }
                 if (ImGui::MenuItem("Save World", "Ctrl+S"))
                 {
@@ -3232,22 +3211,22 @@ public:
                     // Start in the loaded world's folder; else the project folder.
                     namespace fs = std::filesystem;
                     fs::path base = editorState.currentWorldPath.empty()
-                        ? fs::path(Project::instance->projectDir.c_str()) / "Save.seed"
+                        ? fs::path(project.projectDir.c_str()) / "Save.seed"
                         : fs::path(editorState.currentWorldPath.c_str());
                     fileBrowserWindow.OpenLoad(base.parent_path().string(), { ".seed" }, [](String path)
                         {
                             if (path.empty()) return; // cancelled
                             editorState.selectedObject = {};
-                            //World::instance->ClearImmediate();
+                            //world.ClearImmediate();
                             editorState.currentWorldPath = path; // remember for Save/Load World
-                            World::instance->Load(path);
+                            LoadScene(path);
                             editorState.dirtyHierarchy = true;
                         });
                 }
                 if (ImGui::MenuItem("Add Prefab"))
                 {
                     // additive: compose the current world with another .seed
-                    World::instance->Load("Save.seed");
+                    world.Load("Save.seed");
                 }
                 if (ImGui::MenuItem("Save Selected As Prefab"))
                 {
@@ -3257,7 +3236,7 @@ public:
                         // Default to <project>/prefab/<entity name>.seed; the browser callback is a
                         // capture-less fn ptr, so the entity rides on a static (selection may change meanwhile).
                         namespace fs = std::filesystem;
-                        fs::path dir = fs::path(Project::instance->projectDir.c_str()) / "prefab";
+                        fs::path dir = fs::path(project.projectDir.c_str()) / "prefab";
                         std::error_code ec;
                         fs::create_directories(dir, ec);
                         String defaultName = sel.Has<Components::Name>()
@@ -3268,18 +3247,18 @@ public:
                         fileBrowserWindow.OpenSave(dir.string(), defaultName, { ".seed" }, [](String path)
                             {
                                 if (path.empty() || !pendingPrefabRoot.IsValid()) return; // cancelled / entity gone
-                                World::instance->SavePrefab(pendingPrefabRoot, path);
+                                world.SavePrefab(pendingPrefabRoot, path);
                             });
                     }
                 }
                 if (ImGui::MenuItem("Clear World"))
                 {
-                    World::instance->Clear();
+                    world.Clear();
                 }
                 if (ImGui::MenuItem("Clean World (unused materials/textures)"))
                 {
                     editorState.selectedObject = {}; // may be one of the released entities
-                    World::instance->CleanUnusedMaterialsAndTextures();
+                    world.CleanUnusedMaterialsAndTextures();
                     editorState.dirtyHierarchy = true;
                 }
                 ImGui::SetItemTooltip("Releases every Material and Texture entity that no other entity references\n(repeated until stable, so textures only used by removed materials go too).\nPermanent entities are kept. Save the world afterwards to make it stick.");
@@ -3393,7 +3372,7 @@ public:
                         // no hardcoded registration needed anywhere for this shader.
                         Components::Handle<Components::Shader> terrainShader;
                         auto& terrainShaderCmp = terrainShader.GetPermanent();
-                        terrainShaderCmp.id = AssetLibrary::instance->Add("src\\Shaders\\terrainmesh.hlsl|DefaultGTerrain", "src\\Shaders\\terrainmesh.hlsl|DefaultGTerrain");
+                        terrainShaderCmp.id = assetLibrary.Add("src\\Shaders\\terrainmesh.hlsl|DefaultGTerrain", "src\\Shaders\\terrainmesh.hlsl|DefaultGTerrain");
                         strcpy_s(terrainShaderCmp.path, ECS_SHADER_PATH, "src\\Shaders\\terrainmesh.hlsl|DefaultGTerrain");
                         mat.shader = terrainShader;
 
@@ -3429,8 +3408,7 @@ public:
                         terrain.BVHMaxDepth = 5;
                         terrain.BVHMinRadius = 512.0f;
                         terrain.BVHMaxRadius = 4096.0f;
-                        if (MeshLoader::instance != nullptr)
-                            terrain.gridMesh = MeshLoader::instance->BuildTerrainGridMesh(terrain.gridSpacing, terrain.gridSize);
+                        terrain.gridMesh = meshLoader.BuildTerrainGridMesh(terrain.gridSpacing, terrain.gridSize);
                         editorState.dirtyHierarchy = true;
                     }
                     if (ImGui::MenuItem("RC Buggy 1/10 2WD (RC10B7.1)"))
@@ -3473,7 +3451,7 @@ public:
             width += ImGui::CalcTextSize("average %.3f ms/frame (%.1f FPS)").x;
             AlignForWidth(width);
 
-            if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || IOs::instance->keys.pressed[VK_F2])
+            if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
             {
                 engineState.playing = !engineState.playing;
             }
@@ -3523,14 +3501,14 @@ void UIHelpers::DrawHandle(EntityBase& target, Components::Mask dataTemplateType
         if (ImGui::SmallButton("Import..."))
         {
             pendingTextureImportTarget = &handleTarget;
-            fileBrowserWindow.OpenLoad(AssetLibrary::instance->importPath,
+            fileBrowserWindow.OpenLoad(assetLibrary.importPath,
                 { ".png", ".jpg", ".jpeg", ".tga", ".dds", ".tif" },
                 [](String path)
                 {
                     if (path.empty() || pendingTextureImportTarget == nullptr)
                         return;
                     std::filesystem::path p(path.c_str());
-                    Components::Handle<Components::Texture> tex = TextureLoader::instance->ImportByName(String(p.filename().string()));
+                    Components::Handle<Components::Texture> tex = textureLoader.ImportByName(String(p.filename().string()));
                     *pendingTextureImportTarget = World::Entity(tex);
                     pendingTextureImportTarget = nullptr;
                 });
@@ -3802,7 +3780,6 @@ public:
             return;
         }
 
-        IOs& ios = *IOs::instance;
         IOs::ControllerSettings& settings = ios.controllerSettings;
         const IOs::Controller& c = ios.controller;
 

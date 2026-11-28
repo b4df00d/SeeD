@@ -7,9 +7,6 @@
 class Project
 {
 public:
-    static Project* instance;
-
-    Engine* enginePtr = nullptr; // set by Setup(); Save() reads the live engine state through it
 
     String filePath;     // absolute path to project.seedproj
     String projectDir;   // absolute dir containing it, trailing separator
@@ -128,7 +125,6 @@ public:
 
     bool Load(String pathOrDir)
     {
-        instance = this;
         namespace fs = std::filesystem;
 
         std::string arg = Trim((std::string)pathOrDir);
@@ -171,7 +167,7 @@ public:
         f << "cacheDir " << cacheDir << "\n";
         f << "startupScene " << startupScene << "\n";
 
-        auto& window = enginePtr->ios.window;
+        auto& window = ios.window;
         f << "windowWidth " << window.windowResolution.x << "\n";
         f << "windowHeight " << window.windowResolution.y << "\n";
         f << "vsync " << (window.usevSync ? 1 : 0) << "\n";
@@ -183,7 +179,7 @@ public:
         f << "distanceCullingValue " << options.distanceCullingValue << "\n";
         f << "distanceCullingValueRT " << options.distanceCullingValueRT << "\n";
 
-        auto& rt = enginePtr->renderer.mainView.raytracingContext.rtParameters;
+        auto& rt = renderer.mainView.raytracingContext.rtParameters;
         f << "maxFrameFilteringCount " << rt.maxFrameFilteringCount << "\n";
         f << "spacialRadius " << rt.spacialRadius << "\n";
         f << "spacialSampleCount " << rt.spacialSampleCount << "\n";
@@ -195,13 +191,13 @@ public:
         f << "SHARCSamplesPerPixel " << rt.SHARCSamplesPerPixel << "\n";
         f << "SHARCAccumulationFrameNum " << rt.SHARCAccumulationFrameNum << "\n";
 
-        auto& dlss = enginePtr->renderer.mainView.dlss;
-        f << "upscalingTechnique " << (uint)enginePtr->renderer.mainView.upscaling << "\n";
+        auto& dlss = renderer.mainView.dlss;
+        f << "upscalingTechnique " << (uint)renderer.mainView.upscaling << "\n";
         f << "dlssQuality " << (int)dlss.requestedQuality << "\n";
         f << "dlssPreset " << (int)dlss.dlssPreset << "\n";
         f << "dlssdPreset " << (int)dlss.dlssdPreset << "\n";
 
-        World::Entity& cam = enginePtr->player.camera;
+        World::Entity& cam = player.camera;
         if (cam.IsValid() && cam.Has<Components::Transform>())
         {
             auto& trans = cam.Get<Components::Transform>();
@@ -227,7 +223,7 @@ public:
         f << "shaderStatsCsv " << (options.shaderStatsCsv ? 1 : 0) << "\n";
         f << "playerSystem " << (options.playerSystem ? 1 : 0) << "\n";
 
-        const IOs::ControllerSettings& pad = enginePtr->ios.controllerSettings;
+        const IOs::ControllerSettings& pad = ios.controllerSettings;
         f << "controller " << (pad.enabled ? 1 : 0) << " " << pad.device << "\n";
         WriteMapping(f, "controllerXInput", pad.xinput);
         WriteMapping(f, "controllerJoystick", pad.joystick);
@@ -256,15 +252,14 @@ public:
     // perf_quality), so they are applied straight after Engine::On(). The ray tracing
     // tunables are NOT here: Setup() hands them to the RayTracingContext once, before On(),
     // and from then on that context owns them (ImGui edits them, Save() reads them back).
-    void SetupRenderSettings(Engine& engine)
+    void SetupRenderSettings()
     {
     }
 
-    void Setup(Engine& engine)
+    void Setup()
     {
-        enginePtr = &engine;
 
-        auto& window = engine.ios.window;
+        auto& window = ios.window;
         window.usevSync = vsync;
         window.fullScreen = fullscreen;
         window.windowResolution = uint2(windowWidth, windowHeight);
@@ -277,9 +272,9 @@ public:
         options.shaderStatsCsv = shaderStatsCsv;
         options.playerSystem = playerSystem;
 
-        engine.ios.controllerSettings = controller;
+        ios.controllerSettings = controller;
 
-        auto& rt = engine.renderer.mainView.raytracingContext.rtParameters;
+        auto& rt = renderer.mainView.raytracingContext.rtParameters;
         rt.maxFrameFilteringCount = maxFrameFilteringCount;
         rt.spacialRadius = spacialRadius;
         rt.spacialSampleCount = spacialSampleCount;
@@ -291,20 +286,19 @@ public:
         rt.SHARCSamplesPerPixel = SHARCSamplesPerPixel;
         rt.SHARCAccumulationFrameNum = SHARCAccumulationFrameNum;
 
-        DLSS& dlss = engine.renderer.mainView.dlss;
-        engine.renderer.mainView.upscaling = (HLSL::Upscaling)upscalingTechnique;
+        DLSS& dlss = renderer.mainView.dlss;
+        renderer.mainView.upscaling = (HLSL::Upscaling)upscalingTechnique;
         dlss.dlssPreset = (NVSDK_NGX_DLSS_Hint_Render_Preset)dlssPreset;
         dlss.dlssdPreset = (NVSDK_NGX_RayReconstruction_Hint_Render_Preset)dlssdPreset;
         dlss.requestedQuality = (NVSDK_NGX_PerfQuality_Value)dlssQuality;
         dlss.qualityChangePending = (dlss.requestedQuality != dlss.perf_quality);
 
-        AssetLibrary& al = engine.assetLibrary;
-        al.assetsPath = Project::instance->CacheDirAbs();
-        al.importPath = Project::instance->SourceDirAbs();
+        AssetLibrary& al = assetLibrary;
+        al.assetsPath = CacheDirAbs();
+        al.importPath = SourceDirAbs();
 
         // Hand the capture list over with paths already absolute, so Calibration
         // needs nothing from Project at run time.
-        Calibration& calibration = engine.calibration;
         calibration.captures.clear();
         for (auto& c : captures)
         {
@@ -317,13 +311,11 @@ public:
         calibration.expectedHeight = windowHeight;
         calibration.logPath = SceneAbs(String("calibration.log"));
 
-        Systems::Player& player = engine.player;
         player.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
         player.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
         player.hasFollowCamera = hasFollowCamera;
         player.followCamera = followCamera;
 
-        UI& ui = engine.ui;
         ui.imguiIniPath = imguiIniPath;
         for (EditorWindow* ew : EditorWindow::guiWindows)
         {
@@ -466,4 +458,4 @@ private:
         return true;
     }
 };
-Project* Project::instance = nullptr;
+Project project;

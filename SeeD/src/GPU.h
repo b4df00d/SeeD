@@ -761,10 +761,11 @@ public:
     }
 };
 
+class GPU;
+extern GPU gpu; // defined after the class: its static helpers reach it
 class GPU
 {
 public:
-    static GPU* instance;
     IDXGIFactory4* dxgiFactory{};
     IDXGIAdapter3* adapter{};
     ID3D12Device10* device{};
@@ -802,7 +803,6 @@ public:
     void On(IOs::WindowInformation* window)
     {
         ZoneScoped;
-        instance = this;
         features.vSync = window->usevSync;
         features.fullscreen = window->fullScreen;
         CreateDevice(window);
@@ -1101,7 +1101,7 @@ public:
 
     static __declspec(noinline) void PrintDeviceRemovedReason(HRESULT hr)
     {
-        HRESULT reason = instance->device->GetDeviceRemovedReason();
+        HRESULT reason = gpu.device->GetDeviceRemovedReason();
         IOs::Log("Device removed! DXGI_ERROR code: 0x{} | 0x{}", (int)reason, (int)hr);
 
 #if defined(_DEBUG)
@@ -1109,7 +1109,7 @@ public:
         // call in CreateDevice). Only meaningful once the device has actually been removed -- reading
         // this on a live device returns stale/empty data.
         ID3D12DeviceRemovedExtendedData1* dred = nullptr;
-        if (SUCCEEDED(instance->device->QueryInterface(IID_PPV_ARGS(&dred))))
+        if (SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(&dred))))
         {
             D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs = {};
             if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&breadcrumbs)))
@@ -1141,7 +1141,7 @@ public:
 #endif
     }
 };
-GPU* GPU::instance;
+GPU gpu;
 
 //------------------------------
 // definitions of Resource
@@ -1154,7 +1154,7 @@ void Resource::Create(D3D12_RESOURCE_DESC resourceDesc, String name, ResourceCat
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_COMMON,
@@ -1178,16 +1178,16 @@ void Resource::Create(D3D12_RESOURCE_DESC resourceDesc, String name, ResourceCat
     {
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
         auto desc = GetResource()->GetDesc();
-        srv.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
-        srv.handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        srv.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
+        srv.handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
         SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         SRVDesc.Format = desc.Format;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         SRVDesc.Texture2D.MipLevels = desc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     //exclude BC format for UAV
@@ -1197,14 +1197,14 @@ void Resource::Create(D3D12_RESOURCE_DESC resourceDesc, String name, ResourceCat
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        uav.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        uav.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = desc.Format;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
 }
 
@@ -1234,7 +1234,7 @@ void Resource::CreateTexture(uint3 resolution, DXGI_FORMAT format, bool mips, St
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_COMMON,
@@ -1257,9 +1257,9 @@ void Resource::CreateTexture(uint3 resolution, DXGI_FORMAT format, bool mips, St
     {
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
         auto desc = GetResource()->GetDesc();
-        srv.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
-        srv.handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        srv.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
+        srv.handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_SRV_DIMENSION dim = resourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? D3D12_SRV_DIMENSION_TEXTURE3D : D3D12_SRV_DIMENSION_TEXTURE2D;
 
@@ -1268,14 +1268,14 @@ void Resource::CreateTexture(uint3 resolution, DXGI_FORMAT format, bool mips, St
         SRVDesc.Format = desc.Format;
         SRVDesc.ViewDimension = dim;
         SRVDesc.Texture2D.MipLevels = desc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        uav.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        uav.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = desc.Format;
@@ -1291,7 +1291,7 @@ void Resource::CreateTexture(uint3 resolution, DXGI_FORMAT format, bool mips, St
             UAVDesc.Texture3D.FirstWSlice = 0;
             UAVDesc.Texture3D.WSize = resolution.z;
         }
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
 }
 
@@ -1323,7 +1323,7 @@ void Resource::CreateRenderTarget(uint2 resolution, DXGI_FORMAT format, String n
     clearValue.Color[2] = 0;
     clearValue.Color[3] = 0;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_COMMON,
@@ -1346,39 +1346,39 @@ void Resource::CreateRenderTarget(uint2 resolution, DXGI_FORMAT format, String n
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        srv.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
-        srv.handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        srv.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
+        srv.handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
         SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         SRVDesc.Format = desc.Format == DXGI_FORMAT_D32_FLOAT ? DXGI_FORMAT_R32_FLOAT : desc.Format;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         SRVDesc.Texture2D.MipLevels = desc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        uav.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        uav.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = desc.Format == DXGI_FORMAT_D32_FLOAT ? DXGI_FORMAT_R32_FLOAT : desc.Format;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
 
     {
-        rtv.handle = GPU::instance->descriptorHeap.GetRTVSlot(rtv);
+        rtv.handle = gpu.descriptorHeap.GetRTVSlot(rtv);
 
         auto desc = GetResource()->GetDesc();
         D3D12_RENDER_TARGET_VIEW_DESC RTVDesc = {};
         RTVDesc.Format = desc.Format;
         RTVDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-        GPU::instance->device->CreateRenderTargetView(GetResource(), &RTVDesc, rtv.handle);
+        gpu.device->CreateRenderTargetView(GetResource(), &RTVDesc, rtv.handle);
     }
 }
 
@@ -1408,7 +1408,7 @@ void Resource::CreateDepthTarget(uint2 resolution, String name)
     if (HLSL::reverseZ) clear.DepthStencil = { 0,0 };
     clear.Format = resourceDesc.Format;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -1431,41 +1431,41 @@ void Resource::CreateDepthTarget(uint2 resolution, String name)
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        srv.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
-        srv.handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        srv.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
+        srv.handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
         SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         SRVDesc.Format = DXGI_FORMAT_R32_FLOAT;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         SRVDesc.Texture2D.MipLevels = desc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     /*
     {
         auto desc = GetResource()->GetDesc();
         D3D12_CPU_DESCRIPTOR_HANDLE handle;
-        uav.offset = (uint)GPU::instance->descriptorHeap.globalDescriptorHeapSlots.Get();
-        handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        uav.offset = (uint)gpu.descriptorHeap.globalDescriptorHeapSlots.Get();
+        handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(uav.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = DXGI_FORMAT_R32_FLOAT;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
     */
 
     {
-        dsv.handle = GPU::instance->descriptorHeap.GetDSVSlot(dsv);
+        dsv.handle = gpu.descriptorHeap.GetDSVSlot(dsv);
 
         auto desc = GetResource()->GetDesc();
         D3D12_DEPTH_STENCIL_VIEW_DESC DepthDesc = {};
         DepthDesc.Format = desc.Format;
         DepthDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-        GPU::instance->device->CreateDepthStencilView(GetResource(), &DepthDesc, dsv.handle);
+        gpu.device->CreateDepthStencilView(GetResource(), &DepthDesc, dsv.handle);
     }
 }
 
@@ -1491,14 +1491,14 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
     resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
     D3D12_RESOURCE_ALLOCATION_INFO1 allocInfo;
-    GPU::instance->device->GetResourceAllocationInfo1(0, 1, &resourceDesc, &allocInfo);
+    gpu.device->GetResourceAllocationInfo1(0, 1, &resourceDesc, &allocInfo);
 
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
     if (upload)
     {
-        if (GPU::instance->features.gpuUploadHeap)
+        if (gpu.features.gpuUploadHeap)
         {
             allocationDesc.HeapType = D3D12_HEAP_TYPE_GPU_UPLOAD;
             initialState = D3D12_RESOURCE_STATE_COMMON;
@@ -1511,7 +1511,7 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
         resourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
     }
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         initialState,
@@ -1532,7 +1532,7 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
     lock.unlock();
 
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(srv);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
 
         auto desc = GetResource()->GetDesc();
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
@@ -1556,12 +1556,12 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
             SRVDesc.Format = DXGI_FORMAT_R32_TYPELESS;
             SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         }
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     if (!upload)
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(uav);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(uav);
 
         auto desc = GetResource()->GetDesc();
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
@@ -1583,7 +1583,7 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
             UAVDesc.Format = DXGI_FORMAT_R32_TYPELESS;
             UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         }
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
 }
 template <typename T>
@@ -1626,7 +1626,7 @@ void Resource::CreateReadBackBuffer(uint size, String name)
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_READBACK;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_COPY_DEST,
@@ -1647,24 +1647,24 @@ void Resource::CreateReadBackBuffer(uint size, String name)
 
     /*
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(srv);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
 
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
         SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         SRVDesc.Format = resourceDesc.Format;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         SRVDesc.Texture2D.MipLevels = resourceDesc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(allocation->GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(allocation->GetResource(), &SRVDesc, handle);
     }
 
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(uav);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(uav);
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = resourceDesc.Format;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(allocation->GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(allocation->GetResource(), nullptr, &UAVDesc, handle);
     }
     */
 }
@@ -1690,7 +1690,7 @@ void Resource::CreateAccelerationStructure(uint size, String name)
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
@@ -1711,25 +1711,25 @@ void Resource::CreateAccelerationStructure(uint size, String name)
     lock.unlock();
 
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(srv);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
 
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
         SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         SRVDesc.Format = resourceDesc.Format;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
         SRVDesc.RaytracingAccelerationStructure.Location = allocation->GetResource()->GetGPUVirtualAddress();
-        GPU::instance->device->CreateShaderResourceView(nullptr, &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(nullptr, &SRVDesc, handle);
     }
 
     /*
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(uav);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(uav);
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = resourceDesc.Format;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(allocation->GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(allocation->GetResource(), nullptr, &UAVDesc, handle);
     }
     */
 }
@@ -1739,8 +1739,8 @@ void Resource::BackBuffer(ID3D12Resource* backBuffer)
     rtv.raw = backBuffer;
 
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(srv);
-        srv.handle.ptr = static_cast<SIZE_T>(GPU::instance->descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(GPU::instance->descriptorHeap.descriptorIncrementSize));
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
+        srv.handle.ptr = static_cast<SIZE_T>(gpu.descriptorHeap.globalDescriptorHeap->GetGPUDescriptorHandleForHeapStart().ptr + INT64(srv.offset) * UINT64(gpu.descriptorHeap.descriptorIncrementSize));
 
         auto desc = GetResource()->GetDesc();
         D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
@@ -1748,30 +1748,30 @@ void Resource::BackBuffer(ID3D12Resource* backBuffer)
         SRVDesc.Format = desc.Format;
         SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         SRVDesc.Texture2D.MipLevels = desc.MipLevels;
-        GPU::instance->device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
+        gpu.device->CreateShaderResourceView(GetResource(), &SRVDesc, handle);
     }
 
     /*
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = GPU::instance->descriptorHeap.GetGlobalSlot(uav);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(uav);
 
         auto desc = GetResource()->GetDesc();
         D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
         UAVDesc.Format = desc.Format;
         UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         UAVDesc.Texture2D.MipSlice = 0;
-        GPU::instance->device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
+        gpu.device->CreateUnorderedAccessView(GetResource(), nullptr, &UAVDesc, handle);
     }
     */
 
     {
-        rtv.handle = GPU::instance->descriptorHeap.GetRTVSlot(rtv);
+        rtv.handle = gpu.descriptorHeap.GetRTVSlot(rtv);
 
         auto desc = GetResource()->GetDesc();
         D3D12_RENDER_TARGET_VIEW_DESC RTVDesc = {};
         RTVDesc.Format = desc.Format;
         RTVDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-        GPU::instance->device->CreateRenderTargetView(GetResource(), &RTVDesc, rtv.handle);
+        gpu.device->CreateRenderTargetView(GetResource(), &RTVDesc, rtv.handle);
     }
 
 }
@@ -1798,7 +1798,7 @@ void Resource::Release(bool deferred)
                 }
             }
             if (allocation->GetResource() != nullptr)
-                releaseResources.push_back({ GPU::instance->frameNumber , *this });
+                releaseResources.push_back({ gpu.frameNumber , *this });
 
             lock.unlock();
         }
@@ -1820,10 +1820,10 @@ void Resource::Release(bool deferred)
             if (allocation->GetResource() != nullptr)
             {
                 allocation->Release();
-                GPU::instance->descriptorHeap.FreeGlobalSlot(srv);
-                GPU::instance->descriptorHeap.FreeGlobalSlot(uav);
-                GPU::instance->descriptorHeap.FreeRTVSlot(rtv);
-                GPU::instance->descriptorHeap.FreeDSVSlot(dsv);
+                gpu.descriptorHeap.FreeGlobalSlot(srv);
+                gpu.descriptorHeap.FreeGlobalSlot(uav);
+                gpu.descriptorHeap.FreeRTVSlot(rtv);
+                gpu.descriptorHeap.FreeDSVSlot(dsv);
             }
         }
     }
@@ -1875,7 +1875,7 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
         IOs::Log("Resource {} full", WCharToString(allocation->GetName()));
 
     int bucket;
-    UploadBufferPool::Buffer up = GPU::instance->uploadBufferPool.Acquire(dataSize, bucket);
+    UploadBufferPool::Buffer up = gpu.uploadBufferPool.Acquire(dataSize, bucket);
 
     if (bucket >= 0)
     {
@@ -1886,7 +1886,7 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
         cb.cmd->CopyBufferRegion(allocation->GetResource(), offset, up.alloc->GetResource(), 0, dataSize);
         lock.unlock();
 
-        GPU::instance->uploadBufferPool.Retire(up, bucket, GPU::instance->frameNumber);
+        gpu.uploadBufferPool.Retire(up, bucket, gpu.frameNumber);
         return;
     }
 
@@ -1909,7 +1909,7 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
 
-    HRESULT hr = GPU::instance->allocator->CreateResource(
+    HRESULT hr = gpu.allocator->CreateResource(
         &allocationDesc,
         &resourceDesc,
         D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -1922,7 +1922,7 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
 
     uploadAllocation->SetName(L"UploadBuffer");
     lock.lock();
-    releaseResources.push_back({ GPU::instance->frameNumber, *tmpUpRes });
+    releaseResources.push_back({ gpu.frameNumber, *tmpUpRes });
     lock.unlock();
 
     void* buf;
@@ -1961,7 +1961,7 @@ void Resource::Barrier(CommandBuffer& cb)
 void Resource::ReleaseResources(bool everything)
 {
     //ZoneScoped;
-    uint frameNumberThreshold = GPU::instance->frameNumber - 1;
+    uint frameNumberThreshold = gpu.frameNumber - 1;
     if (everything)
         frameNumberThreshold = UINT_MAX;
     for (int i = (int)releaseResources.size() - 1; i >= 0; i--)
@@ -1991,7 +1991,7 @@ std::vector< std::pair<uint, Resource>> Resource::releaseResources;
 void CommandBuffer::SetCompute(Shader& shader)
 {
     // SetDescriptorHeaps must be set before SetPipelineState because of dynamic indexing in descriptorHeap
-    cmd->SetDescriptorHeaps(1, &GPU::instance->descriptorHeap.globalDescriptorHeap);
+    cmd->SetDescriptorHeaps(1, &gpu.descriptorHeap.globalDescriptorHeap);
     cmd->SetComputeRootSignature(shader.rootSignature);
     cmd->SetPipelineState(shader.pso);
     //cmd->SetGraphicsRootDescriptorTable();
@@ -1999,14 +1999,14 @@ void CommandBuffer::SetCompute(Shader& shader)
 void CommandBuffer::SetRaytracing(Shader& shader)
 {
     // SetDescriptorHeaps must be set before SetPipelineState because of dynamic indexing in descriptorHeap
-    cmd->SetDescriptorHeaps(1, &GPU::instance->descriptorHeap.globalDescriptorHeap);
+    cmd->SetDescriptorHeaps(1, &gpu.descriptorHeap.globalDescriptorHeap);
     cmd->SetComputeRootSignature(shader.rootSignature);
     cmd->SetPipelineState1(shader.rtStateObject);
 }
 void CommandBuffer::SetGraphic(Shader& shader)
 {
     // SetDescriptorHeaps must be set before SetPipelineState because of dynamic indexing in descriptorHeap
-    cmd->SetDescriptorHeaps(1, &GPU::instance->descriptorHeap.globalDescriptorHeap);
+    cmd->SetDescriptorHeaps(1, &gpu.descriptorHeap.globalDescriptorHeap);
     cmd->SetGraphicsRootSignature(shader.rootSignature);
     cmd->SetPipelineState(shader.pso);
     cmd->IASetPrimitiveTopology(shader.primitiveTopology);
@@ -2017,10 +2017,10 @@ void CommandBuffer::On(ID3D12CommandQueue* _queue, String name)
     queue = _queue;
     D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 #ifdef ASYNC_COMPUTE
-    if (queue == GPU::instance->computeQueue) type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    if (queue == gpu.computeQueue) type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 #endif
-    if (queue == GPU::instance->copyQueue) type = D3D12_COMMAND_LIST_TYPE_COPY;
-    HRESULT hr = GPU::instance->device->CreateCommandAllocator(type, IID_PPV_ARGS(&cmdAlloc));
+    if (queue == gpu.copyQueue) type = D3D12_COMMAND_LIST_TYPE_COPY;
+    HRESULT hr = gpu.device->CreateCommandAllocator(type, IID_PPV_ARGS(&cmdAlloc));
     if (FAILED(hr))
     {
         GPU::PrintDeviceRemovedReason(hr);
@@ -2031,7 +2031,7 @@ void CommandBuffer::On(ID3D12CommandQueue* _queue, String name)
     {
         GPU::PrintDeviceRemovedReason(hr);
     }
-    hr = GPU::instance->device->CreateCommandList(0, type, cmdAlloc, NULL, IID_PPV_ARGS(&cmd));
+    hr = gpu.device->CreateCommandList(0, type, cmdAlloc, NULL, IID_PPV_ARGS(&cmd));
     if (FAILED(hr))
     {
         GPU::PrintDeviceRemovedReason(hr);
@@ -2046,7 +2046,7 @@ void CommandBuffer::On(ID3D12CommandQueue* _queue, String name)
     {
         GPU::PrintDeviceRemovedReason(hr);
     }
-    hr = GPU::instance->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&passEnd.fence));
+    hr = gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&passEnd.fence));
 
     passEnd.fenceValue = 0;
     passEnd.fence->SetName(wname.c_str());
@@ -2096,7 +2096,7 @@ class ConstantBuffer
         {
             if (start >= ranges[i].start && start <= ranges[i].end)
             {
-                IOs::instance->Log("range overlap start {} end {}, range start {} end {}", start, end, ranges[i].start, ranges[i].end);
+                ios.Log("range overlap start {} end {}, range start {} end {}", start, end, ranges[i].start, ranges[i].end);
             }
         }
         ranges.push_back({ start, end });
@@ -2104,11 +2104,9 @@ class ConstantBuffer
 #endif
 
 public:
-    static ConstantBuffer* instance;
 
     void On()
     {
-        instance = this;
         count = 0;
     }
 
@@ -2162,7 +2160,7 @@ public:
         return pageBuff.GetResource()->GetGPUVirtualAddress() + (indexInPage * ConstantBufferStride);
     }
 };
-ConstantBuffer* ConstantBuffer::instance;
+ConstantBuffer constantBuffer;
 
 template <class T>
 class StructuredBuffer
@@ -2604,7 +2602,6 @@ public:
 //github.com/TheRealMJP/DeferredTexturing/blob/experimental/SampleFramework12/v1.01/Graphics/Profiler.cpp
 struct Profiler
 {
-    static Profiler* instance;
 
     struct ProfileData
     {
@@ -2675,7 +2672,7 @@ struct Profiler
         queryheapDesc.Count = PerQueueData::maxProfiles;
         queryheapDesc.NodeMask = 0;
         queryheapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-        GPU::instance->device->CreateQueryHeap(&queryheapDesc, IID_PPV_ARGS(&queryHeap));
+        gpu.device->CreateQueryHeap(&queryheapDesc, IID_PPV_ARGS(&queryHeap));
 
         for (uint i = 0; i < PerQueueData::queueCount; i++)
         {
@@ -2688,7 +2685,6 @@ struct Profiler
             prof.profileBuffer.CreateBuffer((UINT)(PerQueueData::maxProfiles));
         }
 
-        instance = this;
     }
 
     UINT64 StartProfile(CommandBuffer& cb, const LPCSTR name)
@@ -2697,11 +2693,11 @@ struct Profiler
         lock.lock();
 
         uint queueIndex = 0;
-        if (cb.queue == GPU::instance->graphicQueue)
+        if (cb.queue == gpu.graphicQueue)
             queueIndex = 0;
-        if (cb.queue == GPU::instance->computeQueue)
+        if (cb.queue == gpu.computeQueue)
             queueIndex = 1;
-        if (cb.queue == GPU::instance->copyQueue)
+        if (cb.queue == gpu.copyQueue)
             queueIndex = 2;
 
         auto& prof = queueProfile[queueIndex];
@@ -2747,11 +2743,11 @@ struct Profiler
         if (cb.profileIdx != UINT(-1))
         {
             uint queueIndex = 0;
-            if (cb.queue == GPU::instance->graphicQueue)
+            if (cb.queue == gpu.graphicQueue)
                 queueIndex = 0;
-            if (cb.queue == GPU::instance->computeQueue)
+            if (cb.queue == gpu.computeQueue)
                 queueIndex = 1;
-            if (cb.queue == GPU::instance->copyQueue)
+            if (cb.queue == gpu.copyQueue)
                 queueIndex = 2;
 
             auto& prof = queueProfile[queueIndex];
@@ -2809,7 +2805,7 @@ struct Profiler
         QueryPerformanceFrequency((LARGE_INTEGER*)&qpcFrequency);
 
         ID3D12CommandQueue* queues[PerQueueData::queueCount] =
-            { GPU::instance->graphicQueue, GPU::instance->computeQueue, GPU::instance->copyQueue };
+            { gpu.graphicQueue, gpu.computeQueue, gpu.copyQueue };
 
         for (uint i = 0; i < ARRAYSIZE(queueProfile); i++)
         {
@@ -2884,7 +2880,7 @@ struct Profiler
         queryHeap->Release();
     }
 };
-Profiler* Profiler::instance;
+Profiler profiler;
 
 struct Vertex // full-precision CPU/disk vertex (MeshData / .mesh). NOT the GPU layout (see VertexPacked).
 {
@@ -3039,7 +3035,6 @@ inline void PackMeshVertices(const std::vector<Vertex>& source, MeshData& meshDa
 
 struct MeshStorage
 {
-    static MeshStorage* instance;
 
     uint nextMeshOffset = 0;
     Resource meshes;
@@ -3176,7 +3171,7 @@ struct MeshStorage
         row.resultBytes = (uint)resultBytes;
         row.primitives = primitives;
         row.builds++;
-        row.lastFrame = GPU::instance->frameNumber;
+        row.lastFrame = gpu.frameNumber;
     }
 
     std::recursive_mutex lock;
@@ -3204,7 +3199,6 @@ struct MeshStorage
 
     void On()
     {
-        instance = this;
         meshes.CreateBuffer<HLSL::Mesh>(meshesMaxCount, "meshes");
         meshesAllocatedCount = meshesMaxCount;
         meshlets.CreateBuffer<HLSL::Meshlet>(meshletMaxCount, "meshlets");
@@ -3248,7 +3242,6 @@ struct MeshStorage
         }
         allMeshes.clear();
         overrideFreeListBySource.clear();
-        instance = nullptr;
     }
 
     void EnsureBufferCapacity(Resource& resource, uint& allocatedCount, uint requiredCount, uint elementStride, const String& bufferName, CommandBuffer& commandBuffer)
@@ -3324,7 +3317,7 @@ struct MeshStorage
 
         // High RT BLAS from LOD1 unless an OMM gets linked (same condition as LoadBLAS: the micromap
         // is indexed by LOD0 triangles). Uploaded with the mesh so GetRTSurfaceData can match it.
-        bool linksOMM = omm != nullptr && omm->IsValid() && GPU::instance->features.raytracingTier12;
+        bool linksOMM = omm != nullptr && omm->IsValid() && gpu.features.raytracingTier12;
         newMesh.rtHighLod = (newMesh.lodCount > 1 && !linksOMM) ? 1 : 0;
         newMesh.rtPad0 = newMesh.rtPad1 = newMesh.rtPad2 = 0;
 
@@ -3409,7 +3402,7 @@ struct MeshStorage
 
         // TODO : since BuildOMMArray and BuildBLAS are called just once, put all code in LoadBLAS and remove BuildOMMArray and BuildBLAS functions
 
-        if (omm != nullptr && omm->IsValid() && GPU::instance->features.raytracingTier12)
+        if (omm != nullptr && omm->IsValid() && gpu.features.raytracingTier12)
         {
             BuildOMMArray(*omm, mesh, commandBuffer);
 
@@ -3469,7 +3462,7 @@ struct MeshStorage
         inputsDesc.pOpacityMicromapArrayDesc = &arrayDesc;
 
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-        GPU::instance->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputsDesc, &info);
+        gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&inputsDesc, &info);
         if (info.ScratchDataSizeInBytes <= 0 || info.ResultDataMaxSizeInBytes <= 0)
         {
             IOs::Log("Raytracing OMM array Creation Error");
@@ -3542,7 +3535,7 @@ struct MeshStorage
         prebuildDesc.Flags = buildFlags;
 
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-        GPU::instance->device->GetRaytracingAccelerationStructurePrebuildInfo(&prebuildDesc, &info);
+        gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&prebuildDesc, &info);
 
         if (info.ScratchDataSizeInBytes <= 0 || info.ResultDataMaxSizeInBytes <= 0)// || info.UpdateScratchDataSizeInBytes <= 0)
         {
@@ -3677,21 +3670,19 @@ struct MeshStorage
 
     // TODO : a real release in meshStorage
 };
-MeshStorage* MeshStorage::instance;
+MeshStorage meshStorage;
 
 struct TextureStorage
 {
-    static TextureStorage* instance;
     std::unordered_map<uint, Resource> textures;
     uint nextIndex = 0;
 
-    void On() { instance = this; }
+    void On() {}
     void Off()
     {
         for (auto& kv : textures)
             kv.second.Release();
         textures.clear();
-        instance = nullptr;
     }
 
     void Release(uint index)
@@ -3712,21 +3703,19 @@ struct TextureStorage
         return slot;
     }
 };
-TextureStorage* TextureStorage::instance;
+TextureStorage textureStorage;
 
 struct ShaderStorage
 {
-    static ShaderStorage* instance;
     std::unordered_map<uint, Shader> shaders;
     uint nextIndex = 0;
 
-    void On() { instance = this; }
+    void On() {}
     void Off()
     {
         for (auto& kv : shaders)
             kv.second.Release();
         shaders.clear();
-        instance = nullptr;
     }
 
     // existingIndex == ~0u -> claim a fresh slot (first load); otherwise reuse that slot in place
@@ -3738,4 +3727,4 @@ struct ShaderStorage
         return shaders[outIndex];
     }
 };
-ShaderStorage* ShaderStorage::instance;
+ShaderStorage shaderStorage;

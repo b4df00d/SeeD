@@ -335,17 +335,6 @@ EngineState engineState;
 #include "Tasks.h"
 #include "GPU.h"
 
-// TODO : find a solution for this foward declared stuff ... i dont like it
-
-// Defined in Renderer.h: the main view's camera for this frame, false while the renderer is not up
-// yet. Declared here so Terrain.h can be included before Renderer.h -- the terrain components have
-// to be declared before the renderer queries them, and this is all its streaming system needs back.
-bool GetMainViewCamera(HLSL::Camera& camera);
-
-// Defined in Loading.h. World::Load routes anything that is not a .seed to the
-// importer, but World.h is included first, so it reaches SceneLoader through this.
-void ImportSceneFile(String path);
-
 #include "World.h"
 #include "UI.h"
 #include "Loading.h"
@@ -373,21 +362,20 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     Engine engine;
 
 #ifdef _DEBUG
-    engine.ios.window.usevSync = true;
+    ios.window.usevSync = true;
 #endif
-    engine.ios.window.windowInstance = hInstance;
+    ios.window.windowInstance = hInstance;
 
-    Project project;
     project.Load(lpCmdLine ? String(lpCmdLine) : String(""));
-    project.Setup(engine);
-    project.SetupRenderSettings(engine);
+    project.Setup();
+    project.SetupRenderSettings();
 
     engine.On();
 
     if (!project.startupScene.empty())
     {
         String scene = project.SceneAbs(project.startupScene);
-        if (!World::instance->Load(scene).imported)
+        if (!LoadScene(scene).imported)
             editorState.currentWorldPath = scene; // only a .seed is a world we can save back
         editorState.dirtyHierarchy = true;
     }
@@ -396,5 +384,5 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     engine.Off();
 
     // TODO : not super clear... engine.Off() is already called... thats weird
-    return engine.calibration.ExitCode();
+    return calibration.ExitCode();
 }

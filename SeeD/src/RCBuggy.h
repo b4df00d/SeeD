@@ -1596,9 +1596,10 @@ namespace RCBuggySim
     // =============================================================================================
     // The system: records per chassis entity, rebuilt on vehicleDirty, transforms written back
     // =============================================================================================
-    struct Manager
+    // The RC buggy system (parallel, runs after the physics sync): builds a Runtime -- a Jolt step
+    // listener -- per chassis body, and owns the physics contact listener and chassis shape hooks.
+    struct Manager : Systems::SystemBase
     {
-        static Manager* instance;
         std::unordered_map<uint, Runtime*> cars;           // key = chassis entity id
         // key = chassis BodyID, for the contact filter on Jolt's workers. Rebuilt at the end of Sync;
         // only read during the step, so no lock.
@@ -1623,10 +1624,13 @@ namespace RCBuggySim
 
         void Remove(std::unordered_map<uint, Runtime*>::iterator it)
         {
-            if (Physics::instance != nullptr)
-                Physics::instance->physicsSystem.RemoveStepListener(it->second);
+            physics.physicsSystem.RemoveStepListener(it->second);
             delete it->second;
         }
+
+        void On() override;     // below: it installs hooks defined after the Manager
+        void Off() override;
+        void Update(World* world) override { Sync(world); }
 
         void Shutdown()
         {
@@ -1643,7 +1647,7 @@ namespace RCBuggySim
             double mass = 1.5;
             V3 com(0, 0.035, 0);
             {
-                JPH::BodyLockRead lock(Physics::instance->physicsSystem.GetBodyLockInterface(), bodyID);
+                JPH::BodyLockRead lock(physics.physicsSystem.GetBodyLockInterface(), bodyID);
                 if (!lock.Succeeded())
                     return false;
                 const JPH::Body& body = lock.GetBody();
@@ -1657,7 +1661,7 @@ namespace RCBuggySim
                 if (invMass > 0) mass = 1.0 / invMass;
                 com = FromJ(body.GetShape()->GetCenterOfMass());
             }
-            double g = Physics::instance->physicsSystem.GetGravity().Length();
+            double g = physics.physicsSystem.GetGravity().Length();
             if (g < 0.1) g = 9.81;
 
             Params P;
@@ -1691,11 +1695,11 @@ namespace RCBuggySim
             // which always sit a few mm in the ground -- a sweep that starts inside the floor
             // returns whatever EPA makes of it, and the CCD impulse threw the car around.
             {
-                JPH::BodyLockWrite lock(Physics::instance->physicsSystem.GetBodyLockInterface(), bodyID);
+                JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), bodyID);
                 if (lock.Succeeded())
                     lock.GetBody().SetEnhancedInternalEdgeRemoval(true);
             }
-            Physics::instance->physicsSystem.GetBodyInterface().SetMotionQuality(bodyID, JPH::EMotionQuality::Discrete);
+            physics.physicsSystem.GetBodyInterface().SetMotionQuality(bodyID, JPH::EMotionQuality::Discrete);
 
             const EndParams& F = rt.P.end[0];
             const EndParams& R = rt.P.end[1];
@@ -1708,8 +1712,6 @@ namespace RCBuggySim
         void Sync(World* world)
         {
             ZoneScopedN("RCBuggySync");
-            if (Physics::instance == nullptr)
-                return;
             frame++;
             collisionDebug.EndFrame();      // the step that just ran filled the counters
 
@@ -1733,8 +1735,8 @@ namespace RCBuggySim
                 World::Entity ent = result[i];
                 seen.insert(ent.id);
 
-                auto bodyRecord = Physics::instance->bodies.find(ent.id);
-                bool hasBody = bodyRecord != Physics::instance->bodies.end() && bodyRecord->second.rev == ent.rev;
+                auto bodyRecord = physics.bodies.find(ent.id);
+                bool hasBody = bodyRecord != physics.bodies.end() && bodyRecord->second.rev == ent.rev;
                 bool dirty = ent.Has<Components::State>() && (ent.Get<Components::State>().flags & Components::State::Flags::vehicleDirty);
 
                 auto it = cars.find(ent.id);
@@ -1759,7 +1761,7 @@ namespace RCBuggySim
                         continue;
                     }
                     cars[ent.id] = rt;
-                    Physics::instance->physicsSystem.AddStepListener(rt);
+                    physics.physicsSystem.AddStepListener(rt);
                 }
                 else
                 {
@@ -1777,7 +1779,7 @@ namespace RCBuggySim
                 // A sleeping body's listener still runs, but OnStep skips inactive bodies -- and the
                 // listener does not run at all while nothing in the world is active.
                 if (rt->throttle != 0 || rt->steering != 0)
-                    Physics::instance->physicsSystem.GetBodyInterface().ActivateBody(rt->body);
+                    physics.physicsSystem.GetBodyInterface().ActivateBody(rt->body);
 
                 ApplyMass(*rt);
                 UpdateWheelColliders(*rt);
@@ -1806,7 +1808,7 @@ namespace RCBuggySim
                     continue;
                 byBody[rt->body.GetIndexAndSequenceNumber()] = rt;
                 if (rt->gateChanged.exchange(false, std::memory_order_relaxed))
-                    Physics::instance->physicsSystem.GetBodyInterface().InvalidateContactCache(rt->body);
+                    physics.physicsSystem.GetBodyInterface().InvalidateContactCache(rt->body);
             }
         }
 
@@ -1816,7 +1818,7 @@ namespace RCBuggySim
         // The body's mass is kept as Physics set it. The step is not running here (see Sync).
         void ApplyMass(Runtime& rt)
         {
-            JPH::BodyLockWrite lock(Physics::instance->physicsSystem.GetBodyLockInterface(), rt.body);
+            JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), rt.body);
             if (!lock.Succeeded() || !lock.GetBody().IsDynamic())
                 return;
             JPH::MotionProperties* mp = lock.GetBody().GetMotionProperties();
@@ -1841,7 +1843,7 @@ namespace RCBuggySim
         // every step from the shape's local bounds, which ModifyShapes keeps up to date.
         void UpdateWheelColliders(Runtime& rt)
         {
-            JPH::BodyLockWrite lock(Physics::instance->physicsSystem.GetBodyLockInterface(), rt.body);
+            JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), rt.body);
             if (!lock.Succeeded())
                 return;
             JPH::Body& b = lock.GetBody();
@@ -1961,13 +1963,9 @@ namespace RCBuggySim
             }
         }
     };
-    Manager* Manager::instance = nullptr;
 }
 
-// Forward-declared in Physic.h: Physics::Update and Physics::Off call these.
-static RCBuggySim::Manager rcBuggyManager;
-void RCBuggySync(World* world) { rcBuggyManager.Sync(world); }
-void RCBuggyShutdown() { rcBuggyManager.Shutdown(); }
+RCBuggySim::Manager rcBuggyManager;
 
 World::Entity RCBuggyChassisOf(World::Entity ent)
 {
@@ -2178,6 +2176,40 @@ void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, cons
         if (kind == skidShapeTag)
             ioSettings.mCombinedRestitution = 0.0f;
     }
+}
+
+// Physics' contact listener: Jolt workers call it with every body locked (no locking, no world access).
+class RCBuggyContactListener final : public JPH::ContactListener
+{
+public:
+    JPH::ValidateResult OnContactValidate(const JPH::Body& body1, const JPH::Body& body2, JPH::RVec3Arg baseOffset, const JPH::CollideShapeResult& result) override
+    {
+        return RCBuggyValidateContact(body1, body2, baseOffset, result);
+    }
+    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings) override
+    {
+        RCBuggyContactSettings(body1, body2, manifold, ioSettings);
+    }
+    void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings) override
+    {
+        RCBuggyContactSettings(body1, body2, manifold, ioSettings);
+    }
+};
+RCBuggyContactListener rcBuggyContactListener;
+
+// Registered after physics (Engine::On), so Jolt is up here and still up in Off.
+void RCBuggySim::Manager::On()
+{
+    physics.physicsSystem.SetContactListener(&rcBuggyContactListener);
+    physics.shapeOverride = RCBuggyChassisShape;
+}
+
+void RCBuggySim::Manager::Off()
+{
+    // step listeners holding body ids: out before physics destroys the bodies
+    Shutdown();
+    physics.physicsSystem.SetContactListener(nullptr);
+    physics.shapeOverride = nullptr;
 }
 
 namespace Components
@@ -2473,7 +2505,6 @@ namespace RCSetupFile
 // anti-squat construction, the camber, bump-steer and motion-ratio curves over the travel, and
 // the four corner loads while driving. Every edit raises vehicleDirty, which rebuilds the tables
 // without resetting the running car.
-void MakeRCBuggy(bool fourWD);
 
 class RCSetupWindow : public EditorWindow
 {
@@ -3222,8 +3253,8 @@ public:
         }
 
         World::Entity car = RCBuggyChassisOf(editorState.selectedObject);
-        if (!car.IsValid() && World::instance != nullptr)
-            car = RCBuggyFirst(World::instance);
+        if (!car.IsValid())
+            car = RCBuggyFirst(&world);
         if (!car.IsValid())
         {
             ImGui::TextDisabled("No RC buggy in the scene. Edit > New Entity > RC Buggy 1/10 ...");

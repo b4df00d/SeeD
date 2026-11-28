@@ -3,8 +3,7 @@
 // Terrain components + the systems that drive them. Main.cpp includes this right after Loading.h
 // (whose MeshLoader / AssetLibrary / DirectXTex the systems below use) and BEFORE Renderer.h,
 // which queries these components. The one thing the streaming system needs from the renderer --
-// the main view camera -- comes through GetMainViewCamera, declared in Main.cpp and defined in
-// Renderer.h.
+// the main view camera -- is the mainViewCamera global (World.h), which the renderer writes.
 namespace Components
 {
     struct Terrain : ComponentBase<Terrain>
@@ -54,8 +53,8 @@ namespace Components
         DefaultPropertyDraw(Terrain::mask, p);
 
         Terrain* t = (Terrain*)p;
-        if (MeshLoader::instance != nullptr && ImGui::Button("Build Grid Mesh"))
-            t->gridMesh = MeshLoader::instance->BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
+        if (ImGui::Button("Build Grid Mesh"))
+            t->gridMesh = meshLoader.BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
     }
 
     struct TerrainBaking : ComponentBase<TerrainBaking>
@@ -145,12 +144,10 @@ namespace Systems
 
         void PublishChurn()
         {
-            if (Profiler::instance == nullptr)
-                return;
-            Profiler::instance->frameData.terrainReusedUnchanged = churn.reusedUnchanged;
-            Profiler::instance->frameData.terrainReusedRewritten = churn.reusedRewritten;
-            Profiler::instance->frameData.terrainCreated = churn.created;
-            Profiler::instance->frameData.terrainReleased = churn.released;
+            profiler.frameData.terrainReusedUnchanged = churn.reusedUnchanged;
+            profiler.frameData.terrainReusedRewritten = churn.reusedRewritten;
+            profiler.frameData.terrainCreated = churn.created;
+            profiler.frameData.terrainReleased = churn.released;
         }
 
         TerrainStreaming() { phase = Phase::exclusive; }
@@ -178,7 +175,7 @@ namespace Systems
 
             World::Entity ent = World::Entity(heightmap);
             String texName = ent.Get<Components::Name>().name;
-            String srcPath = AssetLibrary::instance->FindInImportPath(texName);
+            String srcPath = assetLibrary.FindInImportPath(texName);
             if (srcPath.size() == 0)
             {
                 IOs::Log("terrain height pyramid: source image not found for '{}', using conservative fallback", texName.c_str());
@@ -366,8 +363,8 @@ namespace Systems
             if (ent.Has<Components::MeshOverride>())
             {
                 auto& ov = ent.Get<Components::MeshOverride>();
-                if (ov.overrideMeshIndex != ~0u && MeshStorage::instance != nullptr)
-                    MeshStorage::instance->FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                if (ov.overrideMeshIndex != ~0u)
+                    meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
             }
             ent.ReleaseImmediately();
             churn.released++;
@@ -390,7 +387,7 @@ namespace Systems
         void TryAttachOverride(World::Entity terrainEntity, Components::Terrain& terrain, Components::MeshOverride& ov, Components::TerrainBaking& baking, float scaleXZ)
         {
             Components::Mesh& gridMeshCmp = terrain.gridMesh.Get();
-            Mesh* sourceMesh = AssetLibrary::instance->Get<Mesh>(gridMeshCmp.id);
+            Mesh* sourceMesh = assetLibrary.Get<Mesh>(gridMeshCmp.id);
             if (sourceMesh == nullptr)
                 return;
 
@@ -401,7 +398,7 @@ namespace Systems
             ComputeOverrideHeightRange(terrain, aabbMinY, aabbExtentY);
             float3 overrideAabbMin((float)sourceMesh->aabbMin.x * scaleXZ, aabbMinY, (float)sourceMesh->aabbMin.z * scaleXZ);
             float3 overrideAabbExtent((float)sourceMesh->aabbExtent.x * scaleXZ, aabbExtentY, (float)sourceMesh->aabbExtent.z * scaleXZ);
-            ov.overrideMeshIndex = MeshStorage::instance->CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, AssetLibrary::instance->commandBuffer.Get());
+            ov.overrideMeshIndex = meshStorage.CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, assetLibrary.commandBuffer.Get());
             ov.sourceMeshIndex = sourceMesh->storageIndex;
             baking.terrain.Set(terrainEntity);
             ov.dirty = 1; // always bake at least once before this node is ever rendered
@@ -497,7 +494,7 @@ namespace Systems
                                 auto& ov = ent.Get<Components::MeshOverride>();
                                 if (ov.overrideMeshIndex != ~0u)
                                 {
-                                    MeshStorage::instance->FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                                    meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
                                     ov.overrideMeshIndex = ~0u;
                                 }
                             }
@@ -590,12 +587,7 @@ namespace Systems
             World::EntityList terrains = world->Query(Components::Terrain::mask, 0, true);
             if (terrains.empty()) { ClearAll(); PublishChurn(); return; }
 
-            HLSL::Camera camera;
-            if (!GetMainViewCamera(camera))
-            {
-                PublishChurn();
-                return;
-            }
+            const HLSL::Camera& camera = mainViewCamera;
             float invTanHalfFovY = 1.0f / tanf(camera.fovY * (3.14159265f / 180.0f) * 0.5f);
 
             presentTerrains.clear();
@@ -682,3 +674,4 @@ namespace Systems
         }
     };
 }
+Systems::TerrainStreaming terrainStreaming;

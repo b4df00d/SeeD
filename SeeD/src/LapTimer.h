@@ -154,7 +154,6 @@ namespace Systems
     // frame, so reading the pose and Driver::resetsThisFrame in parallel with it would race.
     struct LapTimer : SystemBase
     {
-        static LapTimer* instance;
 
         using Clock = std::chrono::steady_clock;
         static constexpr uint maxShownLaps = 10;
@@ -202,11 +201,10 @@ namespace Systems
 
         void On() override
         {
-            instance = this;
-            runAfter = { Driver::instance };
-            Driver::resetPose = [](World::Entity vehicle, float3& position, quaternion& rotation)
+            runAfter = { &driver };
+            Driver::resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
             {
-                return LapTimer::instance != nullptr && LapTimer::instance->RespawnPose(vehicle, position, rotation);
+                return RespawnPose(vehicle, position, rotation);
             };
             GameWindow::Register(&window);
         }
@@ -215,7 +213,6 @@ namespace Systems
         {
             GameWindow::Unregister(&window);
             Driver::resetPose = nullptr;
-            instance = nullptr;
         }
 
         // Clears every car's results and drops the laps being timed (they restart at the next crossing).
@@ -394,8 +391,8 @@ namespace Systems
             }
         }
     };
-    LapTimer* LapTimer::instance = nullptr;
 }
+Systems::LapTimer lapTimer;
 
 // "1:23.456" (or "23.456" under a minute)
 static void FormatLapTime(double seconds, char* out, size_t size)
@@ -413,11 +410,8 @@ static void FormatLapTime(double seconds, char* out, size_t size)
 
 void Systems::LapTimer::Window::Update()
 {
-    LapTimer* timer = LapTimer::instance;
-    if (timer == nullptr || World::instance == nullptr)
-        return;
-    const CarLaps* car = timer->PlayerCar();
-    if (!timer->hasStartLine && (car == nullptr || car->count == 0))
+    const CarLaps* car = lapTimer.PlayerCar();
+    if (!lapTimer.hasStartLine && (car == nullptr || car->count == 0))
         return;     // nothing to time on this track
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -450,7 +444,7 @@ void Systems::LapTimer::Window::Update()
 
     bool smallFont = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
-    if (!timer->hasStartLine)
+    if (!lapTimer.hasStartLine)
         ImGui::TextColored(GameStyle::red, "No start line");
     else if (car == nullptr)
         ImGui::TextColored(GameStyle::dim, "No car");
@@ -458,8 +452,8 @@ void Systems::LapTimer::Window::Update()
         ImGui::TextColored(GameStyle::dim, "Cross the line to start");
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
-    else if (timer->checkpointCount > 0)
-        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, timer->checkpointCount);
+    else if (lapTimer.checkpointCount > 0)
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, lapTimer.checkpointCount);
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
     if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
@@ -522,7 +516,7 @@ void Systems::LapTimer::Window::Update()
 
     ImGui::Spacing();
     if (ImGui::Button("Reset"))
-        timer->Reset();
+        lapTimer.Reset();
 
     GameStyle::PopFont(smallFont);
     ImGui::End();

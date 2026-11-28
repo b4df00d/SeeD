@@ -58,7 +58,6 @@ class IOs
 {
 public:
 
-	static IOs* instance;
 
     struct WindowInformation
     {
@@ -816,13 +815,11 @@ public:
 		SetFocus(window.windowHandle);
 		UpdateWindow(window.windowHandle);
 
-		instance = this;
 		return;
 	}
 
 	void Off()
 	{
-		instance = nullptr;
 	}
 
 	void ProcessMessages()
@@ -922,4 +919,4 @@ public:
 		OutputDebugStringW(message.c_str());
 	}
 };
-IOs* IOs::instance;
+IOs ios;

@@ -2737,12 +2737,10 @@ static quaternion TrackLookRotation(TrackGen::V3 dir)
 
 namespace Systems
 {
-    // Not a World::systems entry: it creates and releases entities, so it runs single-threaded in the
-    // world flow (Engine::ScheduleWorld), after the streaming tasks and before the physics sync.
-    // Builds every Track and every Gym.
+    // Builds every Track and every Gym. An exclusive system: it creates and releases entities, so it
+    // runs in the single-threaded chain, after the streaming systems and before the physics sync.
     struct TrackBuilder : SystemBase
     {
-        static TrackBuilder* instance;
 
         struct Record
         {
@@ -2766,11 +2764,9 @@ namespace Systems
         std::mt19937 rng{ std::random_device{}() };
 
         TrackBuilder() { phase = Phase::exclusive; }
-        void On() override { instance = this; }
         void Off() override
         {
             records.clear();
-            instance = nullptr;
         }
 
         // One record per owner AND kind: an entity can carry both a Track and a Gym, and each keeps
@@ -2854,15 +2850,14 @@ namespace Systems
                     TrackGen::V3 centre;
                     if (!piece.mesh.ToMesh(mat, original, centre))
                         continue;
-                    MeshData meshData = MeshLoader::instance->Process(original, 0, 0);
+                    MeshData meshData = meshLoader.Process(original, 0, 0);
                     if (meshData.LODs.empty())
                         continue;
                     String name = std::format("{}{:08X}_{}_{}", prefix, id, piece.name, matNames[mat]);
-                    assetID assetId = MeshLoader::instance->Write(meshData, name);
+                    assetID assetId = meshLoader.Write(meshData, name);
                     written++;
                     // same name, same id as last build: the physics cache would hand back the old shape
-                    if (Physics::instance)
-                        Physics::instance->ForgetMeshShape(assetId);
+                    physics.ForgetMeshShape(assetId);
 
                     World::Entity meshEnt;
                     meshEnt.Make(Components::Mesh::mask);
@@ -2942,8 +2937,6 @@ namespace Systems
             {
                 Components::Gym g = owner.Get<Components::Gym>();     // copy: Make below moves pools around
                 rec.build = TrackGen::GenerateGym(g);
-                if (MeshLoader::instance == nullptr)
-                    return;
                 uint written = SpawnPieces(owner, rec, "Gym", g.gymId, TrackGen::gymMatCount, TrackGen::gymMaterialNames,
                                            [&](uint m) { return GymMaterial(g, m); }, g.colliders, 0.6f);
                 IOs::Log("Gym {:08X}: {} ({} meshes, generated in {:.1f} ms)", g.gymId, rec.build->message.c_str(), written, rec.build->milliseconds);
@@ -2952,7 +2945,7 @@ namespace Systems
 
             Components::Track t = owner.Get<Components::Track>();
             rec.build = TrackGen::Generate(t, TrackGen::Options{});
-            if (!rec.build->ok || MeshLoader::instance == nullptr)
+            if (!rec.build->ok)
                 return;
             uint written = SpawnPieces(owner, rec, "Track", t.trackId, TrackGen::matCount, TrackGen::materialNames,
                                        [&](uint m) { return TrackMaterial(t, m); }, t.colliders, t.friction);
@@ -3092,8 +3085,8 @@ namespace Systems
             return mn.x < mx.x;
         }
     };
-    TrackBuilder* TrackBuilder::instance = nullptr;
 }
+Systems::TrackBuilder trackBuilder;
 
 // =================================================================================================
 //  New track: entity + its materials
@@ -3115,9 +3108,9 @@ static Components::Handle<Components::Material> MakeTrackMaterial(const char* na
 // somewhere in the project's import path. Otherwise the materials keep their flat colour.
 static Components::Handle<Components::Texture> TrackTexture(const char* file)
 {
-    if (TextureLoader::instance == nullptr || AssetLibrary::instance == nullptr || AssetLibrary::instance->FindInImportPath(file).empty())
+    if (assetLibrary.FindInImportPath(file).empty())
         return Components::Handle<Components::Texture>{ entityInvalid };
-    return TextureLoader::instance->ImportByName(file);
+    return textureLoader.ImportByName(file);
 }
 
 static World::Entity MakeTrack()
@@ -3135,7 +3128,7 @@ static World::Entity MakeTrack()
         World::Entity shaderEnt;
         shaderEnt.Make(Components::Shader::mask);
         auto& sh = shaderEnt.Get<Components::Shader>();
-        sh.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+        sh.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
         strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
         shader = Components::Handle<Components::Shader>{ shaderEnt };
     }
@@ -3213,9 +3206,9 @@ public:
     bool ReferenceTexture(const Components::Track& t)
     {
         World::Entity texEnt = t.referenceImage;
-        if (!texEnt.IsValid() || !texEnt.Has<Components::Texture>() || UI::instance == nullptr)
+        if (!texEnt.IsValid() || !texEnt.Has<Components::Texture>())
             return false;
-        Resource* res = AssetLibrary::instance->Get<Resource>(texEnt.Get<Components::Texture>().id);
+        Resource* res = assetLibrary.Get<Resource>(texEnt.Get<Components::Texture>().id);
         if (res == nullptr || res->GetResource() == nullptr)
             return false;
         ID3D12Resource* r = res->GetResource();
@@ -3231,11 +3224,11 @@ public:
             srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             srv.Texture2D.MostDetailedMip = 0;
             srv.Texture2D.MipLevels = desc.MipLevels;
-            UINT64 inc = GPU::instance->descriptorHeap.descriptorIncrementSize;
-            D3D12_CPU_DESCRIPTOR_HANDLE cpu = UI::instance->imgCPUHandle;
+            UINT64 inc = gpu.descriptorHeap.descriptorIncrementSize;
+            D3D12_CPU_DESCRIPTOR_HANDLE cpu = ui.imgCPUHandle;
             cpu.ptr += (SIZE_T)inc;
-            GPU::instance->device->CreateShaderResourceView(r, &srv, cpu);
-            referenceTex = (ImTextureID)(UI::instance->imgGPUHandle.ptr + inc);
+            gpu.device->CreateShaderResourceView(r, &srv, cpu);
+            referenceTex = (ImTextureID)(ui.imgGPUHandle.ptr + inc);
             referenceAspect = desc.Height > 0 ? (float)desc.Width / (float)desc.Height : 1.0f;
             referenceKey = key;
         }
@@ -3271,7 +3264,7 @@ public:
     bool KeyEvent() override
     {
         // Esc ends a drawing (the track stays open) instead of deselecting / quitting the engine.
-        if (isOpen && mode == Mode::draw && IOs::instance->keys.pressed[VK_ESCAPE])
+        if (isOpen && mode == Mode::draw && ios.keys.pressed[VK_ESCAPE])
         {
             escapeRequested = true;
             return true;
@@ -3475,8 +3468,7 @@ void TrackEditorWindow::Update()
     {
         ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");
         ImGui::End();
-        if (Systems::TrackBuilder::instance)
-            Systems::TrackBuilder::instance->interacting = false;
+        trackBuilder.interacting = false;
         return;
     }
 
@@ -3541,8 +3533,8 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     if (ImGui::Button("Frame"))
         frameRequested = true;
     ImGui::SameLine();
-    if (ImGui::Button("Rebuild now") && Systems::TrackBuilder::instance)
-        Systems::TrackBuilder::instance->RequestRebuild(trackEnt);
+    if (ImGui::Button("Rebuild now"))
+        trackBuilder.RequestRebuild(trackEnt);
     ImGui::SameLine();
     ImGui::BeginDisabled(undo.empty());
     if (ImGui::Button("Undo"))
@@ -3559,13 +3551,10 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     }
     else if (preview)
         ImGui::TextDisabled("%s", preview->message.c_str());
-    if (Systems::TrackBuilder::instance)
-    {
-        Systems::TrackBuilder::Record* rec = Systems::TrackBuilder::instance->Find(trackEnt);
-        if (rec && rec->build && rec->build->ok)
-            ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s", rec->pieces.size(), rec->build->milliseconds,
-                                rec->builtHash == TrackHash(t) ? "" : " (pending)");
-    }
+    Systems::TrackBuilder::Record* rec = trackBuilder.Find(trackEnt);
+    if (rec && rec->build && rec->build->ok)
+        ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s", rec->pieces.size(), rec->build->milliseconds,
+                            rec->builtHash == TrackHash(t) ? "" : " (pending)");
 
     ImGui::Separator();
     switch (mode)
@@ -4052,8 +4041,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z))
         PopUndo(t);
 
-    if (Systems::TrackBuilder::instance)
-        Systems::TrackBuilder::instance->interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+    trackBuilder.interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
 
     dl->PopClipRect();
 }
@@ -4074,11 +4062,10 @@ namespace Components
             if (ImGui::Button("Open track editor"))
                 trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
             ImGui::SameLine();
-            if (ImGui::Button("Rebuild") && Systems::TrackBuilder::instance)
-                Systems::TrackBuilder::instance->RequestRebuild(ent);
-            if (Systems::TrackBuilder::instance)
-                if (auto* rec = Systems::TrackBuilder::instance->Find(ent); rec && rec->build)
-                    ImGui::TextDisabled("%s", rec->build->message.c_str());
+            if (ImGui::Button("Rebuild"))
+                trackBuilder.RequestRebuild(ent);
+            if (auto* rec = trackBuilder.Find(ent); rec && rec->build)
+                ImGui::TextDisabled("%s", rec->build->message.c_str());
         }
         ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
         ImGui::Checkbox("closed loop", &t.closed);
@@ -4243,19 +4230,18 @@ struct TrackGizmo3D
 
         // the last built layout: road edges
         float h = t.roadHeight + 0.01f;
-        if (Systems::TrackBuilder::instance)
-            if (auto* rec = Systems::TrackBuilder::instance->Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
-            {
-                const Build& b = *rec->build;
-                uint n = (uint)b.pts.size();
-                uint segs = b.cyclic ? n : n - 1;
-                for (int side : { 1, -1 })
-                    for (uint i = 0; i < segs; i++)
-                    {
-                        uint j = (i + 1) % n;
-                        line(b.pts[i] + b.nors[i] * (side * b.hws[i]), b.pts[j] + b.nors[j] * (side * b.hws[j]), h, IM_COL32(255, 140, 15, 160), 1.5f);
-                    }
-            }
+        if (auto* rec = trackBuilder.Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
+        {
+            const Build& b = *rec->build;
+            uint n = (uint)b.pts.size();
+            uint segs = b.cyclic ? n : n - 1;
+            for (int side : { 1, -1 })
+                for (uint i = 0; i < segs; i++)
+                {
+                    uint j = (i + 1) % n;
+                    line(b.pts[i] + b.nors[i] * (side * b.hws[i]), b.pts[j] + b.nors[j] * (side * b.hws[j]), h, IM_COL32(255, 140, 15, 160), 1.5f);
+                }
+        }
 
         // clicked polygon and points
         uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
@@ -4387,8 +4373,7 @@ struct TrackGizmo3D
         // keep the click (and the drag) away from the editor camera, which rotates on LMB
         if (hoverPoint >= 0 || hoverSegment >= 0 || dragPoint >= 0)
             ImGui::SetNextFrameWantCaptureMouse(true);
-        if (Systems::TrackBuilder::instance)
-            Systems::TrackBuilder::instance->interacting3D = dragPoint >= 0;
+        trackBuilder.interacting3D = dragPoint >= 0;
     }
 };
 TrackGizmo3D trackGizmo3D;
@@ -4401,7 +4386,7 @@ static Components::Handle<Components::Shader> MakeDefaultMeshShader()
     World::Entity shaderEnt;
     shaderEnt.Make(Components::Shader::mask);
     auto& sh = shaderEnt.Get<Components::Shader>();
-    sh.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+    sh.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
     strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
     return Components::Handle<Components::Shader>{ shaderEnt };
 }
@@ -4472,7 +4457,7 @@ static World::Entity MakeGym()
 static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, float margin)
 {
     TrackGen::V2 mn, mx;
-    if (!Systems::TrackBuilder::instance || !Systems::TrackBuilder::instance->TrackBounds(trackEnt, mn, mx))
+    if (!trackBuilder.TrackBounds(trackEnt, mn, mx))
         return false;
     auto& g = gymEnt.Get<Components::Gym>();
     g.length = (mx.x - mn.x) + 2.0f * margin;
@@ -4501,7 +4486,7 @@ namespace Components
             World::Entity track = trackEditorWindow.target;
             if (!track.IsValid() || !track.Has<Track>())
             {
-                track = World::instance->First(Track::mask | Transform::mask);
+                track = world.First(Track::mask | Transform::mask);
             }
             ImGui::BeginDisabled(!track.IsValid());
             if (ImGui::Button("Fit around track"))
@@ -4512,11 +4497,10 @@ namespace Components
             ImGui::SetNextItemWidth(80.0f);
             ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
             ImGui::SameLine();
-            if (ImGui::Button("Rebuild") && Systems::TrackBuilder::instance)
-                Systems::TrackBuilder::instance->RequestRebuild(ent, true);
-            if (Systems::TrackBuilder::instance)
-                if (auto* rec = Systems::TrackBuilder::instance->Find(ent, true); rec && rec->build)
-                    ImGui::TextDisabled("%s", rec->build->message.c_str());
+            if (ImGui::Button("Rebuild"))
+                trackBuilder.RequestRebuild(ent, true);
+            if (auto* rec = trackBuilder.Find(ent, true); rec && rec->build)
+                ImGui::TextDisabled("%s", rec->build->message.c_str());
         }
 
         auto combo = [](const char* label, uint& v, const char* items)

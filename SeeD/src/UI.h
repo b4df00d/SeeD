@@ -44,7 +44,7 @@ public:
     static std::vector<EditorWindow*> guiWindows;
     static void UpdateWindows()
     {
-        if (IOs::instance->keys.pressed[VK_TAB])
+        if (ios.keys.pressed[VK_TAB])
             editorState.show = !editorState.show;
 
         if (editorState.show)
@@ -66,7 +66,7 @@ public:
                 width += ImGui::CalcTextSize("average %.3f ms/frame (%.1f FPS)").x;
                 AlignForWidth(width);
 
-                if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || IOs::instance->keys.pressed[VK_F2])
+                if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
                 {
                     engineState.playing = !engineState.playing;
                 }

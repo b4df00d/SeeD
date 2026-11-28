@@ -13,7 +13,6 @@ namespace Systems
     // frame's sync and step.
     struct Driver : SystemBase
     {
-        static Driver* instance;
 
         bool wasPlaying = false;
 
@@ -37,12 +36,10 @@ namespace Systems
 
         void On() override
         {
-            instance = this;
         }
 
         void Off() override
         {
-            instance = nullptr;
         }
 
         // The car under the wheel: the selected one in the editor when the selection is (part of) a
@@ -107,8 +104,7 @@ namespace Systems
             if (resetPose && resetPose(vehicle, position, rotation))
             {
                 PhysicsSetWorldPose(vehicle, position, rotation);
-                if (Physics::instance != nullptr)
-                    Physics::instance->StopBody(vehicle);
+                physics.StopBody(vehicle);
                 resetsThisFrame.push_back(vehicle);
                 return;
             }
@@ -137,8 +133,7 @@ namespace Systems
             // and teleports the body -- the one supported way of moving something under simulation.
             PhysicsSetWorldPose(vehicle, target, MatrixToQuaternion(float3x3(upright)));
 
-            if (Physics::instance != nullptr)
-                Physics::instance->StopBody(vehicle);
+            physics.StopBody(vehicle);
 
             resetsThisFrame.push_back(vehicle);
         }
@@ -169,8 +164,8 @@ namespace Systems
             if (!vehicle.IsValid())
                 return;
 
-            IOs::Keys& keys = IOs::instance->keys;
-            const IOs::Controller& pad = IOs::instance->controller;
+            IOs::Keys& keys = ios.keys;
+            const IOs::Controller& pad = ios.controller;
 
             bool fellOff = false;
             if (vehicle.Has<Components::Transform>())
@@ -201,7 +196,7 @@ namespace Systems
             SetInput(vehicle, throttle, steering);
         }
     };
-    Driver* Driver::instance = nullptr;
     std::vector<World::Entity> Driver::resetsThisFrame;
     std::function<bool(World::Entity, float3&, quaternion&)> Driver::resetPose;
 }
+Systems::Driver driver;

@@ -78,7 +78,7 @@ public:
             // drain before the next scene arrives. Running it here, after RUN()
             // has joined, keeps it single threaded and outside the task graph.
             if (framesInState == 1)
-                World::instance->Clear();
+                world.Clear();
             else if (framesInState > unloadFrames)
             {
                 if (entryIndex >= captures.size())
@@ -93,7 +93,7 @@ public:
             auto& entry = captures[entryIndex];
             Log("[calibration] '{}' loading {}{}", entry.name.c_str(), entry.scene.c_str(),
                 entry.directOnly ? " (direct only)" : "");
-            World::instance->Load(entry.scene);
+            LoadScene(entry.scene);
             renderer.mainView.raytracingContext.rtParameters.directOnly = entry.directOnly;
             idleFrames = 0;
             Enter(State::WaitAssets);
@@ -103,7 +103,7 @@ public:
         case State::WaitAssets:
             // One quiet frame proves nothing -- meshes and textures stream in over
             // several -- so require a run of them.
-            if (AssetLibrary::instance->IsIdle())
+            if (assetLibrary.IsIdle())
                 idleFrames++;
             else
                 idleFrames = 0;
@@ -175,7 +175,7 @@ private:
     // each frame, so the motion vectors, ReSTIR reprojection and DLSS-RR history all see the move.
     void MoveCameras(float speed)
     {
-        World::EntityList cameras = World::instance->Query(Components::Camera::mask | Components::Transform::mask, 0, false);
+        World::EntityList cameras = world.Query(Components::Camera::mask | Components::Transform::mask, 0, false);
         for (uint i = 0; i < (uint)cameras.size(); i++)
         {
             auto& t = cameras[i].Get<Components::Transform>();
@@ -203,7 +203,6 @@ private:
     // conversion wrongly is otherwise invisible until the numbers come out odd.
     void LogLights()
     {
-        World& world = *World::instance;
         World::EntityList lights = world.Query(Components::Light::mask, 0, true);
         for (uint i = 0; i < (uint)lights.size(); i++)
         {
@@ -240,7 +239,7 @@ private:
             name.c_str(), resourceName, (uint)view.upscaling,
             (uint)view.renderResolution.x, (uint)view.renderResolution.y,
             (uint)view.displayResolution.x, (uint)view.displayResolution.y,
-            World::instance->CountQuery(Components::Camera::mask, 0));
+            world.CountQuery(Components::Camera::mask, 0));
 
         LogLights();
 
@@ -282,7 +281,7 @@ private:
         }
 
         DirectX::ScratchImage captured;
-        HRESULT hr = DirectX::CaptureTexture(GPU::instance->graphicQueue, source, false, captured,
+        HRESULT hr = DirectX::CaptureTexture(gpu.graphicQueue, source, false, captured,
                                              restState, restState);
         if (FAILED(hr))
         {
@@ -335,3 +334,4 @@ private:
         return true;
     }
 };
+Calibration calibration;

@@ -321,55 +321,15 @@ public:
 };
 #endif
 
-// 1/10 RC buggies (RCBuggy.h, included after this header). They run off their own Jolt step
-// listeners, built from the chassis bodies this file creates, so they sync right after the bodies.
-void RCBuggySync(World* world);
-void RCBuggyShutdown();
-// An RC buggy chassis gets a car-shaped compound (rounded tub, nose/tail skids, wheel cylinders)
-// instead of its plain CollisionShape box. False = not a buggy, build the CollisionShape as usual.
-bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& collisionShape, float convexRadius, JPH::ShapeRefC& outShape);
-// Drops the contacts of a buggy's wheel colliders that the tire model already handles (ground
-// under the tire); everything else on the wheels (walls, other cars, the car on its side or
-// upside down) stays a normal Jolt contact.
-JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Body& body2, JPH::RVec3Arg baseOffset, const JPH::CollideShapeResult& result);
-// Per-part friction / restitution of an RC buggy's chassis collider (skids are slippery).
-void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings);
-
-class PhysicsContactListener final : public JPH::ContactListener
-{
-public:
-    // Runs on Jolt workers with every body locked: no locking, no world access.
-    virtual JPH::ValidateResult OnContactValidate(const JPH::Body& body1, const JPH::Body& body2, JPH::RVec3Arg baseOffset, const JPH::CollideShapeResult& result) override
-    {
-        return RCBuggyValidateContact(body1, body2, baseOffset, result);
-    }
-    virtual void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings) override
-    {
-        RCBuggyContactSettings(body1, body2, manifold, ioSettings);
-    }
-    virtual void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings) override
-    {
-        RCBuggyContactSettings(body1, body2, manifold, ioSettings);
-    }
-};
-
 // Two ECS systems:
 //  - Physics itself, the SYNC (parallel phase): Update drains last frame's simulation into the
 //    Transforms and pushes ECS edits into Jolt. It changes no world structure. Systems that read or
 //    move simulated poses runAfter it (Engine::On).
-//  - Physics::StepSystem, the RUN (afterRender phase): steps Jolt once the renderer has submitted the
-//    frame, while the CPU waits on the GPU. Nothing else touches Jolt then: the editor, the game UI
+//  - Systems::PhysicsStep, the RUN (afterRender phase, below): steps Jolt once the renderer has
+//    submitted the frame, while the CPU waits on the GPU. Nothing else touches Jolt then: the editor, the game UI
 //    and every world system are done for the frame, and the next sync is next frame.
 struct Physics : Systems::SystemBase
 {
-    static Physics* instance;
-
-    struct StepSystem : Systems::SystemBase
-    {
-        StepSystem() { phase = Phase::afterRender; }
-        void Update(World* world) override { Physics::instance->Step(); }
-    };
-    StepSystem stepSystem;
 
     static constexpr float fixedDeltaSeconds = 1.0f / 60.0f;
     static constexpr float maxAccumulatedSeconds = 0.25f;   // a hitch must not turn into a step spiral
@@ -384,7 +344,10 @@ struct Physics : Systems::SystemBase
     PhysicsBroadPhaseLayerInterface broadPhaseLayerInterface;
     PhysicsObjectVsBroadPhaseLayerFilter objectVsBroadPhaseLayerFilter;
     PhysicsObjectLayerPairFilter objectLayerPairFilter;
-    PhysicsContactListener contactListener;
+    // A system that builds its own collider for some entities sets this (RC buggy chassis compound,
+    // RCBuggy.h): true with outShape filled = use it, already placed in the entity frame (offset
+    // included); false = build the CollisionShape as usual.
+    std::function<bool(World::Entity ent, const Components::CollisionShape& collisionShape, float convexRadius, JPH::ShapeRefC& outShape)> shapeOverride;
     JPH::PhysicsSystem physicsSystem;
 
     struct BodyRecord
@@ -480,22 +443,17 @@ struct Physics : Systems::SystemBase
         */
         
         physicsSystem.Init(maxBodies, numBodyMutexes, maxBodyPairs, maxContactConstraints, broadPhaseLayerInterface, objectVsBroadPhaseLayerFilter, objectLayerPairFilter);
-        physicsSystem.SetContactListener(&contactListener);
 
 #ifdef JPH_DEBUG_RENDERER
         debugRenderer = new PhysicsDebugRenderer();
 #endif
 
-        instance = this;
         IOs::Log("Physics: Jolt up, {} worker threads", workers);
     }
 
     void Off() override
     {
         ZoneScoped;
-
-        // RC buggies are step listeners too, holding body ids: out before anything else goes.
-        RCBuggyShutdown();
 
         if (tempAllocator != nullptr)
         {
@@ -525,7 +483,6 @@ struct Physics : Systems::SystemBase
         delete JPH::Factory::sInstance;
         JPH::Factory::sInstance = nullptr;
 
-        instance = nullptr;
     }
 
     // A regenerated mesh keeps its assetID (Systems::TrackBuilder rewrites it under the same name):
@@ -543,7 +500,6 @@ struct Physics : Systems::SystemBase
         Readback(world);
         Sync(world);
         SyncConstraints(world);
-        RCBuggySync(world);
         DrawDebug();
     }
 
@@ -559,9 +515,8 @@ struct Physics : Systems::SystemBase
             return;
         debugRenderer->lines.clear();
 
-        HLSL::Camera camera;
-        if (GetMainViewCamera(camera))
-            debugRenderer->SetCameraPos(JPH::RVec3(camera.worldPos.f32[0], camera.worldPos.f32[1], camera.worldPos.f32[2]));
+        const HLSL::Camera& camera = mainViewCamera;
+        debugRenderer->SetCameraPos(JPH::RVec3(camera.worldPos.f32[0], camera.worldPos.f32[1], camera.worldPos.f32[2]));
 
         // Normalized once so the two draws below only have to test the id: a stale selection (the
         // entity was released) reads as "nothing selected" rather than as a live entity.
@@ -667,19 +622,19 @@ struct Physics : Systems::SystemBase
 
 #endif
 
-    // The run (StepSystem, afterRender phase).
+    // The run (Systems::PhysicsStep, afterRender phase).
     void Step()
     {
         ZoneScopedN("PhysicsStep");
 
         // TODO : do the same "is playing" test for the readback ?
-        if (World::instance == nullptr || !engineState.playing)
+        if (!engineState.playing)
         {
             accumulator = 0.0f;
             return;
         }
 
-        accumulator += Time::instance->deltaSeconds;
+        accumulator += engineTime.deltaSeconds;
         if (accumulator > maxAccumulatedSeconds)
             accumulator = maxAccumulatedSeconds;
 
@@ -689,7 +644,7 @@ struct Physics : Systems::SystemBase
         // for a 0.27 s frame, which stiff things -- an RC buggy's suspension and tires, step
         // listeners in general -- cannot survive. Clamp the frame, and keep the sub-step at or
         // below what 10 steps give at 60 fps (1/600 s) by adding steps when the frame is long.
-        float stepSeconds = Time::instance->deltaSeconds;
+        float stepSeconds = engineTime.deltaSeconds;
         if (stepSeconds > 0.05f)
             stepSeconds = 0.05f;
         int steps = (int)ceilf(stepSeconds * 600.0f);
@@ -729,17 +684,15 @@ private:
     {
         ZoneScopedN("PhysicsReadCollisionGeometry");
 
-        if (AssetLibrary::instance == nullptr || MeshLoader::instance == nullptr)
+
+        if (!assetLibrary.map.contains(meshAssetId) && !assetLibrary.ProbeCache(meshAssetId))
             return false;
 
-        if (!AssetLibrary::instance->map.contains(meshAssetId) && !AssetLibrary::instance->ProbeCache(meshAssetId))
-            return false;
-
-        String meshPath = AssetLibrary::instance->map[meshAssetId].path;
+        String meshPath = assetLibrary.map[meshAssetId].path;
         if (meshPath.empty())
             return false;
 
-        MeshData meshData = MeshLoader::instance->Read(meshPath);
+        MeshData meshData = meshLoader.Read(meshPath);
         if (meshData.vertices.empty() || meshData.LODs.empty())
             return false;
 
@@ -1330,8 +1283,7 @@ private:
         // Capsule/Cylinder = .x radius, .y half height of the CYLINDRICAL section (Jolt's convention -- a capsule's total height is 2 * (halfExtent.y + halfExtent.x)).
         JPH::ShapeRefC shape;
         JPH::ShapeSettings::ShapeResult shapeResult;
-        // An RC buggy builds its own compound, already placed in the entity frame (offset included).
-        const bool chassisCompound = RCBuggyChassisShape(ent, collisionShape, convexRadius, shape);
+        const bool chassisCompound = shapeOverride && shapeOverride(ent, collisionShape, convexRadius, shape);
         if (!chassisCompound)
         switch (collisionShape.shapeType)
         {
@@ -1460,7 +1412,7 @@ private:
         childrenWithoutBodyFrame = syncFrame;
         for (auto& bucket : childrenWithoutBody)
             bucket.second.clear();
-        World::EntityList result = World::instance->Query(Components::Parent::mask, Components::RigidBody::mask, true);
+        World::EntityList result = world.Query(Components::Parent::mask, Components::RigidBody::mask, true);
         for (uint i = 0; i < (uint)result.size(); i++)
         {
             uint parentId = result[i].Get<Components::Parent>().entity.id;
@@ -1678,4 +1630,14 @@ private:
         bodies[entityId] = { body->GetID(), entityRev, syncFrame, ComputeTransformVersion(ent), { scale[0], scale[1], scale[2] } };
     }
 };
-Physics* Physics::instance = nullptr;
+Physics physics;
+
+namespace Systems
+{
+    struct PhysicsStep : SystemBase
+    {
+        PhysicsStep() { phase = Phase::afterRender; }
+        void Update(World* world) override { physics.Step(); }
+    };
+}
+Systems::PhysicsStep physicsStep;

@@ -1,31 +1,9 @@
 
+// Brings the engine's subsystems (globals, one per class, defined next to their class) up and down,
+// and builds and runs the frame graph.
 class Engine
 {
 public:
-
-    Time time;
-    GPU gpu;
-    Profiler profiler;
-    IOs ios;
-    AssetLibrary assetLibrary;
-    World world;
-    Renderer renderer;
-    UI ui;
-    MeshLoader meshLoader;
-    SceneLoader sceneLoader;
-    TextureLoader textureLoader;
-    ShaderLoader shaderLoader;
-    OMMBaker ommBaker;
-
-    Systems::Player player;
-    Systems::Driver driver;
-    Systems::LapTimer lapTimer;
-    Systems::PrefabStreaming prefabStreaming;
-    Systems::TerrainStreaming terrainStreaming;
-    Systems::TrackBuilder trackBuilder;
-    Physics physics;
-    Calibration calibration;
-
     // the frame graph is built once and re-run (see Tasks.h): these are its persistent sub-graphs
     tf::Taskflow worldFlow;
     tf::Taskflow rendererFlow;
@@ -34,7 +12,7 @@ public:
     void On()
     {
         ZoneScoped;
-        time.On();
+        engineTime.On();
         ios.On();
         world.On();
         gpu.On(&ios.window);
@@ -44,16 +22,16 @@ public:
         sceneLoader.On();
         textureLoader.On();
         shaderLoader.On();
-        ommBaker.On();
+        ommBakeQueue.On();
         renderer.On(uint2(gpu.backBuffer.Get().GetResource()->GetDesc().Width, gpu.backBuffer.Get().GetResource()->GetDesc().Height));
         ui.On(&ios.window, gpu.device, gpu.swapChain);
 
         // Parallel systems. Whoever reads or moves a simulated pose runs after the physics sync.
         player.runAfter = { &physics };
-        driver.runAfter = { &physics };
+        driver.runAfter = { &rcBuggyManager };
         if (options.playerSystem) world.Register(&player);
         world.Register(&driver);
-        world.Register(&lapTimer);      // after driver: it runsAfter Driver::instance
+        world.Register(&lapTimer);      // after driver: it runsAfter it
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear
@@ -64,7 +42,9 @@ public:
         world.Register(&trackBuilder);
         // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer)
         world.Register(&physics);
-        world.Register(&physics.stepSystem);
+        world.Register(&physicsStep);
+        rcBuggyManager.runAfter = { &physics };
+        world.Register(&rcBuggyManager);
         calibration.On();
     }
 
@@ -76,7 +56,7 @@ public:
 
             world.structureChanged = false;
 
-            Time::instance->Update();
+            engineTime.Update();
             gpu.FrameStart();
             ui.FrameStart();
             ios.ProcessMessages();
@@ -86,8 +66,7 @@ public:
 
             RUN();
 
-            if (ShaderStatsCollector::instance)
-                ShaderStatsCollector::instance->Update();
+            shaderStats.Update();
 
             calibration.Update(renderer);
 
@@ -112,7 +91,7 @@ public:
         world.systems.clear();
 
         shaderLoader.Off();
-        ommBaker.Off();
+        ommBakeQueue.Off();
         textureLoader.Off();
         meshLoader.Off();
         sceneLoader.Off();
@@ -123,7 +102,7 @@ public:
         assetLibrary.Off();
         gpu.Off();
         ios.Off();
-        time.Off();
+        engineTime.Off();
     }
 
     // Everything the frame graph's shape depends on. A system's task reads systems[i] at run time,
@@ -144,8 +123,8 @@ public:
         renderer.Schedule(world, rendererFlow);
 
         TASK(UpdateWindow);
-        TASK_(Inputs, ios.Update);
-        tf::Task LoadAssets = taskflow.emplace([]() { AssetLibrary::instance->Open(); AssetLibrary::instance->LoadAssets(); }).name("Loading");
+        tf::Task Inputs = taskflow.emplace([]() { ios.Update(); }).name("Inputs");
+        tf::Task LoadAssets = taskflow.emplace([]() { assetLibrary.Open(); assetLibrary.LoadAssets(); }).name("Loading");
         MODULE(WorldModule, worldFlow);
         tf::Task GameWindows = taskflow.emplace([]() { GameWindow::UpdateWindows(); }).name("GameUI");
         tf::Task EditorWindows = taskflow.emplace([]() { EditorWindow::UpdateWindows(); }).name("Editor");
@@ -173,7 +152,7 @@ public:
         }
         if (ios.DropFile())
         {
-            world.Load(ios.window.dropFile);
+            LoadScene(ios.window.dropFile);
         }
     }
 
