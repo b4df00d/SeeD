@@ -80,7 +80,7 @@ namespace Components
         uint jumpCount;
         float jumpDistance[TRACK_MAX_JUMPS];    // metres along the centerline from the first point
         float jumpOffset[TRACK_MAX_JUMPS];      // metres to the left of the centerline
-        uint jumpType[TRACK_MAX_JUMPS];         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops
+        uint jumpType[TRACK_MAX_JUMPS];         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps
         float jumpWidth[TRACK_MAX_JUMPS];       // 0 = the road width at that point
         float jumpHeight[TRACK_MAX_JUMPS];
         float jumpUpLength[TRACK_MAX_JUMPS];
@@ -88,7 +88,7 @@ namespace Components
         float jumpDownLength[TRACK_MAX_JUMPS];
         float jumpGap[TRACK_MAX_JUMPS];
         float jumpBumpLength[TRACK_MAX_JUMPS];
-        uint jumpBumpCount[TRACK_MAX_JUMPS];
+        uint jumpBumpCount[TRACK_MAX_JUMPS];    // whoops: bumps, steps: risers
         uint jumpSegments[TRACK_MAX_JUMPS];
         bool jumpSmooth[TRACK_MAX_JUMPS];
         bool jumpReverse[TRACK_MAX_JUMPS];
@@ -298,8 +298,8 @@ namespace TrackGen
     enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2 };
     enum WallMode : uint { wallFollow = 0, wallCells = 1 };
     enum CurbStyle : uint { curbStripes = 0, curbDiscs = 1 };
-    enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpTypeCount };
-    static const char* jumpTypeNames[jumpTypeCount] = { "Tabletop", "Kicker", "Double", "Bump", "Whoops" };
+    enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpSteps = 5, jumpTypeCount };
+    static const char* jumpTypeNames[jumpTypeCount] = { "Tabletop", "Kicker", "Double", "Bump", "Whoops", "Steps" };
     enum Material : uint { matRoad = 0, matFloor, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
     static const char* materialNames[matCount] = { "Road", "Floor", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
     enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner };
@@ -1732,6 +1732,30 @@ namespace TrackGen
                 out.push_back(Bump(-L / 2 + i * bl, bl, h, std::max(sg, 8)));
             return out;
         }
+        case jumpSteps:
+        {
+            // A tabletop whose landing is a staircase: take-off ramp, flat top, then `count` equal
+            // risers down to the floor, the treads between them spread over the landing length.
+            uint steps = std::max(1u, std::min(s.jumpBumpCount[j], 50u));
+            float stairs = steps > 1 ? down : 0.0f;
+            float L = up + top + stairs, x0 = -L / 2;
+            std::vector<V2> a = Ramp(x0, 0.0f, x0 + up, h, sg, ease);
+            float x = x0 + up + top;
+            if (top > 1e-4f)
+                a.push_back({ x, h });
+            float tread = steps > 1 ? stairs / (steps - 1) : 0.0f;
+            for (uint k = 1; k <= steps; k++)
+            {
+                float z = h * (1.0f - (float)k / steps);
+                a.push_back({ x, z });                 // riser
+                if (k < steps)
+                {
+                    x += tread;
+                    a.push_back({ x, z });             // tread
+                }
+            }
+            return { a };
+        }
         }
         return {};
     }
@@ -2219,10 +2243,32 @@ namespace TrackGen
                 piece.name = "StartLine";
                 piece.collider = false;
                 MeshSet& ms = piece.mesh;
-                float z = rz + 0.001f;
-                uint a = ms.Add(Ground(p + N * hw - T * 0.05f, z)), bb = ms.Add(Ground(p - N * hw - T * 0.05f, z));
-                uint c = ms.Add(Ground(p - N * hw + T * 0.05f, z)), d = ms.Add(Ground(p + N * hw + T * 0.05f, z));
-                ms.AddQuad(a, bb, c, d, { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, matCurbWhite, 0, up);
+                // A checkered strip across the road, two rows of ~10 cm squares (white: the CurbWhite
+                // material, black: Rope), raised 3 mm above the road so it never z-fights with it.
+                int cols = std::max(2, (int)roundf(2.0f * hw / 0.1f));
+                float sq = 2.0f * hw / cols;
+                float z0 = rz - 0.001f, z1 = rz + 0.003f;
+                for (int row = 0; row < 2; row++)
+                    for (int col = 0; col < cols; col++)
+                    {
+                        float a0 = (row - 1) * sq, a1 = row * sq;           // along the track
+                        float b0 = -hw + col * sq, b1 = b0 + sq;            // across (left = +N)
+                        uint mat = (row + col) % 2 ? matCurbWhite : matRope;
+                        V2 c[4] = { p + T * a0 + N * b0, p + T * a1 + N * b0, p + T * a1 + N * b1, p + T * a0 + N * b1 };
+                        uint lo[4], hi[4];
+                        for (int k = 0; k < 4; k++)
+                        {
+                            lo[k] = ms.Add(Ground(c[k], z0));
+                            hi[k] = ms.Add(Ground(c[k], z1));
+                        }
+                        ms.AddQuad(hi[0], hi[1], hi[2], hi[3], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, up);
+                        V3 sideHint[4] = { Flat(-N), Flat(T), Flat(N), Flat(-T) };
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int k2 = (k + 1) % 4;
+                            ms.AddQuad(lo[k], lo[k2], hi[k2], hi[k], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, sideHint[k]);
+                        }
+                    }
                 b.pieces.push_back(std::move(piece));
             }
         }
@@ -3000,12 +3046,15 @@ namespace Systems
 
             // the lap timer's gates (LapTimer.h): you drive through them along their local +Z
             const TrackGen::Build& b = *rec.build;
+            // the gates reach under the floor: a car's reference point dips below it (suspension, jumps)
+            const float gateBelow = 0.3f;
             if (b.hasStart)
             {
                 World::Entity gate = MakeChild(owner, Components::StartLine::mask, TrackGen::Ground(b.startPos, 0.0f), TrackYaw(b.startDir));
                 auto& line = gate.Get<Components::StartLine>();
                 line.width = 2.0f * b.startHalfWidth;
                 line.height = 1.0f;
+                line.below = gateBelow;
                 rec.pieces.push_back(gate);
             }
             for (uint k = 0; k < (uint)b.checkpoints.size(); k++)
@@ -3016,6 +3065,7 @@ namespace Systems
                 cp.index = k + 1;
                 cp.width = 2.0f * g.halfWidth;
                 cp.height = 1.0f;
+                cp.below = gateBelow;
                 rec.pieces.push_back(gate);
             }
 
@@ -3414,7 +3464,14 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
         if (type_ != TrackGen::jumpKicker)
         {
             ImGui::DragFloat("top length", &t.jumpTopLength[j], 0.01f, 0.0f, 20.0f, "%.2f m");
-            ImGui::DragFloat("landing length", &t.jumpDownLength[j], 0.01f, 0.05f, 20.0f, "%.2f m");
+            ImGui::DragFloat(type_ == TrackGen::jumpSteps ? "stairs length" : "landing length", &t.jumpDownLength[j], 0.01f, 0.05f, 20.0f, "%.2f m");
+        }
+        if (type_ == TrackGen::jumpSteps)
+        {
+            int steps = (int)t.jumpBumpCount[j];
+            if (ImGui::SliderInt("steps", &steps, 1, 50))
+                t.jumpBumpCount[j] = (uint)steps;
+            ImGui::SetItemTooltip("Number of risers down to the floor, each height / steps high. One step = a vertical drop at the end of the top.");
         }
         if (type_ == TrackGen::jumpDouble)
             ImGui::DragFloat("gap", &t.jumpGap[j], 0.01f, 0.0f, 20.0f, "%.2f m");

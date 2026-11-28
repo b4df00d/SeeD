@@ -2388,6 +2388,11 @@ namespace Systems
         // runAfter Driver -- Systems::LapTimer voids the lap of a car that was reset.
         static std::vector<World::Entity> resetsThisFrame;
 
+        // Where a reset puts a car when some system knows better than "where it stands": the lap timer
+        // answers with the last gate the car validated (LapTimer.h, included after this file). Returns
+        // false to fall back to the default reset below.
+        static std::function<bool(World::Entity vehicle, float3& position, quaternion& rotation)> resetPose;
+
         static bool WasResetThisFrame(World::Entity vehicle)
         {
             for (const World::Entity& reset : resetsThisFrame)
@@ -2489,6 +2494,17 @@ namespace Systems
 
             float3 position;
             quaternion rotation;
+
+            // back to the last validated checkpoint / start line, when there is one
+            if (resetPose && resetPose(vehicle, position, rotation))
+            {
+                PhysicsSetWorldPose(vehicle, position, rotation);
+                if (Physics::instance != nullptr)
+                    Physics::instance->StopBody(vehicle);
+                resetsThisFrame.push_back(vehicle);
+                return;
+            }
+
             PhysicsGetWorldPose(vehicle, position, rotation);
 
             float4x4 matrix = float4x4(normalize(rotation));
@@ -2601,4 +2617,5 @@ namespace Systems
     };
     Driver* Driver::instance = nullptr;
     std::vector<World::Entity> Driver::resetsThisFrame;
+    std::function<bool(World::Entity, float3&, quaternion&)> Driver::resetPose;
 }

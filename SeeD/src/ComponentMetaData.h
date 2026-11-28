@@ -274,6 +274,7 @@ knownComponents.push_back(
  		{
 			{ "width", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, width), sizeof(Components::StartLine::width) },
 			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, height), sizeof(Components::StartLine::height) },
+			{ "below", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, below), sizeof(Components::StartLine::below) },
 		}
  	}); 
 // LapTimer.h
@@ -283,6 +284,7 @@ knownComponents.push_back(
 			{ "index", PropertyTypes::_uint, NULL, 1, offsetof(Components::Checkpoint, index), sizeof(Components::Checkpoint::index) },
 			{ "width", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, width), sizeof(Components::Checkpoint::width) },
 			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, height), sizeof(Components::Checkpoint::height) },
+			{ "below", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, below), sizeof(Components::Checkpoint::below) },
 		}
  	}); 
 // Physic.h

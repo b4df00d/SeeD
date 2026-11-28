@@ -9,13 +9,15 @@
 
 namespace Components
 {
-    // A start/finish gate. Centred on the entity's local X axis, from the entity's origin (local
-    // y = 0) up to `height`; you drive through it along local +Z. Scale is ignored: width and
-    // height are metres. Only the first StartLine in the world is used.
+    // A start/finish gate. Centred on the entity's local X axis, from `below` under the entity's
+    // origin (local y = 0) up to `height` above it; you drive through it along local +Z. Scale is
+    // ignored: all sizes are metres. Only the first StartLine in the world is used.
+    // The origin sits on the floor: it is also where a car reset to this gate is put back.
     struct StartLine : ComponentBase<StartLine>
     {
         float width = 4.0f;     // m, across the track (local X)
         float height = 2.0f;    // m, above the entity origin (local Y)
+        float below = 0.5f;     // m, under the entity origin: a car's reference point can dip under the floor
     };
     static void StartLinePropertyDraw(char* p)
     {
@@ -25,6 +27,9 @@ namespace Components
         ImGui::DragFloat("height", &line->height, 0.05f, 0.1f, 1000.0f, "%.2f m");
         ImGui::SetItemTooltip("Gate height above the entity origin (local Y). Metres, scale is ignored.\n"
                               "Drive through it along the entity's local +Z (the arrow) for a lap to count.");
+        ImGui::DragFloat("below", &line->below, 0.01f, 0.0f, 100.0f, "%.2f m");
+        ImGui::SetItemTooltip("The gate also reaches this far under the entity origin (the floor), so a car whose\n"
+                              "reference point dips under it (suspension, landing a jump) still crosses it.");
     }
 
     // A gate a lap must go through, in index order, between two crossings of the StartLine: a lap that
@@ -35,6 +40,7 @@ namespace Components
         uint index = 1;         // order along the lap, 1 = first after the start line
         float width = 4.0f;     // m, across the track (local X)
         float height = 2.0f;    // m, above the entity origin (local Y)
+        float below = 0.5f;     // m, under the entity origin (see StartLine::below)
     };
     static void CheckpointPropertyDraw(char* p)
     {
@@ -45,6 +51,8 @@ namespace Components
         ImGui::SetItemTooltip("Order along the lap: 1 is the first one after the start line.");
         ImGui::DragFloat("width", &cp->width, 0.05f, 0.1f, 1000.0f, "%.2f m");
         ImGui::DragFloat("height", &cp->height, 0.05f, 0.1f, 1000.0f, "%.2f m");
+        ImGui::DragFloat("below", &cp->below, 0.01f, 0.0f, 100.0f, "%.2f m");
+        ImGui::SetItemTooltip("The gate also reaches this far under the entity origin (the floor).");
     }
 }
 
@@ -52,11 +60,12 @@ namespace Components
 struct LapGate
 {
     float3 origin, x, y, z;     // unit axes
-    float halfWidth = 0.0f, height = 0.0f;
+    float halfWidth = 0.0f, height = 0.0f, below = 0.0f;
 
     LapGate() {}
-    LapGate(World::Entity ent, float width, float h)
+    LapGate(World::Entity ent, float width, float h, float under)
     {
+        below = std::max(under, 0.0f);
         float4x4 world = ComputeWorldMatrix(ent);
         origin = world[3].xyz;
         x = normalize(world[0].xyz);
@@ -64,6 +73,16 @@ struct LapGate
         z = normalize(world[2].xyz);
         halfWidth = width * 0.5f;
         height = h;
+    }
+
+    // Where a car reset to this gate goes: centred on the gate, `lift` above its floor, facing through it.
+    void ResetPose(float lift, float3& position, quaternion& rotation) const
+    {
+        position = origin + y * lift;
+        rotation = normalize(MatrixToQuaternion(float3x3(
+            (float)x.x, (float)x.y, (float)x.z,
+            (float)y.x, (float)y.y, (float)y.z,
+            (float)z.x, (float)z.y, (float)z.z)));
     }
 
     // +1 when the segment p0 -> p1 goes through the gate forward (along +z), -1 backward, 0 when it misses it.
@@ -82,7 +101,7 @@ struct LapGate
         float3 hit = p0 + (p1 - p0) * t;
         float hx = (float)dot(hit, x);
         float hy = (float)dot(hit, y);
-        if (fabsf(hx) > halfWidth || hy < 0.0f || hy > height)
+        if (fabsf(hx) > halfWidth || hy < -below || hy > height)
             return 0;
         return forward ? 1 : -1;
     }
@@ -95,15 +114,18 @@ static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
     bool isStart = ent.Has<Components::StartLine>();
     float width = isStart ? ent.Get<Components::StartLine>().width : ent.Get<Components::Checkpoint>().width;
     float height = isStart ? ent.Get<Components::StartLine>().height : ent.Get<Components::Checkpoint>().height;
+    float below = isStart ? ent.Get<Components::StartLine>().below : ent.Get<Components::Checkpoint>().below;
     float4x4 world = ComputeWorldMatrix(ent);
     float3 origin = world[3].xyz;
     float3 x = normalize(world[0].xyz) * (width * 0.5f);
     float3 y = normalize(world[1].xyz) * height;
+    float3 yb = normalize(world[1].xyz) * below;
     float3 z = normalize(world[2].xyz);
 
     const ImU32 gateCol = isStart ? IM_COL32(255, 200, 60, 255) : IM_COL32(80, 200, 255, 255);
     const ImU32 arrowCol = IM_COL32(90, 255, 120, 255);
-    float3 a = origin - x, b = origin + x, c = origin + x + y, d = origin - x + y;
+    float3 a = origin - x - yb, b = origin + x - yb, c = origin + x + y, d = origin - x + y;
+    drawLine(origin - x, origin + x, gateCol);     // the floor line
     drawLine(a, b, gateCol);
     drawLine(b, c, gateCol);
     drawLine(c, d, gateCol);
@@ -152,6 +174,12 @@ namespace Systems
             uint nextCheckpoint = 0;        // position in the sorted checkpoint list this lap waits for
             Clock::time_point missedAt;     // last lap dropped for a missed checkpoint (HUD message)
             bool missed = false;
+            // the last gate this car validated (the start line when its lap started, then every
+            // checkpoint in order): where Driver::ResetVehicle puts it back
+            bool hasRespawn = false;
+            float3 respawnPos = float3(0, 0, 0);
+            quaternion respawnRot = quaternion::identity();
+            bool respawned = false;         // this frame's reset went to respawnPos: the lap goes on
 
             double CurrentLapSeconds() const
             {
@@ -176,6 +204,10 @@ namespace Systems
         {
             instance = this;
             runAfter = { Driver::instance };
+            Driver::resetPose = [](World::Entity vehicle, float3& position, quaternion& rotation)
+            {
+                return LapTimer::instance != nullptr && LapTimer::instance->RespawnPose(vehicle, position, rotation);
+            };
             World::instance->systems.push_back(this);
             GameWindow::Register(&window);
         }
@@ -183,6 +215,7 @@ namespace Systems
         void Off() override
         {
             GameWindow::Unregister(&window);
+            Driver::resetPose = nullptr;
             auto item = std::find(World::instance->systems.begin(), World::instance->systems.end(), this);
             if (item != World::instance->systems.end())
                 World::instance->systems.erase(item);
@@ -202,6 +235,29 @@ namespace Systems
                 car.prevPos = pos;
                 car.prevValid = posValid;
             }
+        }
+
+        // Driver::resetPose: the car goes back to the last gate it validated, and its lap stays valid
+        // (it lost the time, and skipped nothing). False when it validated none yet.
+        bool RespawnPose(World::Entity vehicle, float3& position, quaternion& rotation)
+        {
+            auto found = cars.find(vehicle.id);
+            if (found == cars.end() || found->second.car.rev != vehicle.rev || !found->second.hasRespawn)
+                return false;
+            CarLaps& car = found->second;
+            position = car.respawnPos;
+            rotation = car.respawnRot;
+            car.respawned = true;
+            return true;
+        }
+
+        // The gate just validated becomes the car's respawn point, at the height the car crossed it
+        // (its reference point above the floor, which depends on the car) plus a little.
+        static void SetRespawn(CarLaps& car, const LapGate& gate, float3 position)
+        {
+            float height = std::min(std::max((float)dot(position - gate.origin, gate.y), 0.0f), 1.0f);
+            gate.ResetPose(height + 0.1f, car.respawnPos, car.respawnRot);
+            car.hasRespawn = true;
         }
 
         // The record of the car the player drives (as of this frame's Update), or null.
@@ -236,7 +292,8 @@ namespace Systems
             if (hasStartLine)
             {
                 World::Entity line = lines[0];
-                startGate = LapGate(line, line.Get<Components::StartLine>().width, line.Get<Components::StartLine>().height);
+                const Components::StartLine& sl = line.Get<Components::StartLine>();
+                startGate = LapGate(line, sl.width, sl.height, sl.below);
             }
 
             // The checkpoints, in lap order.
@@ -246,7 +303,7 @@ namespace Systems
             {
                 World::Entity e = ent;
                 const Components::Checkpoint& cp = e.Get<Components::Checkpoint>();
-                checkpoints.push_back({ cp.index, LapGate(e, cp.width, cp.height) });
+                checkpoints.push_back({ cp.index, LapGate(e, cp.width, cp.height, cp.below) });
             }
             std::stable_sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             checkpointCount = (uint)checkpoints.size();
@@ -280,13 +337,18 @@ namespace Systems
                     car.lapRunning = false;
                     car.lapValid = false;
                     car.prevValid = false;
+                    car.hasRespawn = false;
+                    car.respawned = false;
                 }
 
-                // Reset: the lap is void, and no crossing test across the teleport -- a reset right
-                // behind the line must neither finish nor start a lap.
+                // Reset: no crossing test across the teleport -- a reset right behind the line must
+                // neither finish nor start a lap. Back to the last validated gate, the lap goes on;
+                // reset anywhere else (no gate validated yet), it is void.
                 if (Driver::WasResetThisFrame(vehicle))
                 {
-                    car.lapValid = false;
+                    if (!car.respawned)
+                        car.lapValid = false;
+                    car.respawned = false;
                     car.prevValid = false;
                     continue;
                 }
@@ -299,7 +361,10 @@ namespace Systems
                 // driving through a later one first is a shortcut, and the lap will miss this one)
                 if (car.prevValid && car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size()
                     && checkpoints[car.nextCheckpoint].second.Crossing(car.prevPos, position) > 0)
+                {
+                    SetRespawn(car, checkpoints[car.nextCheckpoint].second, position);
                     car.nextCheckpoint++;
+                }
 
                 int crossing = hasStartLine && car.prevValid ? startGate.Crossing(car.prevPos, position) : 0;
                 if (crossing > 0)
@@ -328,6 +393,7 @@ namespace Systems
                     car.lapRunning = true;
                     car.lapValid = true;
                     car.nextCheckpoint = 0;
+                    SetRespawn(car, startGate, position);
                 }
                 else if (crossing < 0)
                 {
