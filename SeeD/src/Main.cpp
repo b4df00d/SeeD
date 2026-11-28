@@ -355,6 +355,7 @@ void ImportSceneFile(String path);
 #include "LapTimer.h"
 #include "ImageWriter.h"
 #include "Renderer.h"
+#include "Track.h"     // after Renderer.h: its editor draws through UI (Renderer.h)
 #include "Calibration.h"
 #include "Engine.h"
 #include "Project.h"

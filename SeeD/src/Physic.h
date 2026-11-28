@@ -647,6 +647,14 @@ struct Physics
         instance = nullptr;
     }
 
+    // A regenerated mesh keeps its assetID (Systems::TrackBuilder rewrites it under the same name):
+    // drop the shapes built from the old geometry so the next body reads the new one.
+    void ForgetMeshShape(assetID id)
+    {
+        convexHullShapeCache.erase(id);
+        meshShapeCache.erase(id);
+    }
+
     // Stage 1, single-threaded, scheduled before DeferredRelease. Drains LAST frame's simulation
     // into the ECS, then pushes ECS changes into Jolt.
     void SyncAndReadback(World* world)

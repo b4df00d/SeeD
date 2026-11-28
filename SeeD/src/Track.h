@@ -1,0 +1,4621 @@
+#pragma once
+
+// RC track generator: a port of the Blender add-on Blender-Track/rc_track_builder.py.
+//
+//  - Components::Track holds EVERYTHING about a track: the clicked centerline points, the jumps,
+//    every generation setting and the material handles. A track is one entity, and one .seed
+//    (File > Save prefab on it pulls the materials and their textures along through the handles).
+//  - Systems::TrackBuilder regenerates the geometry whenever the component changes (debounced):
+//    road, borders or shared cell walls, curbs or marker discs, floor, start line, jumps. Each piece
+//    is a TRANSIENT child entity of the track (Instance + static mesh collider), never saved: a
+//    loaded track rebuilds itself. A transient StartLine child feeds the lap timer (LapTimer.h).
+//  - TrackEditorWindow: a top-down 2D editor (draw, move, insert and delete points, place jumps).
+//
+// Coordinates: the generator works in 2D on the track entity's LOCAL ground plane. 2D (x, y) is
+// local (x, z) and the height is local y. Seen from above with x to the right and z up the screen
+// (SeeD is left-handed, Y up), "left of the travel direction" is the usual (-t.y, t.x).
+//
+// Not ported from the add-on (Blender-only or not needed here): the Bezier centerline (points are a
+// polyline, the auto-rounded corners do the work), the max-verts-per-mesh splitting (meshlets do it),
+// the checkpoint empties, the reference image, the gym, the glTF export.
+
+#include <memory>
+#include <random>
+#include <unordered_set>
+
+#define TRACK_MAX_POINTS 128
+#define TRACK_MAX_JUMPS 16
+
+namespace Components
+{
+    // Every field is set by TrackSetDefaults: components are not constructed (World::Entity::Make).
+    // One field per line: the metadata generator parses this.
+    struct Track : ComponentBase<Track>
+    {
+        // ---- centerline: the clicked points, track local XZ, metres
+        uint pointCount;
+        float pointX[TRACK_MAX_POINTS];
+        float pointZ[TRACK_MAX_POINTS];
+        float pointWidth[TRACK_MAX_POINTS];     // road width multiplier at that point, 1 = trackWidth
+        bool closed;                            // loops back to the first point (left open while drawing)
+        // ---- road
+        float trackWidth;
+        bool autoCorners;                       // round every clicked corner so the road never folds
+        float cornerRadius;                     // min centerline radius, raised to half width + border + clearance
+        float step;                             // sample step along the centerline
+        float roadHeight;                       // road surface above the floor
+        float uvTile;                           // metres per UV tile
+        float sectionLength;                    // road / border meshes are cut every sectionLength metres
+        // ---- borders and walls
+        uint borderType;                        // 0 batten, 1 rope, 2 none
+        float borderWidth;
+        float borderHeight;
+        uint wallMode;                          // 0 follow the road edges, 1 shared cells (flood fill)
+        float wallDistance;                     // shared cells: max free space between road edge and wall
+        float wallAngle;                        // shared cells: degrees, bends turning more get a divider wall
+        float wallResolution;                   // shared cells: flood fill grid cell size
+        uint wallSmooth;                        // shared cells: smoothing passes on the wall lines
+        float clearance;                        // extra gap required between neighbouring sections
+        // ---- curbs
+        bool curbs;
+        uint curbStyle;                         // 0 red/white stripes, 1 marker discs
+        float curbRadius;                       // corners tighter than this get an inner curb
+        float curbWidth;
+        float curbHeight;
+        float curbExtend;
+        float curbStripe;
+        float discDiameter;
+        float discHeight;
+        float discTopDiameter;
+        float discGap;
+        float discOffset;
+        uint discSegments;
+        // ---- floor, start line, physics
+        bool floorCarpet;
+        float floorMargin;
+        bool startLine;
+        bool colliders;
+        float friction;
+        // ---- jumps, placed along the centerline
+        uint jumpCount;
+        float jumpDistance[TRACK_MAX_JUMPS];    // metres along the centerline from the first point
+        float jumpOffset[TRACK_MAX_JUMPS];      // metres to the left of the centerline
+        uint jumpType[TRACK_MAX_JUMPS];         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops
+        float jumpWidth[TRACK_MAX_JUMPS];       // 0 = the road width at that point
+        float jumpHeight[TRACK_MAX_JUMPS];
+        float jumpUpLength[TRACK_MAX_JUMPS];
+        float jumpTopLength[TRACK_MAX_JUMPS];
+        float jumpDownLength[TRACK_MAX_JUMPS];
+        float jumpGap[TRACK_MAX_JUMPS];
+        float jumpBumpLength[TRACK_MAX_JUMPS];
+        uint jumpBumpCount[TRACK_MAX_JUMPS];
+        uint jumpSegments[TRACK_MAX_JUMPS];
+        bool jumpSmooth[TRACK_MAX_JUMPS];
+        bool jumpReverse[TRACK_MAX_JUMPS];
+        bool jumpTape[TRACK_MAX_JUMPS];
+        float jumpTapeWidth[TRACK_MAX_JUMPS];
+        // ---- materials
+        Handle<Material> roadMaterial;
+        Handle<Material> floorMaterial;
+        Handle<Material> borderMaterial;
+        Handle<Material> ropeMaterial;
+        Handle<Material> curbRedMaterial;
+        Handle<Material> curbWhiteMaterial;
+        Handle<Material> discMaterial;
+        Handle<Material> tapeMaterial;
+        // ---- names the generated mesh assets (Track<id>_<piece>), made unique per track by the builder
+        uint trackId;
+        // ---- lap checkpoints (Components::Checkpoint gates, LapTimer.h), every checkpointSpacing metres
+        bool checkpoints;
+        float checkpointSpacing;
+        // ---- reference image under the 2D editor (a photo / plan of the real track), track local XZ
+        Handle<Texture> referenceImage;
+        float referenceX;                       // image centre
+        float referenceZ;
+        float referenceSize;                    // image width, metres
+        float referenceRotation;                // degrees
+        float referenceOpacity;
+    };
+
+    static void TrackSetJumpDefaults(Track& t, uint j)
+    {
+        t.jumpDistance[j] = 0.0f;
+        t.jumpOffset[j] = 0.0f;
+        t.jumpType[j] = 0;
+        t.jumpWidth[j] = 0.0f;
+        t.jumpHeight[j] = 0.2f;
+        t.jumpUpLength[j] = 0.8f;
+        t.jumpTopLength[j] = 0.6f;
+        t.jumpDownLength[j] = 1.0f;
+        t.jumpGap[j] = 0.6f;
+        t.jumpBumpLength[j] = 0.6f;
+        t.jumpBumpCount[j] = 5;
+        t.jumpSegments[j] = 8;
+        t.jumpSmooth[j] = true;
+        t.jumpReverse[j] = false;
+        t.jumpTape[j] = true;
+        t.jumpTapeWidth[j] = 0.05f;
+    }
+
+    // The add-on's defaults, except marker discs, shared cell walls and a 1 m corner radius. No points, no materials: MakeTrack (below) creates those.
+    static void TrackSetDefaults(Track& t)
+    {
+        memset(&t, 0, sizeof(Track));
+        t.pointCount = 0;
+        for (uint i = 0; i < TRACK_MAX_POINTS; i++)
+            t.pointWidth[i] = 1.0f;
+        t.closed = false;
+        t.trackWidth = 2.0f;
+        t.autoCorners = true;
+        t.cornerRadius = 1.0f;
+        t.step = 0.25f;
+        t.roadHeight = 0.002f;
+        t.uvTile = 1.0f;
+        t.sectionLength = 10.0f;
+        t.borderType = 0;
+        t.borderWidth = 0.05f;
+        t.borderHeight = 0.05f;
+        t.wallMode = 1;                 // shared cells
+        t.wallDistance = 0.5f;
+        t.wallAngle = 120.0f;
+        t.wallResolution = 0.03f;
+        t.wallSmooth = 4;
+        t.clearance = 0.05f;
+        t.curbs = true;
+        t.curbStyle = 1;                // marker discs
+        t.curbRadius = 2.5f;
+        t.curbWidth = 0.25f;
+        t.curbHeight = 0.012f;
+        t.curbExtend = 0.4f;
+        t.curbStripe = 0.25f;
+        t.discDiameter = 0.25f;
+        t.discHeight = 0.018f;
+        t.discTopDiameter = 0.025f;
+        t.discGap = 0.0f;
+        t.discOffset = 0.0f;
+        t.discSegments = 16;
+        t.floorCarpet = true;
+        t.floorMargin = 1.0f;
+        t.startLine = true;
+        t.colliders = true;
+        t.friction = 0.2f;
+        t.jumpCount = 0;
+        for (uint j = 0; j < TRACK_MAX_JUMPS; j++)
+            TrackSetJumpDefaults(t, j);
+        t.roadMaterial = Handle<Material>{ entityInvalid };
+        t.floorMaterial = Handle<Material>{ entityInvalid };
+        t.borderMaterial = Handle<Material>{ entityInvalid };
+        t.ropeMaterial = Handle<Material>{ entityInvalid };
+        t.curbRedMaterial = Handle<Material>{ entityInvalid };
+        t.curbWhiteMaterial = Handle<Material>{ entityInvalid };
+        t.discMaterial = Handle<Material>{ entityInvalid };
+        t.tapeMaterial = Handle<Material>{ entityInvalid };
+        t.trackId = 0;
+        t.checkpoints = true;
+        t.checkpointSpacing = 10.0f;
+        t.referenceImage = Handle<Texture>{ entityInvalid };
+        t.referenceX = 0.0f;
+        t.referenceZ = 0.0f;
+        t.referenceSize = 30.0f;
+        t.referenceRotation = 0.0f;
+        t.referenceOpacity = 0.5f;
+    }
+
+    // A school sports hall around the track (the add-on's gym). Its own entity: place / rotate it with
+    // its Transform, size it here (or "Fit around track"). Local frame: origin = floor centre, X = hall
+    // length, Z = hall width, Y up. Everything generated is transient, like the track's pieces.
+    struct Gym : ComponentBase<Gym>
+    {
+        float length;
+        float width;
+        float height;
+        float wallThickness;
+        uint windowSide;                        // 0 +Z wall, 1 -Z wall, 2 both, 3 none
+        float windowBottom;
+        float windowTop;
+        float paneWidth;
+        bool lines;                             // handball / basketball / volleyball / badminton court lines
+        float lineWidth;
+        bool hoops;                             // basketball hoops on the end walls
+        bool sideHoops;                         // and on the long walls
+        bool benches;
+        uint benchesPerWall;
+        bool doors;
+        bool handballGoals;
+        bool ceiling;                           // ceiling, beams and light fixtures
+        float beamSpacing;
+        bool lamps;                             // a point light under every fixture
+        float lampPower;                        // watts (radiant power, Light::color.w)
+        bool sun;                               // a directional light through the windows: the FIRST directional light also drives the sky
+        float sunStrength;
+        float sunElevation;                     // degrees
+        float sunAzimuth;                       // degrees, along the window wall (0 = straight in)
+        bool colliders;
+        uint gymId;
+        Handle<Material> floorMaterial;
+        Handle<Material> wallMaterial;
+        Handle<Material> ceilingMaterial;
+        Handle<Material> beamMaterial;
+        Handle<Material> frameMaterial;
+        Handle<Material> glassMaterial;
+        Handle<Material> lineWhiteMaterial;
+        Handle<Material> lineBlueMaterial;
+        Handle<Material> lineRedMaterial;
+        Handle<Material> lineBlackMaterial;
+        Handle<Material> woodMaterial;
+        Handle<Material> boardMaterial;
+        Handle<Material> metalMaterial;
+        Handle<Material> ringMaterial;
+        Handle<Material> doorMaterial;
+        Handle<Material> netMaterial;
+        Handle<Material> lightMaterial;
+    };
+
+    static void GymSetDefaults(Gym& g)
+    {
+        memset(&g, 0, sizeof(Gym));
+        g.length = 28.0f;
+        g.width = 16.0f;
+        g.height = 7.0f;
+        g.wallThickness = 0.25f;
+        g.windowSide = 0;
+        g.windowBottom = 4.8f;
+        g.windowTop = 6.7f;
+        g.paneWidth = 2.2f;
+        g.lines = true;
+        g.lineWidth = 0.05f;
+        g.hoops = true;
+        g.sideHoops = true;
+        g.benches = true;
+        g.benchesPerWall = 4;
+        g.doors = true;
+        g.handballGoals = true;
+        g.ceiling = true;
+        g.beamSpacing = 4.0f;
+        g.lamps = true;
+        g.lampPower = 300.0f;
+        g.sun = false;
+        g.sunStrength = 5.0f;
+        g.sunElevation = 35.0f;
+        g.sunAzimuth = 30.0f;
+        g.colliders = true;
+        g.gymId = 0;
+        Handle<Material>* mats = &g.floorMaterial;
+        for (uint i = 0; i < 17; i++)
+            mats[i] = Handle<Material>{ entityInvalid };
+    }
+    static void GymPropertyDraw(char* p);
+
+    // Defined at the end of this file (needs the editor window).
+    static void TrackPropertyDraw(char* p);
+}
+
+// =================================================================================================
+//  Generator (pure CPU, no ECS): Components::Track -> TrackGen::Build
+// =================================================================================================
+namespace TrackGen
+{
+    enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2 };
+    enum WallMode : uint { wallFollow = 0, wallCells = 1 };
+    enum CurbStyle : uint { curbStripes = 0, curbDiscs = 1 };
+    enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpTypeCount };
+    static const char* jumpTypeNames[jumpTypeCount] = { "Tabletop", "Kicker", "Double", "Bump", "Whoops" };
+    enum Material : uint { matRoad = 0, matFloor, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
+    static const char* materialNames[matCount] = { "Road", "Floor", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
+    enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner };
+
+    static constexpr float pi = 3.14159265358979f;
+
+    // Own tiny vector types: plain floats, no hlslpp (its SIMD types and /fp:fast have bitten before).
+    struct V2 { float x = 0.0f, y = 0.0f; };
+    inline V2 operator+(V2 a, V2 b) { return { a.x + b.x, a.y + b.y }; }
+    inline V2 operator-(V2 a, V2 b) { return { a.x - b.x, a.y - b.y }; }
+    inline V2 operator-(V2 a) { return { -a.x, -a.y }; }
+    inline V2 operator*(V2 a, float s) { return { a.x * s, a.y * s }; }
+    inline V2 operator/(V2 a, float s) { return { a.x / s, a.y / s }; }
+    inline float Dot(V2 a, V2 b) { return a.x * b.x + a.y * b.y; }
+    inline float Cross(V2 a, V2 b) { return a.x * b.y - a.y * b.x; }
+    inline float Length(V2 a) { return sqrtf(a.x * a.x + a.y * a.y); }
+    inline V2 Normalize(V2 a) { float l = Length(a); return l > 1e-12f ? a / l : V2{ 1.0f, 0.0f }; }
+    inline V2 Lerp(V2 a, V2 b, float t) { return a + (b - a) * t; }
+    inline V2 Left(V2 v) { return { -v.y, v.x }; }
+    inline V2 Rot(V2 v, float a) { float c = cosf(a), s = sinf(a); return { v.x * c - v.y * s, v.x * s + v.y * c }; }
+
+    struct V3 { float x = 0.0f, y = 0.0f, z = 0.0f; };
+    inline V3 operator+(V3 a, V3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+    inline V3 operator-(V3 a, V3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+    inline V3 operator-(V3 a) { return { -a.x, -a.y, -a.z }; }
+    inline V3 operator*(V3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+    inline float Dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    inline V3 Cross(V3 a, V3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+    inline float Length(V3 a) { return sqrtf(Dot(a, a)); }
+    inline V3 Normalize(V3 a) { float l = Length(a); return l > 1e-20f ? a * (1.0f / l) : V3{ 0.0f, 1.0f, 0.0f }; }
+
+    // 2D ground point / direction -> track local 3D
+    inline V3 Ground(V2 p, float height) { return { p.x, height, p.y }; }
+    inline V3 Flat(V2 d) { return { d.x, 0.0f, d.y }; }
+    static const V3 up = { 0.0f, 1.0f, 0.0f };
+
+    inline float Clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
+
+    // SeeD builds with /fp:fast: no IEEE infinities or NaN tests are relied on. "big" is the
+    // "no value yet" sentinel, and finiteness of user data is checked on the bits.
+    static constexpr float big = 1e30f;
+    inline bool IsFinite(float v)
+    {
+        uint32_t bits;
+        memcpy(&bits, &v, 4);
+        return (bits & 0x7F800000u) != 0x7F800000u;
+    }
+
+    static float BorderWidth(const Components::Track& s) { return s.borderType != borderNone ? s.borderWidth : 0.0f; }
+
+    struct Issue { V2 pos; uint kind; std::string text; };
+    struct Polyline { std::vector<V2> pts; bool closed = false; };
+
+    // ---------------------------------------------------------------------------------------------
+    //  Mesh accumulation. Faces are n-gons on a shared position list, each oriented against an
+    //  explicit outward hint (front faces are clockwise seen from outside in SeeD; the hint makes that
+    //  a non-issue), each with a material and a smoothing group (0 = flat). ToMesh splits by material.
+    // ---------------------------------------------------------------------------------------------
+    struct MeshSet
+    {
+        struct Face { uint first; uint count; uint material; int group; V3 normal; };
+        std::vector<V3> pos;
+        std::vector<Face> faces;
+        std::vector<uint> corners;
+        std::vector<V2> uvs;
+        bool worldUV = false;   // jumps: UVs projected from the position (top-down, or side on steep faces)
+        float tile = 1.0f;
+
+        uint Add(V3 p) { pos.push_back(p); return (uint)pos.size() - 1; }
+
+        void AddFace(const uint* idx, const V2* uv, uint count, uint material, int group, V3 hint)
+        {
+            if (count < 3)
+                return;
+            V3 p0 = pos[idx[0]];
+            V3 n = {};
+            for (uint k = 1; k + 1 < count; k++)
+                n = n + Cross(pos[idx[k]] - p0, pos[idx[k + 1]] - p0);
+            if (Length(n) < 1e-14f)
+                return;                                 // degenerate (zero area)
+            bool flip = Dot(n, hint) < 0.0f;
+            Face f;
+            f.first = (uint)corners.size();
+            f.count = count;
+            f.material = material;
+            f.group = group;
+            f.normal = flip ? -n : n;
+            for (uint k = 0; k < count; k++)
+            {
+                uint j = flip ? count - 1 - k : k;
+                corners.push_back(idx[j]);
+                uvs.push_back(uv ? uv[j] : V2{});
+            }
+            faces.push_back(f);
+        }
+        void AddQuad(uint a, uint b, uint c, uint d, V2 ua, V2 ub, V2 uc, V2 ud, uint material, int group, V3 hint)
+        {
+            uint idx[4] = { a, b, c, d };
+            V2 uv[4] = { ua, ub, uc, ud };
+            AddFace(idx, uv, 4, material, group, hint);
+        }
+        bool Uses(uint material) const
+        {
+            for (const Face& f : faces)
+                if (f.material == material)
+                    return true;
+            return false;
+        }
+
+        // The faces of one material as an engine mesh, centred on its bounds (centre = where the
+        // entity goes). Smooth normals average every face of the group, whatever its material.
+        bool ToMesh(uint material, MeshLoader::MeshOriginal& out, V3& centre) const
+        {
+            struct Key
+            {
+                uint pos; uint group; float u, v;
+                bool operator==(const Key& o) const { return pos == o.pos && group == o.group && u == o.u && v == o.v; }
+            };
+            struct KeyHash
+            {
+                size_t operator()(const Key& k) const
+                {
+                    size_t h = std::hash<uint>()(k.pos) * 0x9E3779B97F4A7C15ull;
+                    h ^= std::hash<uint>()(k.group) + 0x7F4A7C15ull + (h << 6) + (h >> 2);
+                    h ^= std::hash<float>()(k.u) + (h << 6) + (h >> 2);
+                    h ^= std::hash<float>()(k.v) + (h << 6) + (h >> 2);
+                    return h;
+                }
+            };
+
+            std::unordered_map<uint64_t, V3> smooth;    // (pos, group) -> summed area-weighted normals
+            for (const Face& f : faces)
+            {
+                if (f.group <= 0)
+                    continue;
+                for (uint k = 0; k < f.count; k++)
+                {
+                    uint64_t key = ((uint64_t)corners[f.first + k] << 32) | (uint)f.group;
+                    smooth[key] = smooth[key] + f.normal;
+                }
+            }
+
+            std::vector<V3> P, N, T, B;
+            std::vector<V2> UV;
+            std::vector<uint> indices;
+            std::unordered_map<Key, uint, KeyHash> remap;
+            for (uint fi = 0; fi < (uint)faces.size(); fi++)
+            {
+                const Face& f = faces[fi];
+                if (f.material != material)
+                    continue;
+                V3 fn = Normalize(f.normal);
+                uint local[64];
+                uint count = std::min(f.count, 64u);
+                for (uint k = 0; k < count; k++)
+                {
+                    uint p = corners[f.first + k];
+                    V2 uv = uvs[f.first + k];
+                    if (worldUV)
+                    {
+                        V3 q = pos[p];
+                        if (fabsf(fn.y) >= 0.5f) uv = { q.x / tile, q.z / tile };
+                        else if (fabsf(fn.x) > fabsf(fn.z)) uv = { q.z / tile, q.y / tile };
+                        else uv = { q.x / tile, q.y / tile };
+                    }
+                    Key key = { p, f.group > 0 ? (uint)f.group : (0x80000000u | fi), uv.x, uv.y };
+                    auto found = remap.find(key);
+                    if (found != remap.end())
+                    {
+                        local[k] = found->second;
+                        continue;
+                    }
+                    V3 n = fn;
+                    if (f.group > 0)
+                        n = Normalize(smooth[((uint64_t)p << 32) | (uint)f.group]);
+                    uint v = (uint)P.size();
+                    P.push_back(pos[p]);
+                    N.push_back(n);
+                    UV.push_back(uv);
+                    T.push_back({});
+                    B.push_back({});
+                    remap[key] = v;
+                    local[k] = v;
+                }
+                for (uint k = 1; k + 1 < count; k++)
+                {
+                    uint i0 = local[0], i1 = local[k], i2 = local[k + 1];
+                    indices.push_back(i0);
+                    indices.push_back(i1);
+                    indices.push_back(i2);
+                    V3 e1 = P[i1] - P[i0], e2 = P[i2] - P[i0];
+                    V2 d1 = UV[i1] - UV[i0], d2 = UV[i2] - UV[i0];
+                    float r = d1.x * d2.y - d2.x * d1.y;
+                    if (fabsf(r) < 1e-12f)
+                        continue;
+                    float inv = 1.0f / r;
+                    V3 t = (e1 * d2.y - e2 * d1.y) * inv;
+                    V3 b = (e2 * d1.x - e1 * d2.x) * inv;
+                    for (uint c : { i0, i1, i2 })
+                    {
+                        T[c] = T[c] + t;
+                        B[c] = B[c] + b;
+                    }
+                }
+            }
+            if (indices.empty())
+                return false;
+
+            V3 mn = P[0], mx = P[0];
+            for (const V3& p : P)
+            {
+                mn = { std::min(mn.x, p.x), std::min(mn.y, p.y), std::min(mn.z, p.z) };
+                mx = { std::max(mx.x, p.x), std::max(mx.y, p.y), std::max(mx.z, p.z) };
+            }
+            centre = (mn + mx) * 0.5f;
+
+            out.vertices.resize(P.size());
+            for (uint i = 0; i < (uint)P.size(); i++)
+            {
+                V3 n = N[i];
+                V3 t = T[i] - n * Dot(n, T[i]);
+                if (Length(t) < 1e-8f)
+                    t = Cross(fabsf(n.y) < 0.9f ? up : V3{ 1, 0, 0 }, n);
+                t = Normalize(t);
+                float handed = Dot(Cross(n, t), B[i]) < 0.0f ? -1.0f : 1.0f;
+                V3 b = Cross(n, t) * handed;
+                V3 p = P[i] - centre;
+                Vertex& v = out.vertices[i];
+                v = {};
+                v.px = p.x; v.py = p.y; v.pz = p.z;
+                v.nx = n.x; v.ny = n.y; v.nz = n.z;
+                v.tx = t.x; v.ty = t.y; v.tz = t.z;
+                v.bx = b.x; v.by = b.y; v.bz = b.z;
+                v.u = UV[i].x; v.v = UV[i].y;
+                v.u1 = v.u; v.v1 = v.v;
+            }
+            out.indices = indices;
+            V3 half = (mx - mn) * 0.5f;
+            out.boundingSphere = float4(0.0f, 0.0f, 0.0f, std::max(Length(half), 1e-3f));
+            return true;
+        }
+    };
+
+    struct Piece
+    {
+        std::string name;
+        MeshSet mesh;
+        bool collider = true;
+    };
+
+    struct JumpPreview
+    {
+        uint index = 0;
+        V2 corners[4];
+        V2 centre;
+        V2 dir;
+    };
+
+    // A lap gate (StartLine / Checkpoint): centred on pos, across the road, driven through along dir.
+    struct Gate { V2 pos, dir; float halfWidth = 0.0f; };
+
+    // A light the builder spawns as a transient child (the gym's lamps and sun).
+    struct LightSpec
+    {
+        V3 pos;
+        V3 dir;                 // direction the light travels (directional lights)
+        uint type = 2;          // HLSL::LightType: 0 directional, 1 spot, 2 point
+        V3 color = { 1, 1, 1 };
+        float power = 1.0f;     // point: watts, directional: irradiance
+        float size = 0.0f;      // point: radius, directional: angular size (radians)
+        bool shadow = true;
+    };
+
+    // Everything one generation produces: the meshes (when asked for) and what the editor draws.
+    struct Build
+    {
+        std::vector<Gate> checkpoints;      // in lap order, after the start line
+        std::vector<LightSpec> lights;
+        bool ok = false;
+        std::string message;
+        // resampled centerline
+        std::vector<V2> pts, tans, nors;
+        std::vector<float> hws, curv;
+        bool cyclic = false;
+        float ds = 0.0f;
+        float total = 0.0f;
+        float minRadius = 0.0f;
+        // editor preview
+        std::vector<Polyline> walls;        // shared cell walls (centerlines of the wall)
+        std::vector<Polyline> curbLines;    // stripe curbs, along their outer edge
+        std::vector<V3> discs;              // marker discs: x, y, radius
+        std::vector<JumpPreview> jumps;
+        bool hasStart = false;
+        V2 startPos, startDir;
+        float startHalfWidth = 0.0f;
+        bool hasFloor = false;
+        V2 floorMin, floorMax;
+        std::vector<Issue> issues;
+        double milliseconds = 0.0;
+        // geometry
+        std::vector<Piece> pieces;
+    };
+
+    struct Options
+    {
+        bool meshes = true;     // false: preview only (the editor)
+        bool walls = true;      // false: skip the shared cell flood fill (the slow part) while dragging
+    };
+
+    // ---------------------------------------------------------------------------------------------
+    //  Auto-rounded corners: one turning circle per clicked point, joined by belt tangents
+    // ---------------------------------------------------------------------------------------------
+    struct Circle { V2 C; float R = 0.0f; int s = 0; int first = 0; int last = 0; float rad = 1.0f; };
+
+    // Line tangent to two "pulleys" (centre C, radius R, turn sign s: +1 left, -1 right, 0 = point).
+    static bool BeltTangent(const Circle& c1, const Circle& c2, V2& P1, V2& P2, V2& t, bool& ok)
+    {
+        V2 D = c2.C - c1.C;
+        float m = Length(D);
+        if (m < 1e-9f)
+            return false;
+        float k = c2.s * c2.R - c1.s * c1.R;
+        float x = -k / m;
+        ok = fabsf(x) <= 1.0f;
+        float phi = asinf(Clamp(x, -1.0f, 1.0f));
+        t = Rot(D / m, phi);
+        P1 = c1.C - Left(t) * (c1.s * c1.R);
+        P2 = c2.C - Left(t) * (c2.s * c2.R);
+        return true;
+    }
+
+    // The circle is sized so that the road plus its border never folds (radius >= half width + border + clearance).
+    static std::vector<Circle> CornerCircles(const std::vector<V2>& P, const std::vector<float>& rad, bool cyclic, const Components::Track& s)
+    {
+        int n = (int)P.size();
+        float border = BorderWidth(s);
+        std::vector<Circle> circ;
+        for (int i = 0; i < n; i++)
+        {
+            Circle c;
+            c.first = c.last = i;
+            c.rad = rad[i];
+            c.C = P[i];
+            if (!cyclic && (i == 0 || i == n - 1))
+            {
+                circ.push_back(c);
+                continue;
+            }
+            V2 a = P[(i - 1 + n) % n], b = P[i], cc = P[(i + 1) % n];
+            V2 din = b - a, dout = cc - b;
+            if (Length(din) < 1e-6f || Length(dout) < 1e-6f)
+            {
+                circ.push_back(c);
+                continue;
+            }
+            din = Normalize(din);
+            dout = Normalize(dout);
+            float cr = Cross(din, dout);
+            float theta = fabsf(atan2f(cr, Dot(din, dout)));
+            int sg = cr >= 0.0f ? 1 : -1;
+            float hw = 0.5f * s.trackWidth * std::max(rad[i], 0.05f);
+            float R = std::max(s.cornerRadius, hw + border + s.clearance + 0.02f);
+            V2 bis = dout - din;
+            if (Length(bis) < 1e-6f)
+                bis = Left(din) * (float)sg;
+            bis = Normalize(bis);
+            // gentle corners: classic fillet tangent to both clicked lines;
+            // sharp corners / hairpins: the arc apex goes (almost) through the clicked point
+            float d;
+            if (theta <= pi / 2)
+                d = R / std::max(cosf(theta / 2), 1e-3f);
+            else
+                d = R * (sqrtf(2.0f) + (1.0f - sqrtf(2.0f)) * (theta - pi / 2) / (pi / 2));
+            c.C = b + bis * d;
+            c.R = R;
+            c.s = sg;
+            circ.push_back(c);
+        }
+
+        // Merge consecutive same-direction circles that overlap / would make the road go backwards
+        // (e.g. a hairpin drawn with two close 90 degree clicks).
+        bool changed = true;
+        while (changed && circ.size() > 2)
+        {
+            changed = false;
+            int m = (int)circ.size();
+            int count = cyclic ? m : m - 1;
+            for (int a = 0; a < count; a++)
+            {
+                int b = (a + 1) % m;
+                Circle c1 = circ[a], c2 = circ[b];
+                if (c1.s == 0 || c1.s != c2.s)
+                    continue;
+                V2 seg = P[c2.first] - P[c1.last];
+                V2 P1, P2, t;
+                bool ok = false;
+                bool valid = BeltTangent(c1, c2, P1, P2, t, ok);
+                if (!valid || Dot(t, seg) <= 0.0f || Length(c2.C - c1.C) < 0.1f)
+                {
+                    Circle merged;
+                    merged.C = (c1.C + c2.C) * 0.5f;
+                    merged.R = std::max(c1.R, c2.R);
+                    merged.s = c1.s;
+                    merged.first = c1.first;
+                    merged.last = c2.last;
+                    merged.rad = std::max(c1.rad, c2.rad);
+                    circ[a] = merged;
+                    circ.erase(circ.begin() + b);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return circ;
+    }
+
+    // Turns a clicked polyline into a drivable path made of straights and arcs.
+    static void RoundedPoly(const std::vector<V2>& P, const std::vector<float>& rad, bool cyclic, const Components::Track& s,
+                            std::vector<V2>& dense, std::vector<float>& drad, std::vector<V2>& issues)
+    {
+        std::vector<Circle> circ = CornerCircles(P, rad, cyclic, s);
+        int m = (int)circ.size();
+        int nseg = cyclic ? m : m - 1;
+        struct Tangent { V2 P1, P2, t; };
+        std::vector<Tangent> tang;
+        for (int i = 0; i < nseg; i++)
+        {
+            Tangent tg;
+            bool ok = false;
+            if (!BeltTangent(circ[i], circ[(i + 1) % m], tg.P1, tg.P2, tg.t, ok))
+            {
+                dense = P;
+                drad = rad;
+                return;
+            }
+            if (!ok)
+                issues.push_back((circ[i].C + circ[(i + 1) % m].C) * 0.5f);
+            tang.push_back(tg);
+        }
+
+        auto addLine = [&](int i, float f0, float f1)
+        {
+            V2 P1 = tang[i].P1, P2 = tang[i].P2;
+            float r0 = circ[i].rad, r1 = circ[(i + 1) % m].rad;
+            int steps = std::max(1, (int)(Length(P2 - P1) * (f1 - f0) / 0.1f));
+            for (int k = 0; k < steps; k++)
+            {
+                float f = f0 + (f1 - f0) * k / steps;
+                dense.push_back(Lerp(P1, P2, f));
+                drad.push_back(r0 * (1.0f - f) + r1 * f);
+            }
+        };
+        auto addArc = [&](int i)
+        {
+            const Circle& c = circ[i];
+            if (c.s == 0 || c.R <= 0.0f)
+                return;
+            V2 tIn = tang[(i - 1 + nseg) % nseg].t, tOut = tang[i % nseg].t;
+            float ang = atan2f(Cross(tIn, tOut), Dot(tIn, tOut));
+            if (c.s * ang < 0.0f)
+                ang = fabsf(ang) < pi / 2 ? 0.0f : ang + c.s * 2.0f * pi;
+            V2 u0 = -Left(tIn) * (float)c.s;
+            int steps = std::max(1, (int)(fabsf(ang) * c.R / 0.05f));
+            for (int k = 0; k <= steps; k++)
+            {
+                dense.push_back(c.C + Rot(u0, ang * k / steps) * c.R);
+                drad.push_back(c.rad);
+            }
+        };
+
+        if (cyclic)
+        {
+            addLine(0, 0.5f, 1.0f);
+            for (int i = 1; i < m; i++)
+            {
+                addArc(i);
+                addLine(i, 0.0f, 1.0f);
+            }
+            addArc(0);
+            addLine(0, 0.0f, 0.5f);
+        }
+        else
+        {
+            addLine(0, 0.0f, 1.0f);
+            for (int i = 1; i < m - 1; i++)
+            {
+                addArc(i);
+                addLine(i, 0.0f, 1.0f);
+            }
+            dense.push_back(tang.back().P2);
+            drad.push_back(circ.back().rad);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    //  Centerline sampling and analysis
+    // ---------------------------------------------------------------------------------------------
+
+    // Evenly spaced points along the (rounded) clicked polyline, plus tangents, left normals, half widths.
+    static bool SampleCenterline(const Components::Track& s, Build& b, std::vector<V2>& cornerIssues)
+    {
+        uint count = std::min(s.pointCount, (uint)TRACK_MAX_POINTS);
+        std::vector<V2> P;
+        std::vector<float> rr;
+        for (uint i = 0; i < count; i++)
+        {
+            V2 v = { s.pointX[i], s.pointZ[i] };
+            if (!IsFinite(v.x) || !IsFinite(v.y) || fabsf(v.x) > 1e6f || fabsf(v.y) > 1e6f)
+                continue;
+            if (!P.empty() && Length(v - P.back()) < 1e-4f)
+                continue;
+            P.push_back(v);
+            float w = s.pointWidth[i];
+            rr.push_back(IsFinite(w) && w > 0.0f && w < 100.0f ? w : 1.0f);
+        }
+        bool cyclic = s.closed;
+        if (cyclic && P.size() > 1 && Length(P.front() - P.back()) < 1e-4f)
+        {
+            P.pop_back();
+            rr.pop_back();
+        }
+        if (P.size() < 2)
+            return false;
+        if (P.size() < 3)
+            cyclic = false;
+
+        std::vector<V2> dense;
+        std::vector<float> drad;
+        if (s.autoCorners && (P.size() >= 3 || !cyclic))
+            RoundedPoly(P, rr, cyclic, s, dense, drad, cornerIssues);
+        else
+        {
+            dense = P;
+            drad = rr;
+        }
+
+        std::vector<V2> pts;
+        std::vector<float> rads;
+        for (uint i = 0; i < (uint)dense.size(); i++)
+        {
+            if (!pts.empty() && Length(dense[i] - pts.back()) < 1e-6f)
+                continue;
+            pts.push_back(dense[i]);
+            rads.push_back(drad[i]);
+        }
+        if (pts.size() < 2)
+            return false;
+        if (cyclic)
+        {
+            pts.push_back(pts[0]);
+            rads.push_back(rads[0]);
+        }
+        std::vector<float> cum = { 0.0f };
+        for (uint i = 1; i < (uint)pts.size(); i++)
+            cum.push_back(cum.back() + Length(pts[i] - pts[i - 1]));
+        float total = cum.back();
+        if (total < 1e-4f)
+            return false;
+
+        int samples = std::max(8, (int)roundf(total / std::max(s.step, 0.01f)));
+        float ds = total / samples;
+        int targets = cyclic ? samples : samples + 1;
+        b.pts.clear();
+        b.hws.clear();
+        uint j = 0;
+        for (int k = 0; k < targets; k++)
+        {
+            float u = k * ds;
+            while (j < (uint)cum.size() - 2 && cum[j + 1] < u)
+                j++;
+            float seg = cum[j + 1] - cum[j];
+            float t = seg < 1e-9f ? 0.0f : Clamp((u - cum[j]) / seg, 0.0f, 1.0f);
+            b.pts.push_back(Lerp(pts[j], pts[j + 1], t));
+            float r = rads[j] * (1.0f - t) + rads[j + 1] * t;
+            b.hws.push_back(0.5f * s.trackWidth * std::max(r, 0.05f));
+        }
+        b.cyclic = cyclic;
+        b.ds = ds;
+        b.total = cyclic ? (float)b.pts.size() * ds : (float)(b.pts.size() - 1) * ds;
+
+        // tangents and left normals
+        uint n = (uint)b.pts.size();
+        b.tans.resize(n);
+        b.nors.resize(n);
+        for (uint i = 0; i < n; i++)
+        {
+            V2 a, c;
+            if (cyclic)
+            {
+                a = b.pts[(i + n - 1) % n];
+                c = b.pts[(i + 1) % n];
+            }
+            else
+            {
+                a = b.pts[i > 0 ? i - 1 : 0];
+                c = b.pts[std::min(i + 1, n - 1)];
+            }
+            V2 t = c - a;
+            b.tans[i] = Length(t) < 1e-9f ? V2{ 1.0f, 0.0f } : Normalize(t);
+            b.nors[i] = Left(b.tans[i]);
+        }
+        return true;
+    }
+
+    // Signed curvature (1/m), positive = turning left.
+    static void ComputeCurvature(Build& b, float window = 0.8f)
+    {
+        int n = (int)b.tans.size();
+        int k = std::max(1, (int)roundf(window / b.ds / 2.0f));
+        b.curv.resize(n);
+        for (int i = 0; i < n; i++)
+        {
+            V2 a, c;
+            float span;
+            if (b.cyclic)
+            {
+                a = b.tans[((i - k) % n + n) % n];
+                c = b.tans[(i + k) % n];
+                span = 2 * k * b.ds;
+            }
+            else
+            {
+                int ia = std::max(0, i - k), ib = std::min(n - 1, i + k);
+                a = b.tans[ia];
+                c = b.tans[ib];
+                span = std::max((ib - ia) * b.ds, 1e-6f);
+            }
+            b.curv[i] = atan2f(Cross(a, c), Dot(a, c)) / span;
+        }
+    }
+
+    struct IssueSet
+    {
+        std::vector<Issue>& out;
+        std::unordered_set<uint64_t> seen;
+        void Add(V2 loc, uint kind, std::string text)
+        {
+            int gx = (int)roundf(loc.x / 1.5f), gy = (int)roundf(loc.y / 1.5f);
+            uint64_t key = ((uint64_t)kind << 56) ^ ((uint64_t)(uint32_t)gx << 28) ^ (uint64_t)(uint32_t)gy;
+            if (seen.insert(key).second)
+                out.push_back({ loc, kind, text });
+        }
+    };
+
+    // Corners too tight for the road + border, and sections that overlap (with cell walls the overlap
+    // test is done on the shared walls instead).
+    static void Validate(Build& b, float border, float clearance, bool overlap, IssueSet& issues)
+    {
+        int n = (int)b.pts.size();
+        for (int i = 0; i < n; i++)
+        {
+            float need = b.hws[i] + border + clearance;
+            if (fabsf(b.curv[i]) * need > 1.03f)  // small tolerance for sampling noise
+                issues.Add(b.pts[i], issueTight, std::format("Corner radius {:.2f} m < {:.2f} m", 1.0f / fabsf(b.curv[i]), need));
+        }
+        if (!overlap)
+            return;
+        float maxHw = 0.0f;
+        for (float h : b.hws) maxHw = std::max(maxHw, h);
+        float cell = 2 * maxHw + 2 * border + clearance;
+        std::unordered_map<uint64_t, std::vector<int>> grid;
+        auto cellKey = [&](int gx, int gy) { return ((uint64_t)(uint32_t)gx << 32) | (uint32_t)gy; };
+        for (int i = 0; i < n; i++)
+            grid[cellKey((int)floorf(b.pts[i].x / cell), (int)floorf(b.pts[i].y / cell))].push_back(i);
+        for (int i = 0; i < n; i++)
+        {
+            V2 p = b.pts[i];
+            int gx = (int)floorf(p.x / cell), gy = (int)floorf(p.y / cell);
+            for (int ox = -1; ox <= 1; ox++)
+                for (int oy = -1; oy <= 1; oy++)
+                {
+                    auto found = grid.find(cellKey(gx + ox, gy + oy));
+                    if (found == grid.end())
+                        continue;
+                    for (int j : found->second)
+                    {
+                        if (j <= i)
+                            continue;
+                        float darc = (j - i) * b.ds;
+                        if (b.cyclic)
+                            darc = std::min(darc, b.total - darc);
+                        float need = b.hws[i] + b.hws[j] + 2 * border + clearance;
+                        if (darc < 1.6f * need)
+                            continue;
+                        float d = Length(b.pts[j] - p);
+                        if (d < need)
+                            issues.Add((p + b.pts[j]) * 0.5f, issueOverlap, std::format("Sections {:.2f} m apart, need {:.2f} m", d, need));
+                    }
+                }
+        }
+    }
+
+    // Runs of consecutive flagged samples with the same sign (curbs).
+    static std::vector<std::pair<std::vector<int>, int>> FindRuns(const std::vector<bool>& flags, const std::vector<int>& signs, bool cyclic)
+    {
+        int n = (int)flags.size();
+        std::vector<std::pair<std::vector<int>, int>> runs;
+        bool any = false, all = true;
+        for (bool f : flags) { any |= f; all &= f; }
+        if (!any)
+            return runs;
+        if (all)
+        {
+            std::vector<int> idx(n);
+            for (int i = 0; i < n; i++) idx[i] = i;
+            runs.push_back({ idx, signs[0] });
+            return runs;
+        }
+        int start = 0;
+        if (cyclic)
+            while (flags[start]) start++;
+        std::vector<int> cur;
+        int cs = 0;
+        for (int k = 0; k < n; k++)
+        {
+            int i = cyclic ? (start + k) % n : k;
+            if (flags[i] && !cur.empty() && signs[i] == cs)
+                cur.push_back(i);
+            else
+            {
+                if (!cur.empty())
+                {
+                    runs.push_back({ cur, cs });
+                    cur.clear();
+                }
+                if (flags[i])
+                {
+                    cur = { i };
+                    cs = signs[i];
+                }
+            }
+        }
+        if (!cur.empty())
+            runs.push_back({ cur, cs });
+        return runs;
+    }
+
+    static std::vector<int> ExtendRun(const std::vector<int>& idxs, int ext, int n, bool cyclic)
+    {
+        if (ext <= 0)
+            return idxs;
+        if (cyclic)
+        {
+            ext = std::min(ext, std::max(0, (n - (int)idxs.size()) / 2 - 1));
+            std::vector<int> out;
+            for (int k = ext; k > 0; k--) out.push_back(((idxs.front() - k) % n + n) % n);
+            out.insert(out.end(), idxs.begin(), idxs.end());
+            for (int k = 1; k <= ext; k++) out.push_back((idxs.back() + k) % n);
+            return out;
+        }
+        int lo = std::max(0, idxs.front() - ext), hi = std::min(n - 1, idxs.back() + ext);
+        std::vector<int> out;
+        for (int i = lo; i <= hi; i++) out.push_back(i);
+        return out;
+    }
+
+    // Outward normal of each edge k -> k+1 of a closed 2D profile (dx, z), whatever its winding.
+    static std::vector<V2> ProfileNormals(const std::vector<V2>& prof)
+    {
+        uint m = (uint)prof.size();
+        float area = 0.0f;
+        for (uint k = 0; k < m; k++)
+            area += Cross(prof[k], prof[(k + 1) % m]);
+        float sgn = area >= 0.0f ? 1.0f : -1.0f;    // counter-clockwise: the outside is on the right of an edge
+        std::vector<V2> out(m);
+        for (uint k = 0; k < m; k++)
+        {
+            V2 e = prof[(k + 1) % m] - prof[k];
+            out[k] = V2{ e.y, -e.x } * sgn;
+        }
+        return out;
+    }
+
+    static std::vector<float> ProfilePerimeter(const std::vector<V2>& prof)
+    {
+        std::vector<float> per = { 0.0f };
+        uint m = (uint)prof.size();
+        for (uint k = 0; k < m; k++)
+            per.push_back(per.back() + Length(prof[(k + 1) % m] - prof[k]));
+        return per;
+    }
+
+    // Sweeps a closed 2D profile (dx outward from the road edge, z) along the centerline samples idxs.
+    // Lateral offset = side * (half width + dx). stripe(ring) picks mats[0] / mats[1] per ring.
+    template<typename Stripe>
+    static void Sweep(MeshSet& ms, const Build& b, int side, const std::vector<V2>& profile, const std::vector<int>& idxs,
+                      bool closed, float tile, const uint* mats, Stripe stripe, bool caps, float vOff, int group)
+    {
+        uint m = (uint)profile.size();
+        uint cnt = (uint)idxs.size();
+        if (cnt < 2 || m < 3)
+            return;
+        std::vector<float> per = ProfilePerimeter(profile);
+        std::vector<V2> pn = ProfileNormals(profile);
+        uint base = (uint)ms.pos.size();
+        for (int i : idxs)
+            for (V2 pr : profile)
+                ms.Add(Ground(b.pts[i] + b.nors[i] * (side * (b.hws[i] + pr.x)), pr.y));
+        uint rings = closed ? cnt : cnt - 1;
+        for (uint a = 0; a < rings; a++)
+        {
+            uint bb = (a + 1) % cnt;
+            float va = (vOff + a * b.ds) / tile, vb = (vOff + (a + 1) * b.ds) / tile;
+            uint mat = mats[stripe(a)];
+            V2 lateral = b.nors[idxs[a]] * (float)side;
+            for (uint k = 0; k < m; k++)
+            {
+                uint k2 = (k + 1) % m;
+                V3 hint = Flat(lateral) * pn[k].x + up * pn[k].y;
+                ms.AddQuad(base + a * m + k, base + bb * m + k, base + bb * m + k2, base + a * m + k2,
+                           { per[k] / tile, va }, { per[k] / tile, vb }, { per[k + 1] / tile, vb }, { per[k + 1] / tile, va },
+                           mat, group, hint);
+            }
+        }
+        if (!closed && caps)
+        {
+            for (int end = 0; end < 2; end++)
+            {
+                uint a = end == 0 ? 0 : cnt - 1;
+                std::vector<uint> f(m);
+                std::vector<V2> uv(m);
+                for (uint k = 0; k < m; k++)
+                {
+                    f[k] = base + a * m + k;
+                    uv[k] = { profile[k].x / tile, profile[k].y / tile };
+                }
+                V3 hint = Flat(b.tans[idxs[a]]) * (end == 0 ? -1.0f : 1.0f);
+                ms.AddFace(f.data(), uv.data(), m, mats[stripe(a)], 0, hint);
+            }
+        }
+    }
+
+    // Sweeps a closed 2D profile (dx, z) along a 2D polyline, offset (dx - shift) to the left of the
+    // direction of travel, mitred at the corners.
+    static void SweepPolyline(MeshSet& ms, const std::vector<V2>& pl, bool closed, const std::vector<V2>& profile, float shift,
+                              float tile, bool capStart, bool capEnd, float vOff, uint mat, int group)
+    {
+        uint n = (uint)pl.size();
+        uint m = (uint)profile.size();
+        if (n < 2 || m < 3)
+            return;
+        std::vector<float> per = ProfilePerimeter(profile);
+        std::vector<V2> pn = ProfileNormals(profile);
+        struct Dir { V2 d; float L; };
+        std::vector<Dir> dirs;
+        uint seglen = closed ? n : n - 1;
+        for (uint i = 0; i < seglen; i++)
+        {
+            V2 d = pl[(i + 1) % n] - pl[i];
+            float L = Length(d);
+            if (L < 1e-9f) L = 1e-9f;
+            dirs.push_back({ d / L, L });
+        }
+        uint base = (uint)ms.pos.size();
+        std::vector<V2> lefts(n);
+        std::vector<float> vcoord;
+        float acc = vOff;
+        for (uint i = 0; i < n; i++)
+        {
+            Dir d0, d1;
+            if (closed)
+            {
+                d0 = dirs[(i + seglen - 1) % seglen];
+                d1 = dirs[i % seglen];
+            }
+            else
+            {
+                d0 = dirs[i > 0 ? i - 1 : 0];
+                d1 = dirs[std::min(i, seglen - 1)];
+            }
+            V2 t = d0.d + d1.d;
+            if (Length(t) < 1e-6f)
+                t = d1.d;
+            t = Normalize(t);
+            V2 nv = Left(t);
+            float miter = 1.0f / std::max(Dot(nv, Left(d1.d)), 0.5f);
+            lefts[i] = nv;
+            for (V2 pr : profile)
+            {
+                float o = (pr.x - shift) * miter;
+                ms.Add(Ground(pl[i] + nv * o, pr.y));
+            }
+            if (i > 0)
+                acc += dirs[i - 1].L;
+            vcoord.push_back(acc);
+        }
+        if (closed)
+            vcoord.push_back(acc + dirs.back().L);
+        uint rings = closed ? n : n - 1;
+        for (uint a = 0; a < rings; a++)
+        {
+            uint bb = (a + 1) % n;
+            float va = vcoord[a] / tile, vb = vcoord[a + 1] / tile;
+            V2 lateral = Left(dirs[a].d);
+            for (uint k = 0; k < m; k++)
+            {
+                uint k2 = (k + 1) % m;
+                V3 hint = Flat(lateral) * pn[k].x + up * pn[k].y;
+                ms.AddQuad(base + a * m + k2, base + bb * m + k2, base + bb * m + k, base + a * m + k,
+                           { per[k + 1] / tile, va }, { per[k + 1] / tile, vb }, { per[k] / tile, vb }, { per[k] / tile, va },
+                           mat, group, hint);
+            }
+        }
+        if (!closed)
+        {
+            for (int end = 0; end < 2; end++)
+            {
+                if ((end == 0 && !capStart) || (end == 1 && !capEnd))
+                    continue;
+                uint a = end == 0 ? 0 : n - 1;
+                std::vector<uint> f(m);
+                std::vector<V2> uv(m);
+                for (uint k = 0; k < m; k++)
+                {
+                    f[k] = base + a * m + k;
+                    uv[k] = { profile[k].x / tile, profile[k].y / tile };
+                }
+                V2 d = end == 0 ? -dirs.front().d : dirs.back().d;
+                ms.AddFace(f.data(), uv.data(), m, mat, 0, Flat(d));
+            }
+        }
+    }
+
+    static float PolylineLength(const std::vector<V2>& pl, bool closed)
+    {
+        uint n = (uint)pl.size();
+        if (n < 2) return 0.0f;
+        uint m = closed ? n : n - 1;
+        float L = 0.0f;
+        for (uint i = 0; i < m; i++)
+            L += Length(pl[(i + 1) % n] - pl[i]);
+        return L;
+    }
+
+    static std::vector<V2> DouglasPeucker(const std::vector<V2>& P, float tol)
+    {
+        uint n = (uint)P.size();
+        if (n < 3)
+            return P;
+        std::vector<bool> keep(n, false);
+        keep[0] = keep[n - 1] = true;
+        std::vector<std::pair<uint, uint>> stack = { { 0, n - 1 } };
+        while (!stack.empty())
+        {
+            auto [a, b] = stack.back();
+            stack.pop_back();
+            if (b <= a + 1)
+                continue;
+            V2 d = P[b] - P[a];
+            float L = Length(d);
+            float best = -1.0f;
+            uint bi = 0;
+            for (uint i = a + 1; i < b; i++)
+            {
+                float dist = L > 1e-12f ? fabsf(Cross(P[i] - P[a], d)) / L : Length(P[i] - P[a]);
+                if (dist > best) { best = dist; bi = i; }
+            }
+            if (best > tol)
+            {
+                keep[bi] = true;
+                stack.push_back({ a, bi });
+                stack.push_back({ bi, b });
+            }
+        }
+        std::vector<V2> out;
+        for (uint i = 0; i < n; i++)
+            if (keep[i]) out.push_back(P[i]);
+        return out;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    //  Cell walls (Voronoi-like shared walls)
+    //
+    //  Every ground cell is labelled with the closest part of the track (distance to the road edge,
+    //  and the arc length of the nearest centerline point). The drivable area is everything closer
+    //  than wallDistance + half a wall to the road edge. Walls go on the outer boundary of that area,
+    //  and on the boundary between cells whose nearest track parts are "different parts": the track
+    //  turned around between them (tangent angle > wallAngle: hairpins, V shapes -- the divider then
+    //  runs up to the centre of curvature), or they are further apart along the track than any single
+    //  bend inside the flood fill could explain. (An arc-length threshold alone fails on acute
+    //  V-hairpins, whose legs touch while still close along the track.)
+    // ---------------------------------------------------------------------------------------------
+    struct CellWalls
+    {
+        std::vector<V2> A, B, Tan;
+        std::vector<float> hA, hB, L, S0;
+        float total = 0.0f;
+        bool cyclic = false;
+        float bw = 0.0f, W = 0.0f, cosSplit = 0.0f, T = 0.0f, h = 0.03f;
+        float x0 = 0.0f, y0 = 0.0f;
+        int nx = 0, ny = 0;
+        std::vector<float> best, label;
+        std::vector<int> seg;
+        std::vector<uint8_t> inside;
+
+        // Signed distance to the road edge of segment k (with interpolated half width).
+        float Field(int k, float px, float py, float* tOut = nullptr) const
+        {
+            float dx = B[k].x - A[k].x, dy = B[k].y - A[k].y;
+            float L2 = std::max(dx * dx + dy * dy, 1e-12f);
+            float rx = px - A[k].x, ry = py - A[k].y;
+            float t = Clamp((rx * dx + ry * dy) / L2, 0.0f, 1.0f);
+            float qx = rx - t * dx, qy = ry - t * dy;
+            if (tOut) *tOut = t;
+            return sqrtf(qx * qx + qy * qy) - (hA[k] + (hB[k] - hA[k]) * t);
+        }
+        float ArcSep(float a, float b) const
+        {
+            float d = fabsf(a - b);
+            return cyclic ? std::min(d, total - d) : d;
+        }
+        bool Far(float la, float lb, int ka, int kb) const
+        {
+            return ArcSep(la, lb) > T || Dot(Tan[ka], Tan[kb]) < cosSplit;
+        }
+        bool CellAt(float x, float y, int& i, int& j) const
+        {
+            j = (int)roundf((x - x0) / h);
+            i = (int)roundf((y - y0) / h);
+            return i >= 0 && i < ny && j >= 0 && j < nx;
+        }
+
+        void Init(const Build& b, const Components::Track& s, float border)
+        {
+            cyclic = b.cyclic;
+            uint n = (uint)b.pts.size();
+            uint segs = cyclic ? n : n - 1;
+            float maxHw = 0.0f;
+            V2 mn = b.pts[0], mx = b.pts[0];
+            for (uint i = 0; i < n; i++)
+            {
+                maxHw = std::max(maxHw, b.hws[i]);
+                mn = { std::min(mn.x, b.pts[i].x), std::min(mn.y, b.pts[i].y) };
+                mx = { std::max(mx.x, b.pts[i].x), std::max(mx.y, b.pts[i].y) };
+            }
+            total = 0.0f;
+            for (uint k = 0; k < segs; k++)
+            {
+                A.push_back(b.pts[k]);
+                B.push_back(b.pts[(k + 1) % n]);
+                hA.push_back(b.hws[k]);
+                hB.push_back(b.hws[(k + 1) % n]);
+                float len = Length(B.back() - A.back());
+                L.push_back(len);
+                S0.push_back(total);
+                total += len;
+                Tan.push_back(len > 1e-12f ? (B.back() - A.back()) / len : V2{ 1.0f, 0.0f });
+            }
+            bw = border;
+            W = s.wallDistance + 0.5f * border;     // wall centerline, from the road edge
+            cosSplit = cosf(s.wallAngle * pi / 180.0f);
+            T = 2.0f * pi * (maxHw + W);
+            h = std::max(s.wallResolution, 0.005f);
+            float R = maxHw + W + 3 * h;
+            x0 = mn.x - R; y0 = mn.y - R;
+            float x1 = mx.x + R, y1 = mx.y + R;
+            while ((x1 - x0) * (y1 - y0) / (h * h) > 6e6f)  // keep the grid reasonable
+                h *= 1.25f;
+            nx = (int)ceilf((x1 - x0) / h) + 1;
+            ny = (int)ceilf((y1 - y0) / h) + 1;
+
+            size_t cells = (size_t)nx * ny;
+            best.assign(cells, big);
+            seg.assign(cells, -1);
+            std::vector<float> tpar(cells, 0.0f);
+            for (uint k = 0; k < segs; k++)
+            {
+                float rk = std::max(hA[k], hB[k]) + W + 3 * h;
+                int j0 = std::max(0, (int)((std::min(A[k].x, B[k].x) - rk - x0) / h));
+                int j1 = std::min(nx, (int)((std::max(A[k].x, B[k].x) + rk - x0) / h) + 2);
+                int i0 = std::max(0, (int)((std::min(A[k].y, B[k].y) - rk - y0) / h));
+                int i1 = std::min(ny, (int)((std::max(A[k].y, B[k].y) + rk - y0) / h) + 2);
+                for (int i = i0; i < i1; i++)
+                {
+                    float py = y0 + i * h;
+                    for (int j = j0; j < j1; j++)
+                    {
+                        float t;
+                        float f = Field(k, x0 + j * h, py, &t);
+                        size_t c = (size_t)i * nx + j;
+                        if (f < best[c])
+                        {
+                            best[c] = f;
+                            seg[c] = (int)k;
+                            tpar[c] = t;
+                        }
+                    }
+                }
+            }
+            label.assign(cells, 0.0f);
+            inside.assign(cells, 0);
+            for (size_t c = 0; c < cells; c++)
+            {
+                if (seg[c] >= 0)
+                    label[c] = S0[seg[c]] + tpar[c] * L[seg[c]];
+                inside[c] = best[c] <= W ? 1 : 0;
+            }
+        }
+
+        // Free distance from p along +N before leaving the area or entering another part.
+        float Extent(V2 p, V2 N, float maxD) const
+        {
+            int i, j;
+            if (!CellAt(p.x, p.y, i, j) || seg[(size_t)i * nx + j] < 0)
+                return 0.0f;
+            size_t c0 = (size_t)i * nx + j;
+            float sHere = label[c0];
+            int kHere = seg[c0];
+            float d = 0.0f;
+            while (d < maxD)
+            {
+                V2 q = p + N * (d + h);
+                if (!CellAt(q.x, q.y, i, j))
+                    break;
+                size_t c = (size_t)i * nx + j;
+                if (!inside[c] || Far(label[c], sHere, seg[c], kHere))
+                    break;
+                d += h;
+            }
+            return d;
+        }
+
+        void Extract(int smoothIters, float clearance, std::vector<Polyline>& out, IssueSet& issues) const
+        {
+            std::vector<V2> nodes;
+            auto X = [&](int j) { return x0 + j * h; };
+            auto Y = [&](int i) { return y0 + i * h; };
+
+            // One node per grid edge the wall crosses: an outer boundary (inside != inside) or a shared
+            // wall (both inside, different parts: placed where the two parts' fields are equal).
+            auto edgeNode = [&](size_t ca, size_t cb, float ax, float ay, float bx, float by, bool horizontal) -> int
+            {
+                bool ia = inside[ca] != 0, ib = inside[cb] != 0;
+                float fa = best[ca], fb = best[cb];
+                float t = 0.0f, clr = big;
+                if (ia != ib)
+                {
+                    float den = fb - fa;
+                    t = fabsf(den) > 1e-12f && fa < big * 0.5f && fb < big * 0.5f ? Clamp((W - fa) / den, 0.0f, 1.0f) : 0.5f;
+                }
+                else if (ia && ib)
+                {
+                    int sa = std::max(seg[ca], 0), sb = std::max(seg[cb], 0);
+                    if (!Far(label[ca], label[cb], sa, sb))
+                        return -1;
+                    float ga = fa - Field(sb, ax, ay);      // <= 0
+                    float fAb = Field(sa, bx, by);
+                    float gb = fAb - fb;                    // >= 0
+                    t = Clamp(-ga / std::max(gb - ga, 1e-12f), 0.0f, 1.0f);
+                    clr = fa + t * (fAb - fa);
+                }
+                else
+                    return -1;
+                V2 p = { ax + (horizontal ? t * h : 0.0f), ay + (horizontal ? 0.0f : t * h) };
+                if (clr < 0.5f * bw + clearance)
+                    issues.Add(p, issueOverlap, std::format("Shared wall only {:.2f} m from the road", std::max(clr, 0.0f)));
+                nodes.push_back(p);
+                return (int)nodes.size() - 1;
+            };
+
+            std::vector<int> Hid((size_t)ny * (nx - 1), -1), Vid((size_t)(ny - 1) * nx, -1);
+            for (int i = 0; i < ny; i++)
+                for (int j = 0; j < nx - 1; j++)
+                    Hid[(size_t)i * (nx - 1) + j] = edgeNode((size_t)i * nx + j, (size_t)i * nx + j + 1, X(j), Y(i), X(j) + h, Y(i), true);
+            for (int i = 0; i < ny - 1; i++)
+                for (int j = 0; j < nx; j++)
+                    Vid[(size_t)i * nx + j] = edgeNode((size_t)i * nx + j, (size_t)(i + 1) * nx + j, X(j), Y(i), X(j), Y(i) + h, false);
+
+            // marching squares: two crossings link directly, more meet at a junction in the square centre
+            std::vector<std::vector<int>> adj(nodes.size());
+            auto link = [&](int a, int b)
+            {
+                if ((size_t)std::max(a, b) >= adj.size()) adj.resize(std::max(a, b) + 1);
+                adj[a].push_back(b);
+                adj[b].push_back(a);
+            };
+            for (int i = 0; i < ny - 1; i++)
+                for (int j = 0; j < nx - 1; j++)
+                {
+                    int sq[4] = { Hid[(size_t)i * (nx - 1) + j], Vid[(size_t)i * nx + j + 1], Hid[(size_t)(i + 1) * (nx - 1) + j], Vid[(size_t)i * nx + j] };
+                    int ids[4], cnt = 0;
+                    for (int v : sq)
+                        if (v >= 0) ids[cnt++] = v;
+                    if (cnt < 2)
+                        continue;
+                    if (cnt == 2)
+                        link(ids[0], ids[1]);
+                    else
+                    {
+                        nodes.push_back({ X(j) + 0.5f * h, Y(i) + 0.5f * h });
+                        int c = (int)nodes.size() - 1;
+                        for (int k = 0; k < cnt; k++)
+                            link(c, ids[k]);
+                    }
+                }
+            adj.resize(nodes.size());
+
+            // walk chains between junctions / ends, then the loops left
+            std::unordered_set<uint64_t> used;
+            auto edgeKey = [](int a, int b) { return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b; };
+            auto walk = [&](int a, int b)
+            {
+                std::vector<int> ch = { a, b };
+                used.insert(edgeKey(a, b));
+                used.insert(edgeKey(b, a));
+                while (adj[b].size() == 2)
+                {
+                    int nb = adj[b][1] == a ? adj[b][0] : adj[b][1];
+                    if (used.count(edgeKey(b, nb)))
+                        break;
+                    used.insert(edgeKey(b, nb));
+                    used.insert(edgeKey(nb, b));
+                    a = b;
+                    b = nb;
+                    ch.push_back(b);
+                }
+                return ch;
+            };
+            std::vector<std::pair<std::vector<int>, bool>> chains;
+            for (int v = 0; v < (int)adj.size(); v++)
+                if (!adj[v].empty() && adj[v].size() != 2)
+                    for (int w : adj[v])
+                        if (!used.count(edgeKey(v, w)))
+                            chains.push_back({ walk(v, w), false });
+            for (int v = 0; v < (int)adj.size(); v++)
+                for (int w : adj[v])
+                    if (!used.count(edgeKey(v, w)))
+                    {
+                        std::vector<int> ch = walk(v, w);
+                        bool closed = ch.back() == ch.front();
+                        if (closed)
+                            ch.pop_back();
+                        chains.push_back({ ch, closed });
+                    }
+
+            for (auto& [ch, closed] : chains)
+            {
+                std::vector<V2> Pn;
+                for (int v : ch) Pn.push_back(nodes[v]);
+                uint n = (uint)Pn.size();
+                if (n < 2 || (!closed && Length(Pn.back() - Pn.front()) < 1e-6f && n < 3))
+                    continue;
+                for (int it = 0; it < smoothIters; it++)
+                {
+                    if (closed && n >= 3)
+                    {
+                        std::vector<V2> Q(n);
+                        for (uint i = 0; i < n; i++)
+                            Q[i] = Pn[i] * 0.5f + (Pn[(i + n - 1) % n] + Pn[(i + 1) % n]) * 0.25f;
+                        Pn = Q;
+                    }
+                    else if (!closed && n >= 3)
+                    {
+                        std::vector<V2> Q = Pn;
+                        for (uint i = 1; i + 1 < n; i++)
+                            Q[i] = Pn[i] * 0.5f + (Pn[i - 1] + Pn[i + 1]) * 0.25f;
+                        Pn = Q;
+                    }
+                }
+                std::vector<V2> pl;
+                if (closed)
+                {
+                    std::vector<V2> loop = Pn;
+                    loop.push_back(Pn[0]);
+                    pl = DouglasPeucker(loop, 0.004f);
+                    pl.pop_back();
+                    if (pl.size() < 3)
+                        continue;
+                }
+                else
+                {
+                    pl = DouglasPeucker(Pn, 0.004f);
+                    // push ends that sit on a junction outward so the walls overlap there
+                    for (int end = 0; end < 2; end++)
+                    {
+                        int v = end == 0 ? ch.front() : ch.back();
+                        if (adj[v].size() >= 3 && pl.size() >= 2)
+                        {
+                            V2& pe = end == 0 ? pl.front() : pl.back();
+                            V2 pin = end == 0 ? pl[1] : pl[pl.size() - 2];
+                            V2 e = pe - pin;
+                            float el = Length(e);
+                            if (el > 1e-9f)
+                                pe = pe + e * (0.5f * bw / el);
+                        }
+                    }
+                }
+                if (PolylineLength(pl, closed) < std::max(2 * h, 0.02f))
+                    continue;
+                out.push_back({ pl, closed });
+            }
+        }
+    };
+
+    // ---------------------------------------------------------------------------------------------
+    //  Small shapes
+    // ---------------------------------------------------------------------------------------------
+
+    // Marker disc: thin vertical rim, then a shallow cone up to a small flat top at the centre.
+    static void DiscMesh(MeshSet& ms, float cx, float cy, float z0, float r, float h, int segs, float rTop, uint mat)
+    {
+        float rim = std::min(0.003f, 0.3f * h);
+        rTop = std::min(std::max(rTop, 0.001f), 0.9f * r);
+        float ringR[3] = { r, r, rTop };
+        float ringZ[3] = { z0, z0 + rim, z0 + h };
+        uint base = (uint)ms.pos.size();
+        float d = 2.0f * r;
+        auto uvOf = [&](V3 p) { return V2{ 0.5f + (p.x - cx) / d, 0.5f + (p.z - cy) / d }; };
+        for (int ring = 0; ring < 3; ring++)
+            for (int k = 0; k < segs; k++)
+            {
+                float a = 2 * pi * k / segs;
+                ms.Add({ cx + ringR[ring] * cosf(a), ringZ[ring], cy + ringR[ring] * sinf(a) });
+            }
+        for (int ring = 0; ring < 2; ring++)
+            for (int k = 0; k < segs; k++)
+            {
+                int k2 = (k + 1) % segs;
+                uint i0 = base + ring * segs + k, i1 = base + ring * segs + k2, i2 = base + (ring + 1) * segs + k2, i3 = base + (ring + 1) * segs + k;
+                float a = 2 * pi * (k + 0.5f) / segs;
+                V3 radial = { cosf(a), 0.0f, sinf(a) };
+                V3 hint = ring == 0 ? radial : radial + up;
+                ms.AddQuad(i0, i1, i2, i3, uvOf(ms.pos[i0]), uvOf(ms.pos[i1]), uvOf(ms.pos[i2]), uvOf(ms.pos[i3]), mat, ring == 0 ? 1 : 2, hint);
+            }
+        std::vector<uint> f(segs);
+        std::vector<V2> uv(segs);
+        for (int k = 0; k < segs; k++) { f[k] = base + k; uv[k] = uvOf(ms.pos[f[k]]); }
+        ms.AddFace(f.data(), uv.data(), segs, mat, 0, -up);                        // bottom
+        for (int k = 0; k < segs; k++) { f[k] = base + 2 * segs + k; uv[k] = uvOf(ms.pos[f[k]]); }
+        ms.AddFace(f.data(), uv.data(), segs, mat, 0, up);                         // top
+    }
+
+    static std::vector<V2> BorderProfile(const Components::Track& s)
+    {
+        if (s.borderType == borderRope)
+        {
+            float r = s.borderWidth * 0.5f;
+            std::vector<V2> p;
+            for (int k = 0; k < 8; k++)
+            {
+                float a = -pi / 2 + 2 * pi * k / 8;
+                p.push_back({ r + r * cosf(a), r + r * sinf(a) });
+            }
+            return p;
+        }
+        float bw = s.borderWidth, bh = s.borderHeight;
+        return { { 0.0f, 0.0f }, { bw, 0.0f }, { bw, bh }, { 0.0f, bh } };
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    //  Jumps
+    // ---------------------------------------------------------------------------------------------
+    enum Ease { easeLinear, easeSmooth, easeIn };
+    static std::vector<V2> Ramp(float x0, float z0, float x1, float z1, int segs, Ease ease)
+    {
+        std::vector<V2> out;
+        for (int k = 0; k <= segs; k++)
+        {
+            float t = (float)k / segs;
+            float e = t;
+            if (ease == easeSmooth) e = t * t * (3 - 2 * t);
+            else if (ease == easeIn) e = z1 > z0 ? t * t : 1 - (1 - t) * (1 - t);
+            out.push_back({ x0 + (x1 - x0) * t, z0 + (z1 - z0) * e });
+        }
+        return out;
+    }
+    static std::vector<V2> Bump(float x0, float length, float h, int segs)
+    {
+        std::vector<V2> out;
+        for (int k = 0; k <= segs; k++)
+            out.push_back({ x0 + length * k / segs, h * 0.5f * (1 - cosf(2 * pi * k / segs)) });
+        return out;
+    }
+    static void Append(std::vector<V2>& a, const std::vector<V2>& b, uint skip = 0)
+    {
+        a.insert(a.end(), b.begin() + std::min((size_t)skip, b.size()), b.end());
+    }
+
+    // Closed-to-ground profiles (x along the track centred on 0, z up).
+    static std::vector<std::vector<V2>> JumpProfiles(const Components::Track& s, uint j)
+    {
+        float h = std::max(s.jumpHeight[j], 0.01f);
+        int sg = s.jumpSmooth[j] ? std::max(1, (int)s.jumpSegments[j]) : 1;
+        Ease ease = s.jumpSmooth[j] ? easeSmooth : easeLinear;
+        float up = std::max(s.jumpUpLength[j], 0.05f), top = std::max(s.jumpTopLength[j], 0.0f), down = std::max(s.jumpDownLength[j], 0.05f);
+        switch (s.jumpType[j])
+        {
+        case jumpKicker:
+        {
+            float x0 = -up / 2;
+            std::vector<V2> a = Ramp(x0, 0.0f, x0 + up, h, sg, s.jumpSmooth[j] ? easeIn : easeLinear);
+            a.push_back({ x0 + up, 0.0f });
+            return { a };
+        }
+        case jumpTabletop:
+        {
+            float L = up + top + down, x0 = -L / 2;
+            std::vector<V2> a = Ramp(x0, 0.0f, x0 + up, h, sg, ease);
+            Append(a, Ramp(x0 + up + top, h, x0 + L, 0.0f, sg, ease), top < 1e-4f ? 1 : 0);
+            return { a };
+        }
+        case jumpDouble:
+        {
+            float back = std::min(h, up);      // ~45 degree inner faces
+            float halfTop = top * 0.5f;
+            float gap = std::max(s.jumpGap[j], 0.0f);
+            float L = up + halfTop + back + gap + back + halfTop + down;
+            float x = -L / 2;
+            std::vector<V2> A = Ramp(x, 0.0f, x + up, h, sg, ease);
+            x += up + halfTop;
+            Append(A, Ramp(x, h, x + back, 0.0f, 1, easeLinear), halfTop > 1e-4f ? 0 : 1);
+            x += back + gap;
+            std::vector<V2> B = Ramp(x, 0.0f, x + back, h, 1, easeLinear);
+            x += back + halfTop;
+            Append(B, Ramp(x, h, x + down, 0.0f, sg, ease), halfTop > 1e-4f ? 0 : 1);
+            return { A, B };
+        }
+        case jumpBump:
+        {
+            float bl = std::max(s.jumpBumpLength[j], 0.05f);
+            return { Bump(-bl / 2, bl, h, std::max(sg, 8)) };
+        }
+        case jumpWhoops:
+        {
+            float bl = std::max(s.jumpBumpLength[j], 0.05f);
+            uint count = std::max(1u, std::min(s.jumpBumpCount[j], 50u));
+            float L = count * bl;
+            std::vector<std::vector<V2>> out;
+            for (uint i = 0; i < count; i++)
+                out.push_back(Bump(-L / 2 + i * bl, bl, h, std::max(sg, 8)));
+            return out;
+        }
+        }
+        return {};
+    }
+
+    // Arc positions along a jump profile that get duct tape: ground contacts, the lip at the top of
+    // every climb, the edge where every descent starts, and any sharp corner.
+    static std::vector<float> TapeKeys(const std::vector<V2>& prof, const std::vector<float>& along)
+    {
+        uint m = (uint)prof.size();
+        std::vector<float> ang;
+        for (uint k = 0; k + 1 < m; k++)
+            ang.push_back(atan2f(prof[k + 1].y - prof[k].y, prof[k + 1].x - prof[k].x));
+        float flat = 5.0f * pi / 180.0f;
+        std::vector<float> keys = { 0.0f };
+        for (uint i = 1; i + 1 < m; i++)
+        {
+            float a0 = ang[i - 1], a1 = ang[i];
+            bool lip = a0 > flat && a1 <= flat;
+            bool edge = a0 >= -flat && a1 < -flat;
+            bool kink = fabsf(a1 - a0) > 25.0f * pi / 180.0f;
+            if (lip || edge || kink)
+                keys.push_back(along[i]);
+        }
+        keys.push_back(along.back());
+        std::sort(keys.begin(), keys.end());
+        std::vector<float> out;
+        for (float s : keys)
+            if (out.empty() || s - out.back() > 0.03f)
+                out.push_back(s);
+        return out;
+    }
+
+    // One jump, in track local space: profile x along Tj, y across along Nj, centred on c.
+    static void JumpMesh(MeshSet& ms, const std::vector<std::vector<V2>>& profiles, float w, bool tape, float tapeWidth, V2 c, V2 Tj, V2 Nj)
+    {
+        auto P = [&](float x, float y, float z) { return Ground(c + Tj * x + Nj * y, z); };
+        V3 T3 = Flat(Tj), N3 = Flat(Nj);
+        for (const std::vector<V2>& raw : profiles)
+        {
+            std::vector<V2> prof = { raw[0] };
+            for (uint k = 1; k < (uint)raw.size(); k++)
+                if (Length(raw[k] - prof.back()) > 1e-6f)
+                    prof.push_back(raw[k]);
+            uint m = (uint)prof.size();
+            if (m < 3)
+                continue;
+            std::vector<uint> Lv(m), Rv(m), GL(m), GR(m);
+            for (uint k = 0; k < m; k++)
+            {
+                Lv[k] = ms.Add(P(prof[k].x, -w, prof[k].y));
+                Rv[k] = ms.Add(P(prof[k].x, w, prof[k].y));
+                GL[k] = ms.Add(P(prof[k].x, -w, 0.0f));
+                GR[k] = ms.Add(P(prof[k].x, w, 0.0f));
+            }
+            V2 z = {};
+            for (uint k = 0; k + 1 < m; k++)
+            {
+                float dx = prof[k + 1].x - prof[k].x, dz = prof[k + 1].y - prof[k].y;
+                V3 outward = T3 * (-dz) + up * dx;                    // left of the profile's travel = up
+                ms.AddQuad(Lv[k], Lv[k + 1], Rv[k + 1], Rv[k], z, z, z, z, matRoad, 0, outward);   // riding surface
+                if (prof[k].y > 1e-6f || prof[k + 1].y > 1e-6f)
+                {
+                    // sides, as strips down to the ground: the area under a profile is not always star shaped
+                    ms.AddQuad(GL[k], Lv[k], Lv[k + 1], GL[k + 1], z, z, z, z, matRoad, 0, -N3);
+                    ms.AddQuad(GR[k], Rv[k], Rv[k + 1], GR[k + 1], z, z, z, z, matRoad, 0, N3);
+                }
+            }
+            ms.AddQuad(GL[0], GR[0], GR[m - 1], GL[m - 1], z, z, z, z, matRoad, 0, -up);       // bottom
+
+            if (!tape)
+                continue;
+            // Thin closed slabs of tape (0.3-2 mm above the surface) wrapping the profile around each key edge.
+            std::vector<float> along = { 0.0f };
+            for (uint k = 1; k < m; k++)
+                along.push_back(along.back() + Length(prof[k] - prof[k - 1]));
+            float total = along.back();
+            if (total < 1e-6f)
+                continue;
+            auto segNormal = [&](uint k)
+            {
+                V2 d = prof[k + 1] - prof[k];
+                float L = Length(d);
+                if (L < 1e-12f) L = 1.0f;
+                return V2{ -d.y / L, d.x / L };       // left of the travel direction = outward
+            };
+            struct Sample { float x, z; V2 n; };
+            auto point = [&](float s, int atVertex) -> Sample
+            {
+                if (atVertex >= 0)
+                {
+                    uint k = (uint)atVertex;
+                    V2 na = segNormal(k > 0 ? k - 1 : 0), nb = segNormal(std::min(k, m - 2));
+                    return { prof[k].x, prof[k].y, Normalize(na + nb) };
+                }
+                uint k = 0;
+                while (k < m - 2 && along[k + 1] < s)
+                    k++;
+                float seg = along[k + 1] - along[k];
+                float t = seg < 1e-9f ? 0.0f : Clamp((s - along[k]) / seg, 0.0f, 1.0f);
+                V2 p = Lerp(prof[k], prof[k + 1], t);
+                return { p.x, p.y, segNormal(k) };
+            };
+            const float loOff = 0.0003f, hiOff = 0.002f;
+            for (float s : TapeKeys(prof, along))
+            {
+                float a = std::max(0.0f, s - tapeWidth / 2), b = std::min(total, s + tapeWidth / 2);
+                if (b - a < 1e-4f)
+                    continue;
+                std::vector<Sample> samples = { point(a, -1) };
+                for (uint k = 0; k < m; k++)
+                    if (a + 1e-6f < along[k] && along[k] < b - 1e-6f)
+                        samples.push_back(point(along[k], (int)k));
+                samples.push_back(point(b, -1));
+                uint base = (uint)ms.pos.size();
+                for (const Sample& sm : samples)
+                    for (float off : { loOff, hiOff })
+                    {
+                        float px = sm.x + sm.n.x * off, pz = sm.z + sm.n.y * off;
+                        ms.Add(P(px, -w, pz));                      // 4 verts per sample: lo-, lo+, hi-, hi+
+                        ms.Add(P(px, w, pz));
+                    }
+                uint n = (uint)samples.size();
+                for (uint i = 0; i + 1 < n; i++)
+                {
+                    uint a0 = base + 4 * i, b0 = base + 4 * (i + 1);
+                    V3 outward = T3 * samples[i].n.x + up * samples[i].n.y;
+                    ms.AddQuad(a0 + 2, b0 + 2, b0 + 3, a0 + 3, z, z, z, z, matTape, 0, outward);    // top
+                    ms.AddQuad(a0 + 0, a0 + 1, b0 + 1, b0 + 0, z, z, z, z, matTape, 0, -outward);   // bottom
+                    ms.AddQuad(a0 + 0, b0 + 0, b0 + 2, a0 + 2, z, z, z, z, matTape, 0, -N3);        // side -Y
+                    ms.AddQuad(a0 + 1, a0 + 3, b0 + 3, b0 + 1, z, z, z, z, matTape, 0, N3);         // side +Y
+                }
+                uint last = base + 4 * (n - 1);
+                V2 t0 = { samples.front().n.y, -samples.front().n.x }, t1 = { samples.back().n.y, -samples.back().n.x };
+                ms.AddQuad(base, base + 2, base + 3, base + 1, z, z, z, z, matTape, 0, -(T3 * t0.x + up * t0.y));  // end caps
+                ms.AddQuad(last, last + 1, last + 3, last + 2, z, z, z, z, matTape, 0, T3 * t1.x + up * t1.y);
+            }
+        }
+    }
+
+    // Point, tangent and half width at arc length u along the resampled centerline.
+    static void FrameAt(const Build& b, float u, V2& p, V2& t, float& hw)
+    {
+        int n = (int)b.pts.size();
+        float f = u / b.ds;
+        if (b.cyclic)
+        {
+            f = fmodf(f, (float)n);
+            if (f < 0) f += n;
+        }
+        else
+            f = Clamp(f, 0.0f, (float)(n - 1));
+        int i0 = std::min((int)floorf(f), n - 1);
+        int i1 = b.cyclic ? (i0 + 1) % n : std::min(i0 + 1, n - 1);
+        float a = f - i0;
+        p = Lerp(b.pts[i0], b.pts[i1], a);
+        t = Normalize(Lerp(b.tans[i0], b.tans[i1], a));
+        hw = b.hws[i0] * (1 - a) + b.hws[i1] * a;
+    }
+
+    // Arc length of the centerline point nearest to q.
+    static float NearestArc(const Build& b, V2 q)
+    {
+        int best = 0;
+        float bestD = big;
+        for (int i = 0; i < (int)b.pts.size(); i++)
+        {
+            float d = Dot(b.pts[i] - q, b.pts[i] - q);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        float u = best * b.ds + Dot(q - b.pts[best], b.tans[best]);
+        if (b.cyclic)
+        {
+            u = fmodf(u, b.total);
+            if (u < 0) u += b.total;
+        }
+        else
+            u = Clamp(u, 0.0f, b.total);
+        return u;
+    }
+
+    // Where jump j sits: centre, its axes (reversed jumps point backwards) and half width.
+    static bool JumpFrame(const Build& b, const Components::Track& s, uint j, V2& c, V2& Tj, V2& Nj, float& w)
+    {
+        if (b.pts.size() < 2)
+            return false;
+        V2 p, T;
+        float hw;
+        FrameAt(b, s.jumpDistance[j], p, T, hw);
+        V2 N = Left(T);
+        c = p + N * s.jumpOffset[j];
+        Tj = s.jumpReverse[j] ? -T : T;
+        Nj = s.jumpReverse[j] ? -N : N;
+        w = (s.jumpWidth[j] > 0.0f ? s.jumpWidth[j] : 2.0f * hw) * 0.5f;
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    //  The whole track
+    // ---------------------------------------------------------------------------------------------
+    static std::shared_ptr<Build> Generate(const Components::Track& s, Options opt)
+    {
+        ZoneScopedN("TrackGenerate");
+        auto start = std::chrono::steady_clock::now();
+        auto out = std::make_shared<Build>();
+        Build& b = *out;
+
+        std::vector<V2> cornerIssues;
+        if (!SampleCenterline(s, b, cornerIssues))
+        {
+            b.message = s.pointCount < 2 ? "Draw at least 2 points" : "Centerline too short";
+            return out;
+        }
+        ComputeCurvature(b);
+        uint n = (uint)b.pts.size();
+        float tile = std::max(s.uvTile, 0.01f);
+        float rz = s.roadHeight;
+        bool cyclic = b.cyclic;
+        float ds = b.ds;
+        uint nseg = cyclic ? n : n - 1;
+        IssueSet issues{ b.issues };
+        float border = BorderWidth(s);
+
+        // sections (same boundaries the add-on used for its checkpoints)
+        int nSections = std::max(1, (int)(b.total / std::max(s.sectionLength, 1.0f)));
+        std::vector<int> bounds;
+        for (int k = 0; k < nSections; k++)
+            bounds.push_back((int)roundf((float)k * nseg / nSections));
+        bounds.push_back((int)nseg);
+        std::sort(bounds.begin(), bounds.end());
+        bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+        auto ringIdx = [&](int s0, int s1)
+        {
+            std::vector<int> idx;
+            for (int i = s0; i <= s1; i++) idx.push_back(i % (int)n);
+            return idx;
+        };
+
+        // ---- road surface (smooth, top-down planar UVs: seamless across sections)
+        V2 mn = { big, big }, mx = { -big, -big };
+        for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
+        {
+            std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
+            Piece piece;
+            piece.name = std::format("Road_S{:02}", sec);
+            MeshSet& ms = piece.mesh;
+            for (int i : idxs)
+            {
+                V2 l = b.pts[i] + b.nors[i] * b.hws[i];
+                V2 r = b.pts[i] - b.nors[i] * b.hws[i];
+                ms.Add(Ground(l, rz));
+                ms.Add(Ground(r, rz));
+                mn = { std::min({ mn.x, l.x, r.x }), std::min({ mn.y, l.y, r.y }) };
+                mx = { std::max({ mx.x, l.x, r.x }), std::max({ mx.y, l.y, r.y }) };
+            }
+            auto uvOf = [&](uint v) { return V2{ ms.pos[v].x / tile, ms.pos[v].z / tile }; };
+            for (uint a = 0; a + 1 < (uint)idxs.size(); a++)
+                ms.AddQuad(2 * a, 2 * a + 1, 2 * a + 3, 2 * a + 2, uvOf(2 * a), uvOf(2 * a + 1), uvOf(2 * a + 3), uvOf(2 * a + 2), matRoad, 1, up);
+            if (opt.meshes)
+                b.pieces.push_back(std::move(piece));
+        }
+
+        // ---- borders: shared cell walls, or battens / rope following both road edges
+        std::unique_ptr<CellWalls> cells;
+        if (s.wallMode == wallCells && opt.walls)
+        {
+            ZoneScopedN("TrackCellWalls");
+            cells = std::make_unique<CellWalls>();
+            cells->Init(b, s, border);
+        }
+        if (s.borderType != borderNone)
+        {
+            std::vector<V2> prof = BorderProfile(s);
+            bool rope = s.borderType == borderRope;
+            uint mat = rope ? matRope : matBorder;
+            int group = rope ? 1 : 0;
+            if (cells)
+            {
+                cells->Extract((int)s.wallSmooth, s.clearance, b.walls, issues);
+                if (opt.meshes)
+                    for (uint k = 0; k < (uint)b.walls.size(); k++)
+                    {
+                        Piece piece;
+                        piece.name = std::format("Wall_{:03}", k);
+                        SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, prof, 0.5f * border, tile, true, true, 0.0f, mat, group);
+                        b.pieces.push_back(std::move(piece));
+                    }
+            }
+            else if (opt.meshes)
+            {
+                uint mats[2] = { mat, mat };
+                for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
+                {
+                    std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
+                    for (int side : { 1, -1 })
+                    {
+                        Piece piece;
+                        piece.name = std::format("Border{}_S{:02}", side > 0 ? "L" : "R", sec);
+                        Sweep(piece.mesh, b, side, prof, idxs, false, tile, mats, [](uint) { return 0; }, false, bounds[sec] * ds, group);
+                        b.pieces.push_back(std::move(piece));
+                    }
+                }
+            }
+        }
+
+        // ---- curbs (vibreurs): red/white stripes or marker discs on the inside of tight corners
+        if (s.curbs)
+        {
+            float thr = 1.0f / std::max(s.curbRadius, 0.01f);
+            std::vector<bool> flags(n);
+            std::vector<int> signs(n);
+            for (uint i = 0; i < n; i++)
+            {
+                flags[i] = fabsf(b.curv[i]) > thr;
+                signs[i] = b.curv[i] > 0 ? 1 : -1;
+            }
+            float cw = s.curbWidth, ch = s.curbHeight;
+            std::vector<V2> cprof = { { -cw, 0.0f }, { 0.0f, 0.0f }, { 0.0f, ch }, { -cw * 0.7f, ch } };
+            int ext = (int)roundf(s.curbExtend / ds);
+            float stripeLen = std::max(s.curbStripe, 0.01f);
+            bool discs = s.curbStyle == curbDiscs;
+            float dr = 0.5f * s.discDiameter;
+            // only direct neighbours may overlap, so two alternating heights avoid z-fighting
+            float dsp = std::max(s.discDiameter + s.discGap, 0.5f * s.discDiameter + 0.005f);
+            std::vector<V2> allDiscs;
+            uint k = 0;
+            auto runs = FindRuns(flags, signs, cyclic);
+            for (auto& [runIdx, sg] : runs)
+            {
+                std::vector<int> idxs = ExtendRun(runIdx, ext, (int)n, cyclic);
+                if (idxs.size() < 2)
+                    continue;
+                if (!discs)
+                {
+                    Polyline line;
+                    for (int i : idxs)
+                        line.pts.push_back(b.pts[i] + b.nors[i] * (sg * (b.hws[i] - cw)));
+                    b.curbLines.push_back(line);
+                    if (opt.meshes)
+                    {
+                        Piece piece;
+                        piece.name = std::format("Curb_{:03}", k++);
+                        uint mats[2] = { matCurbRed, matCurbWhite };
+                        Sweep(piece.mesh, b, sg, cprof, idxs, false, tile, mats,
+                              [&](uint a) { return (uint)((int)(a * ds / stripeLen) % 2); }, true, 0.0f, 0);
+                        b.pieces.push_back(std::move(piece));
+                    }
+                    continue;
+                }
+                // Path of the disc centres, on the inside of the corner: the outer disc edge sits on the
+                // inner limit of the track (+ overhang). With cell walls that is the inner wall face minus
+                // clearance (smoothed: the field is a grid); otherwise the road edge, where the batten starts.
+                std::vector<float> lim;
+                for (int i : idxs)
+                {
+                    if (cells)
+                    {
+                        float e = cells->Extent(b.pts[i], b.nors[i] * (float)sg, b.hws[i] + cells->W);
+                        e -= 0.5f * border + s.clearance;
+                        lim.push_back(std::min(std::max(e, b.hws[i]), b.hws[i] + s.wallDistance));
+                    }
+                    else
+                        lim.push_back(b.hws[i]);
+                }
+                if (cells)
+                {
+                    std::vector<float> sm(lim.size());
+                    for (int a = 0; a < (int)lim.size(); a++)
+                    {
+                        int lo = std::max(0, a - 3), hi = std::min((int)lim.size() - 1, a + 3);
+                        float sum = 0.0f;
+                        for (int q = lo; q <= hi; q++) sum += lim[q];
+                        sm[a] = sum / (hi - lo + 1);
+                    }
+                    lim = sm;
+                }
+                std::vector<V2> path;
+                for (uint a = 0; a < (uint)idxs.size(); a++)
+                    path.push_back(b.pts[idxs[a]] + b.nors[idxs[a]] * (sg * (lim[a] - dr + s.discOffset)));
+                std::vector<float> cum = { 0.0f };
+                for (uint a = 1; a < (uint)path.size(); a++)
+                    cum.push_back(cum.back() + Length(path[a] - path[a - 1]));
+                auto at = [&](float u)
+                {
+                    uint a = 0;
+                    while (a < (uint)cum.size() - 2 && cum[a + 1] < u)
+                        a++;
+                    float segL = cum[a + 1] - cum[a];
+                    float t = segL < 1e-9f ? 0.0f : Clamp((u - cum[a]) / segL, 0.0f, 1.0f);
+                    return Lerp(path[a], path[a + 1], t);
+                };
+                // discs spaced by their real centre-to-centre distance (the path is much shorter than
+                // the centerline in tight corners)
+                auto place = [&](float u0)
+                {
+                    std::vector<float> us = { u0 };
+                    V2 last = at(u0);
+                    float u = u0;
+                    while (true)
+                    {
+                        u += 0.01f;
+                        if (u > cum.back())
+                            return us;
+                        if (Length(at(u) - last) >= dsp)
+                        {
+                            float lo = u - 0.01f, hi = u;
+                            for (int it = 0; it < 8; it++)
+                            {
+                                float mid = 0.5f * (lo + hi);
+                                if (Length(at(mid) - last) >= dsp) hi = mid; else lo = mid;
+                            }
+                            u = hi;
+                            us.push_back(u);
+                            last = at(u);
+                        }
+                    }
+                };
+                std::vector<float> us = place(0.0f);
+                us = place(0.5f * (cum.back() - us.back()));     // centre the row on the run
+                Piece piece;
+                piece.name = std::format("Discs_{:03}", k++);
+                uint placed = 0;
+                for (float u : us)
+                {
+                    V2 q = at(u);
+                    bool duplicate = false;     // neighbouring runs (curb extend) may reach the same spot
+                    for (V2 o : allDiscs)
+                        if (Dot(q - o, q - o) < (dsp - 0.005f) * (dsp - 0.005f)) { duplicate = true; break; }
+                    if (duplicate)
+                        continue;
+                    float z0 = 0.001f * (placed % 2);
+                    placed++;
+                    allDiscs.push_back(q);
+                    b.discs.push_back({ q.x, q.y, dr });
+                    if (opt.meshes)
+                        DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, std::max(6, std::min((int)s.discSegments, 64)), 0.5f * s.discTopDiameter, matDisc);
+                }
+                if (opt.meshes && placed > 0)
+                    b.pieces.push_back(std::move(piece));
+            }
+        }
+
+        // A gate across the road at sample i: with cell walls it spans the whole cell, wall to wall.
+        auto gateAt = [&](uint i)
+        {
+            Gate g;
+            V2 p = b.pts[i], N = b.nors[i];
+            float hw = b.hws[i];
+            g.dir = b.tans[i];
+            if (cells)
+            {
+                float mxd = hw + cells->W;
+                float el = cells->Extent(p, N, mxd), er = cells->Extent(p, -N, mxd);
+                g.pos = p + N * (0.5f * (el - er));
+                g.halfWidth = 0.5f * (el + er) + 0.5f * border;
+            }
+            else
+            {
+                g.pos = p;
+                g.halfWidth = hw + border;
+            }
+            return g;
+        };
+
+        // ---- checkpoints: the lap timer wants every one of them, in order, for a lap to count
+        if (s.checkpoints)
+        {
+            int count = std::max(1, (int)(b.total / std::max(s.checkpointSpacing, 1.0f)));
+            for (int k = 1; k < count; k++)
+                b.checkpoints.push_back(gateAt((uint)((int)roundf(k * b.total / count / ds) % (int)n)));
+        }
+
+        // ---- start line (a white quad, and the lap timer gate)
+        if (s.startLine)
+        {
+            V2 p = b.pts[0], T = b.tans[0], N = b.nors[0];
+            float hw = b.hws[0];
+            Gate g = gateAt(0);
+            b.hasStart = true;
+            b.startDir = g.dir;
+            b.startPos = g.pos;
+            b.startHalfWidth = g.halfWidth;
+            if (opt.meshes)
+            {
+                Piece piece;
+                piece.name = "StartLine";
+                piece.collider = false;
+                MeshSet& ms = piece.mesh;
+                float z = rz + 0.001f;
+                uint a = ms.Add(Ground(p + N * hw - T * 0.05f, z)), bb = ms.Add(Ground(p - N * hw - T * 0.05f, z));
+                uint c = ms.Add(Ground(p - N * hw + T * 0.05f, z)), d = ms.Add(Ground(p + N * hw + T * 0.05f, z));
+                ms.AddQuad(a, bb, c, d, { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, matCurbWhite, 0, up);
+                b.pieces.push_back(std::move(piece));
+            }
+        }
+
+        // ---- floor carpet
+        if (s.floorCarpet && mn.x < big * 0.5f)
+        {
+            float mg = s.floorMargin + border + (cells ? cells->W + 0.5f * border : 0.0f);
+            b.hasFloor = true;
+            b.floorMin = { mn.x - mg, mn.y - mg };
+            b.floorMax = { mx.x + mg, mx.y + mg };
+            if (opt.meshes)
+            {
+                Piece piece;
+                piece.name = "Floor";
+                MeshSet& ms = piece.mesh;
+                V2 c[4] = { b.floorMin, { b.floorMax.x, b.floorMin.y }, b.floorMax, { b.floorMin.x, b.floorMax.y } };
+                uint idx[4];
+                V2 uv[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    idx[i] = ms.Add(Ground(c[i], 0.0f));
+                    uv[i] = c[i] / tile;
+                }
+                ms.AddFace(idx, uv, 4, matFloor, 0, up);
+                b.pieces.push_back(std::move(piece));
+            }
+        }
+
+        // ---- jumps
+        for (uint j = 0; j < std::min(s.jumpCount, (uint)TRACK_MAX_JUMPS); j++)
+        {
+            V2 c, Tj, Nj;
+            float w;
+            if (!JumpFrame(b, s, j, c, Tj, Nj, w))
+                continue;
+            auto profiles = JumpProfiles(s, j);
+            float x0 = big, x1 = -big;
+            for (auto& prof : profiles)
+                for (V2 p : prof) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); }
+            if (x0 > big * 0.5f)
+                continue;
+            JumpPreview jp;
+            jp.index = j;
+            jp.centre = c;
+            jp.dir = Tj;
+            jp.corners[0] = c + Tj * x0 - Nj * w;
+            jp.corners[1] = c + Tj * x1 - Nj * w;
+            jp.corners[2] = c + Tj * x1 + Nj * w;
+            jp.corners[3] = c + Tj * x0 + Nj * w;
+            b.jumps.push_back(jp);
+            if (opt.meshes)
+            {
+                Piece piece;
+                piece.name = std::format("Jump_{:02}", j);
+                piece.mesh.worldUV = true;
+                piece.mesh.tile = tile;
+                JumpMesh(piece.mesh, profiles, w, s.jumpTape[j], std::max(s.jumpTapeWidth[j], 0.005f), c, Tj, Nj);
+                b.pieces.push_back(std::move(piece));
+            }
+        }
+
+        // ---- validation and stats
+        Validate(b, border, s.clearance, !cells, issues);
+        for (V2 loc : cornerIssues)
+            issues.Add(loc, issueCorner, "Opposite corners too close together - move the points apart");
+        float minRadius = 9999.0f;
+        for (float c : b.curv)
+            if (fabsf(c) > 1e-9f) minRadius = std::min(minRadius, 1.0f / fabsf(c));
+        b.minRadius = minRadius;
+        b.ok = true;
+        b.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        b.message = std::format("{:.1f} m, min radius {:.2f} m, {} issue(s){}", b.total, b.minRadius, b.issues.size(),
+                                cyclic ? "" : " - open track");
+        return out;
+    }
+
+    // =============================================================================================
+    //  Gym (the add-on's build_gym). Local 2D (x, y) = hall length, hall width; height is up.
+    // =============================================================================================
+    enum GymMaterial : uint { gymFloor = 0, gymWall, gymCeiling, gymBeam, gymFrame, gymGlass, gymLineWhite, gymLineBlue, gymLineRed,
+                              gymLineBlack, gymWood, gymBoard, gymMetal, gymRing, gymDoor, gymNet, gymLight, gymMatCount };
+    static const char* gymMaterialNames[gymMatCount] = { "Floor", "Wall", "Ceiling", "Beam", "Frame", "Glass", "LineWhite", "LineBlue",
+                                                         "LineRed", "LineBlack", "Wood", "Board", "Metal", "Ring", "Door", "Net", "Light" };
+
+    // Placement of a piece on the floor plane: rotate by a (radians, counter-clockwise from above), then move to o.
+    struct Xf
+    {
+        V2 o;
+        float a = 0.0f;
+        V2 P(V2 p) const { return o + Rot(p, a); }
+        V2 D(V2 d) const { return Rot(d, a); }
+    };
+
+    // Box in (x, y across, z up) local to xf. UVs are box-projected from the local coordinates.
+    static void Box(MeshSet& ms, float x0, float y0, float z0, float x1, float y1, float z1, uint mat, Xf xf = {}, float tile = 1.0f)
+    {
+        if (x0 > x1) std::swap(x0, x1);
+        if (y0 > y1) std::swap(y0, y1);
+        if (z0 > z1) std::swap(z0, z1);
+        V3 v[8] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 }, { x0, y0, z1 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } };
+        uint idx[8];
+        for (int i = 0; i < 8; i++)
+            idx[i] = ms.Add(Ground(xf.P({ v[i].x, v[i].y }), v[i].z));
+        static const int faces[6][4] = { { 0, 3, 2, 1 }, { 4, 5, 6, 7 }, { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
+        static const char axes[6] = { 'z', 'z', 'y', 'x', 'y', 'x' };
+        V3 hints[6] = { -up, up, Flat(xf.D({ 0, -1 })), Flat(xf.D({ 1, 0 })), Flat(xf.D({ 0, 1 })), Flat(xf.D({ -1, 0 })) };
+        for (int f = 0; f < 6; f++)
+        {
+            uint fi[4];
+            V2 uv[4];
+            for (int k = 0; k < 4; k++)
+            {
+                V3 p = v[faces[f][k]];
+                fi[k] = idx[faces[f][k]];
+                uv[k] = axes[f] == 'z' ? V2{ p.x / tile, p.y / tile } : axes[f] == 'y' ? V2{ p.x / tile, p.z / tile } : V2{ p.y / tile, p.z / tile };
+            }
+            ms.AddFace(fi, uv, 4, mat, 0, hints[f]);
+        }
+    }
+
+    // Flat line of width w following an open 2D polyline.
+    static void Strip(MeshSet& ms, const std::vector<V2>& pts, float w, float z, uint mat)
+    {
+        uint n = (uint)pts.size();
+        if (n < 2)
+            return;
+        uint base = (uint)ms.pos.size();
+        for (uint i = 0; i < n; i++)
+        {
+            V2 d = pts[std::min(i + 1, n - 1)] - pts[i > 0 ? i - 1 : 0];
+            float L = Length(d);
+            if (L < 1e-9f) L = 1.0f;
+            V2 off = V2{ -d.y / L, d.x / L } * (w / 2);
+            ms.Add(Ground(pts[i] + off, z));
+            ms.Add(Ground(pts[i] - off, z));
+        }
+        for (uint i = 0; i + 1 < n; i++)
+            ms.AddQuad(base + 2 * i, base + 2 * i + 1, base + 2 * i + 3, base + 2 * i + 2, { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, up);
+    }
+
+    static std::vector<V2> Arc(float cx, float cy, float r, float a0, float a1, float step = 0.15f)
+    {
+        int k = std::max(2, (int)(fabsf(a1 - a0) * r / step));
+        std::vector<V2> out;
+        for (int i = 0; i <= k; i++)
+        {
+            float a = a0 + (a1 - a0) * i / k;
+            out.push_back({ cx + r * cosf(a), cy + r * sinf(a) });
+        }
+        return out;
+    }
+
+    // Court lines per colour (white, blue, red, black), roughly matching a school sports hall.
+    static void GymCourtLines(const Components::Gym& g, std::vector<std::vector<V2>> out[4])
+    {
+        enum { white, blue, red, black };
+        float L = g.length, W = g.width;
+        auto seg = [&](int key, V2 a, V2 b) { out[key].push_back({ a, b }); };
+        auto rect = [&](int key, float lx, float ly, float cx = 0.0f, float cy = 0.0f)
+        {
+            float x0 = cx - lx / 2, x1 = cx + lx / 2, y0 = cy - ly / 2, y1 = cy + ly / 2;
+            seg(key, { x0, y0 }, { x1, y0 });
+            seg(key, { x1, y0 }, { x1, y1 });
+            seg(key, { x1, y1 }, { x0, y1 });
+            seg(key, { x0, y1 }, { x0, y0 });
+        };
+        // handball (red): boundary, centre line, 6 m goal areas
+        float Lh = std::min(40.0f, L - 1.0f), Wh = std::min(20.0f, W - 1.0f);
+        if (Lh > 4 && Wh > 4)
+        {
+            rect(red, Lh, Wh);
+            seg(red, { 0, -Wh / 2 }, { 0, Wh / 2 });
+            float r = std::min({ 6.0f, Wh / 2 - 1.6f, Lh / 2 - 1.0f });
+            if (r > 1.0f)
+                for (int sx : { -1, 1 })
+                {
+                    float gx = sx * Lh / 2;
+                    float aIn = sx > 0 ? pi : 0.0f;
+                    for (int sy : { 1, -1 })
+                        out[red].push_back(Arc(gx, sy * 1.5f, r, aIn, aIn + sy * (-sx) * pi / 2));
+                    seg(red, { gx - sx * r, -1.5f }, { gx - sx * r, 1.5f });
+                }
+        }
+        // basketball (blue)
+        float Lb = std::min(28.0f, L - 2.0f), Wb = std::min(15.0f, W - 2.0f);
+        if (Lb > 8 && Wb > 6)
+        {
+            rect(blue, Lb, Wb);
+            seg(blue, { 0, -Wb / 2 }, { 0, Wb / 2 });
+            out[blue].push_back(Arc(0, 0, 1.8f, 0, 2 * pi));
+            for (int sx : { -1, 1 })
+            {
+                float bx = sx * Lb / 2, fx = bx - sx * 5.8f;
+                seg(blue, { bx, 2.45f }, { fx, 2.45f });
+                seg(blue, { bx, -2.45f }, { fx, -2.45f });
+                seg(blue, { fx, -2.45f }, { fx, 2.45f });
+                out[blue].push_back(Arc(fx, 0, 1.8f, 0, 2 * pi));
+                float hx = bx - sx * 1.575f, R = 6.75f;
+                float th = asinf(std::min(1.0f, (Wb / 2 - 0.9f) / R));
+                float ac = sx > 0 ? pi : 0.0f;
+                out[blue].push_back(Arc(hx, 0, R, ac - th, ac + th));
+                float ex = hx - sx * R * cosf(th), ys = R * sinf(th);
+                seg(blue, { bx, ys }, { ex, ys });
+                seg(blue, { bx, -ys }, { ex, -ys });
+            }
+        }
+        // volleyball (white)
+        float Lv = std::min(18.0f, L - 2.0f), Wv = std::min(9.0f, W - 2.0f);
+        if (Lv > 6 && Wv > 4)
+        {
+            rect(white, Lv, Wv);
+            seg(white, { 0, -Wv / 2 }, { 0, Wv / 2 });
+            for (int sx : { -1, 1 })
+                seg(white, { sx * 3.0f, -Wv / 2 }, { sx * 3.0f, Wv / 2 });
+        }
+        // badminton (black), courts across the hall
+        if (W >= 14.4f && L >= 7.0f)
+        {
+            std::vector<float> centres = L >= 16.0f ? std::vector<float>{ -L / 4, L / 4 } : std::vector<float>{ 0.0f };
+            for (float cx : centres)
+            {
+                rect(black, 6.1f, 13.4f, cx);
+                for (int sx : { -1, 1 })
+                    seg(black, { cx + sx * 2.59f, -6.7f }, { cx + sx * 2.59f, 6.7f });
+                for (int sy : { -1, 1 })
+                {
+                    seg(black, { cx - 3.05f, sy * 1.98f }, { cx + 3.05f, sy * 1.98f });
+                    seg(black, { cx - 3.05f, sy * 5.94f }, { cx + 3.05f, sy * 5.94f });
+                    seg(black, { cx, sy * 1.98f }, { cx, sy * 6.7f });
+                }
+            }
+        }
+    }
+
+    // Basketball hoop, the wall at x = 0 facing +x.
+    static void Hoop(MeshSet& ms, float d, Xf xf)
+    {
+        Box(ms, d, -0.9f, 2.9f, d + 0.03f, 0.9f, 3.95f, gymBoard, xf);
+        Box(ms, 0.0f, -0.05f, 3.2f, d, 0.05f, 3.3f, gymMetal, xf);
+        float r = 0.225f, cx = d + 0.03f + 0.15f + 0.225f, cz = 3.05f;
+        Box(ms, d + 0.03f, -0.02f, cz - 0.02f, cx - r, 0.02f, cz + 0.02f, gymMetal, xf);
+        const int segs = 10;
+        V2 prof[4] = { { -0.01f, -0.01f }, { 0.01f, -0.01f }, { 0.01f, 0.01f }, { -0.01f, 0.01f } };
+        uint base = (uint)ms.pos.size();
+        for (int k = 0; k < segs; k++)
+        {
+            float a = 2 * pi * k / segs;
+            for (V2 pr : prof)
+                ms.Add(Ground(xf.P({ cx + (r + pr.x) * cosf(a), (r + pr.x) * sinf(a) }), cz + pr.y));
+        }
+        for (int k = 0; k < segs; k++)
+        {
+            int k2 = (k + 1) % segs;
+            float am = 2 * pi * (k + 0.5f) / segs;
+            V3 tube = Ground(xf.P({ cx + r * cosf(am), r * sinf(am) }), cz);
+            for (int j = 0; j < 4; j++)
+            {
+                int j2 = (j + 1) % 4;
+                uint q[4] = { base + k * 4 + j, base + k2 * 4 + j, base + k2 * 4 + j2, base + k * 4 + j2 };
+                V3 centroid = (ms.pos[q[0]] + ms.pos[q[1]] + ms.pos[q[2]] + ms.pos[q[3]]) * 0.25f;
+                ms.AddQuad(q[0], q[1], q[2], q[3], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, gymRing, 0, centroid - tube);
+            }
+        }
+    }
+
+    // Handball goal (3 x 2 m inside), its back against a wall at x = 0, mouth facing +x.
+    static void HandballGoal(MeshSet& ms, Xf xf, float depth = 0.9f)
+    {
+        float hw = 1.5f, hh = 2.0f, p = 0.08f;
+        float x1 = depth, x0 = x1 - p;
+        float band = 0.2f;
+        uint bandMat[2] = { gymLineRed, gymLineWhite };
+        // posts: 20 cm red / white bands, red at the ground
+        for (int sy : { -1, 1 })
+        {
+            float ya = sy * hw, yb = sy * (hw + p);
+            int nb = (int)ceilf((hh + p) / band);
+            for (int k = 0; k < nb; k++)
+                Box(ms, x0, ya, k * band, x1, yb, std::min((k + 1) * band, hh + p), bandMat[k % 2], xf);
+        }
+        // crossbar: bands from the corners, red at both ends like the posts' tops
+        float span = 2 * (hw + p);
+        int nb = (int)ceilf(span / band);
+        int postBands = (int)ceilf((hh + p) / band);
+        for (int k = 0; k < nb; k++)
+        {
+            float ya = -(hw + p) + k * band;
+            float yb = std::min(ya + band, hw + p);
+            Box(ms, x0, ya, hh, x1, yb, hh + p, bandMat[(k + postBands) % 2], xf);
+        }
+        // metal frame: ground rails to the wall, back uprights, top rails, back rails
+        float r = 0.015f;
+        for (int sy : { -1, 1 })
+        {
+            float y = sy * (hw + p / 2);
+            Box(ms, 0.0f, y - r, 0.0f, x0, y + r, 2 * r, gymMetal, xf);
+            Box(ms, 0.0f, y - r, hh + p - 2 * r, x0, y + r, hh + p, gymMetal, xf);
+            Box(ms, 0.0f, y - r, 0.0f, 2 * r, y + r, hh + p, gymMetal, xf);
+        }
+        Box(ms, 0.0f, -hw - p, 0.0f, 2 * r, hw + p, 2 * r, gymMetal, xf);
+        Box(ms, 0.0f, -hw - p, hh + p - 2 * r, 2 * r, hw + p, hh + p, gymMetal, xf);
+        // net panels (thin)
+        float n = 0.004f;
+        Box(ms, 2 * r, -hw, 0.0f, 2 * r + n, hw, hh, gymNet, xf);
+        Box(ms, 2 * r, -hw, hh - n, x0, hw, hh, gymNet, xf);
+        for (int sy : { -1, 1 })
+            Box(ms, 2 * r, sy * hw, 0.0f, x0, sy * (hw - n), hh, gymNet, xf);
+    }
+
+    static void Bench(MeshSet& ms, float length, Xf xf)
+    {
+        float h = length / 2;
+        Box(ms, -h, -0.13f, 0.30f, h, 0.13f, 0.34f, gymWood, xf);              // seat
+        Box(ms, -h + 0.2f, -0.03f, 0.12f, h - 0.2f, 0.03f, 0.30f, gymWood, xf); // beam
+        Box(ms, -h + 0.15f, -0.15f, 0.0f, -h + 0.27f, 0.15f, 0.30f, gymWood, xf);
+        Box(ms, h - 0.27f, -0.15f, 0.0f, h - 0.15f, 0.15f, 0.30f, gymWood, xf);
+    }
+
+    static std::shared_ptr<Build> GenerateGym(const Components::Gym& g)
+    {
+        ZoneScopedN("GymGenerate");
+        auto start = std::chrono::steady_clock::now();
+        auto out = std::make_shared<Build>();
+        Build& b = *out;
+        float L = std::max(g.length, 4.0f), W = std::max(g.width, 4.0f), H = std::max(g.height, 2.5f), t = std::max(g.wallThickness, 0.02f);
+        b.pieces.reserve(16);   // piece() hands out references that must survive the next piece() call
+        auto piece = [&](const char* name, bool collider) -> MeshSet&
+        {
+            b.pieces.push_back(Piece());
+            b.pieces.back().name = name;
+            b.pieces.back().collider = collider && g.colliders;
+            return b.pieces.back().mesh;
+        };
+
+        // floor + court lines
+        {
+            MeshSet& ms = piece("Floor", true);
+            V2 c[4] = { { -L / 2, -W / 2 }, { L / 2, -W / 2 }, { L / 2, W / 2 }, { -L / 2, W / 2 } };
+            uint idx[4];
+            for (int i = 0; i < 4; i++) idx[i] = ms.Add(Ground(c[i], -0.02f));
+            ms.AddFace(idx, c, 4, gymFloor, 0, up);
+        }
+        if (g.lines)
+        {
+            MeshSet& ms = piece("Lines", false);
+            std::vector<std::vector<V2>> lines[4];
+            GymCourtLines(g, lines);
+            const float zs[4] = { -0.018f, -0.0185f, -0.019f, -0.0195f };     // white, blue, red, black
+            const uint mats[4] = { gymLineWhite, gymLineBlue, gymLineRed, gymLineBlack };
+            for (int key = 0; key < 4; key++)
+                for (auto& poly : lines[key])
+                    Strip(ms, poly, std::max(g.lineWidth, 0.01f), zs[key], mats[key]);
+        }
+
+        // walls, with a window band on the long walls
+        {
+            MeshSet& ms = piece("Walls", true);
+            Box(ms, -L / 2 - t, -W / 2 - t, 0, -L / 2, W / 2 + t, H, gymWall);
+            Box(ms, L / 2, -W / 2 - t, 0, L / 2 + t, W / 2 + t, H, gymWall);
+            MeshSet* glass = nullptr;
+            for (int side : { -1, 1 })
+            {
+                float yIn = side * W / 2, yOut = side * (W / 2 + t);
+                bool hasWin = (g.windowSide == 0 && side > 0) || (g.windowSide == 1 && side < 0) || g.windowSide == 2;
+                float wb = std::min(std::max(0.2f, g.windowBottom), H - 0.4f);
+                float wt = std::min(std::max(wb + 0.2f, g.windowTop), H - 0.05f);
+                if (!hasWin)
+                {
+                    Box(ms, -L / 2, yIn, 0, L / 2, yOut, H, gymWall);
+                    continue;
+                }
+                Box(ms, -L / 2, yIn, 0, L / 2, yOut, wb, gymWall);
+                Box(ms, -L / 2, yIn, wt, L / 2, yOut, H, gymWall);
+                int panes = std::max(1, (int)roundf(L / std::max(g.paneWidth, 0.5f)));
+                for (int j = 0; j <= panes; j++)
+                {
+                    float x = -L / 2 + j * L / panes;
+                    Box(ms, std::max(-L / 2, x - 0.06f), yIn, wb, std::min(L / 2, x + 0.06f), yOut, wt, gymFrame);
+                }
+                if (!glass)
+                    glass = &piece("Glass", false);
+                float ym = (yIn + yOut) / 2;
+                Box(*glass, -L / 2, ym - 0.01f, wb, L / 2, ym + 0.01f, wt, gymGlass);
+            }
+        }
+
+        // double door on the +x end wall
+        if (g.doors)
+            Box(piece("Doors", false), L / 2 - 0.03f, W / 4 - 1.0f, 0.0f, L / 2, W / 4 + 1.0f, 2.2f, gymDoor);
+
+        // basketball hoops
+        if (g.hoops || g.sideHoops)
+        {
+            MeshSet& ms = piece("Hoops", false);
+            float Lb = std::min(28.0f, L - 2.0f);
+            float d = std::max(0.3f, L / 2 - Lb / 2 + 1.2f);
+            if (g.hoops)
+            {
+                Hoop(ms, d, Xf{ { -L / 2, 0 }, 0.0f });
+                Hoop(ms, d, Xf{ { L / 2, 0 }, pi });
+            }
+            if (g.sideHoops)
+                for (float x : { -L / 4, L / 4 })
+                {
+                    Hoop(ms, 0.6f, Xf{ { x, -W / 2 }, pi / 2 });
+                    Hoop(ms, 0.6f, Xf{ { x, W / 2 }, -pi / 2 });
+                }
+        }
+
+        // handball goals against the end walls, mouth to the court
+        if (g.handballGoals)
+        {
+            MeshSet& ms = piece("Goals", true);
+            HandballGoal(ms, Xf{ { -L / 2, 0 }, 0.0f });
+            HandballGoal(ms, Xf{ { L / 2, 0 }, pi });
+        }
+
+        // benches along the long walls
+        if (g.benches && g.benchesPerWall > 0)
+        {
+            uint n = std::min(g.benchesPerWall, 20u);
+            float blen = std::min(3.5f, L / n - 0.5f);
+            if (blen > 0.8f)
+            {
+                MeshSet& ms = piece("Benches", true);
+                for (int side : { -1, 1 })
+                    for (uint i = 0; i < n; i++)
+                        Bench(ms, blen, Xf{ { -L / 2 + (i + 0.5f) * L / n, side * (W / 2 - 0.3f) }, 0.0f });
+            }
+        }
+
+        // ceiling, beams, light fixtures and their lamps
+        if (g.ceiling)
+        {
+            Box(piece("Ceiling", false), -L / 2 - t, -W / 2 - t, H, L / 2 + t, W / 2 + t, H + 0.15f, gymCeiling);
+            int nb = std::max(1, (int)(L / std::max(g.beamSpacing, 1.0f)));
+            MeshSet& beams = piece("Beams", false);
+            MeshSet& fixtures = piece("Fixtures", false);
+            for (int i = 0; i <= nb; i++)
+            {
+                float x = -L / 2 + i * L / nb;
+                if (i > 0 && i < nb)
+                    Box(beams, x - 0.12f, -W / 2, H - 0.6f, x + 0.12f, W / 2, H, gymBeam);
+                if (i < nb)
+                {
+                    float xm = x + L / nb / 2;
+                    for (float yy : { -W / 4, W / 4 })
+                    {
+                        Box(fixtures, xm - 0.6f, yy - 0.08f, H - 0.08f, xm + 0.6f, yy + 0.08f, H, gymLight);
+                        if (g.lamps)
+                        {
+                            LightSpec l;
+                            l.type = 2;
+                            l.pos = Ground({ xm, yy }, H - 0.08f - 0.1f);
+                            l.color = { 1.0f, 0.97f, 0.90f };
+                            l.power = g.lampPower;
+                            l.size = 0.15f;
+                            b.lights.push_back(l);
+                        }
+                    }
+                }
+            }
+        }
+
+        // sun: a directional light coming in through the window band
+        if (g.sun)
+        {
+            float side = g.windowSide == 1 ? -1.0f : 1.0f;     // both / none: from +y
+            float el = g.sunElevation * pi / 180.0f, az = g.sunAzimuth * pi / 180.0f;
+            // direction of travel: from outside the window wall, inwards and down
+            V2 d2 = { sinf(az) * cosf(el), -side * cosf(az) * cosf(el) };
+            LightSpec l;
+            l.type = 0;
+            l.dir = Normalize(V3{ d2.x, -sinf(el), d2.y });
+            l.pos = Ground({ 0.0f, side * (W / 2 + 4.0f) }, H + 3.0f);
+            l.color = { 1.0f, 0.96f, 0.88f };
+            l.power = g.sunStrength;
+            l.size = 0.53f * pi / 180.0f;
+            b.lights.push_back(l);
+        }
+
+        b.ok = true;
+        b.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        b.message = std::format("gym {:.1f} x {:.1f} x {:.1f} m, {} lights", L, W, H, b.lights.size());
+        return out;
+    }
+}
+
+// =================================================================================================
+//  Builder: turns Components::Track / Components::Gym into transient child entities
+// =================================================================================================
+template<typename T>
+static uint64_t ComponentHash(const T& t)
+{
+    // FNV-1a over the raw bytes: components are only ever copied with memcpy (pools, Entity::Copy),
+    // so even their padding is stable between two frames.
+    const uint8_t* p = (const uint8_t*)&t;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < sizeof(T); i++)
+    {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+static uint64_t TrackHash(const Components::Track& t) { return ComponentHash(t); }
+
+static Components::Handle<Components::Material> TrackMaterial(const Components::Track& t, uint material)
+{
+    switch (material)
+    {
+    case TrackGen::matRoad: return t.roadMaterial;
+    case TrackGen::matFloor: return t.floorMaterial;
+    case TrackGen::matBorder: return t.borderMaterial;
+    case TrackGen::matRope: return t.ropeMaterial;
+    case TrackGen::matCurbRed: return t.curbRedMaterial;
+    case TrackGen::matCurbWhite: return t.curbWhiteMaterial;
+    case TrackGen::matDisc: return t.discMaterial;
+    case TrackGen::matTape: return t.tapeMaterial;
+    }
+    return Components::Handle<Components::Material>{ entityInvalid };
+}
+
+// The gym's 17 material handles are consecutive fields, in TrackGen::GymMaterial order.
+static_assert(offsetof(Components::Gym, lightMaterial) - offsetof(Components::Gym, floorMaterial) == (TrackGen::gymMatCount - 1) * sizeof(Components::Handle<Components::Material>));
+static Components::Handle<Components::Material>* GymMaterials(Components::Gym& g) { return &g.floorMaterial; }
+static Components::Handle<Components::Material> GymMaterial(const Components::Gym& g, uint material)
+{
+    if (material >= TrackGen::gymMatCount)
+        return Components::Handle<Components::Material>{ entityInvalid };
+    return (&g.floorMaterial)[material];
+}
+
+// Local +Z along the 2D direction d (= local (d.x, 0, d.y)): a rotation about Y.
+static quaternion TrackYaw(TrackGen::V2 d)
+{
+    float a = atan2f(d.x, d.y);
+    return quaternion(0.0f, sinf(a * 0.5f), 0.0f, cosf(a * 0.5f));
+}
+
+// Local +Z along any direction (a directional light travels along its local +Z).
+static quaternion TrackLookRotation(TrackGen::V3 dir)
+{
+    using namespace TrackGen;
+    V3 z = Normalize(dir);
+    V3 ref = fabsf(z.y) < 0.99f ? up : V3{ 1.0f, 0.0f, 0.0f };
+    V3 x = Normalize(Cross(ref, z));       // left-handed: X = Y x Z
+    V3 y = Cross(z, x);
+    float3x3 m(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z);
+    return normalize(MatrixToQuaternion(m));
+}
+
+namespace Systems
+{
+    // Not a World::systems entry: it creates and releases entities, so it runs single-threaded in the
+    // world flow (Engine::ScheduleWorld), after the streaming tasks and before the physics sync.
+    // Builds every Track and every Gym.
+    struct TrackBuilder
+    {
+        static TrackBuilder* instance;
+
+        struct Record
+        {
+            World::Entity track = entityInvalid;    // the owner: a Track or a Gym entity
+            bool gym = false;
+            uint64_t builtHash = 0;
+            uint64_t pendingHash = 0;
+            std::chrono::steady_clock::time_point pendingSince;
+            std::vector<EntityBase> pieces;     // children with a Parent (instances, colliders, gates, lights)
+            std::vector<EntityBase> meshes;     // their transient Mesh entities
+            std::shared_ptr<TrackGen::Build> build;
+            bool forceRebuild = false;
+        };
+        std::unordered_map<uint64_t, Record> records;   // by RecordKey(owner, kind), the rev is checked
+
+        // Set every frame by the track editors while the user drags or draws: no rebuild meanwhile,
+        // the editors show the clicked points / their own 2D preview.
+        bool interacting = false;       // 2D track editor
+        bool interacting3D = false;     // 3D point gizmo (TrackGizmo3D)
+        static constexpr double debounceSeconds = 0.25;
+        std::mt19937 rng{ std::random_device{}() };
+
+        void On() { instance = this; }
+        void Off()
+        {
+            records.clear();
+            instance = nullptr;
+        }
+
+        // One record per owner AND kind: an entity can carry both a Track and a Gym, and each keeps
+        // its own pieces (sharing one record made them release and rebuild each other every frame).
+        static uint64_t RecordKey(World::Entity owner, bool gym) { return ((uint64_t)owner.id << 1) | (gym ? 1u : 0u); }
+
+        Record* Find(World::Entity owner, bool gym = false)
+        {
+            auto found = records.find(RecordKey(owner, gym));
+            return found != records.end() && found->second.track == owner ? &found->second : nullptr;
+        }
+        void RequestRebuild(World::Entity owner, bool gym = false)
+        {
+            if (Record* rec = Find(owner, gym))
+                rec->forceRebuild = true;
+        }
+
+        void ReleasePieces(Record& rec)
+        {
+            for (EntityBase e : rec.pieces)
+            {
+                World::Entity ent = e;
+                // the slot may have been reused (scene reload): only release what is still ours
+                if (ent.IsValid() && ent.Has<Components::Parent>() && World::Entity(ent.Get<Components::Parent>().entity) == rec.track)
+                    ent.Release();
+            }
+            for (EntityBase e : rec.meshes)
+            {
+                World::Entity ent = e;
+                if (ent.IsValid() && ent.Has<Components::Mesh>() && (ent.Get<Components::State>().flags & Components::State::Flags::transient))
+                    ent.Release();
+            }
+            rec.pieces.clear();
+            rec.meshes.clear();
+        }
+
+        // The pieces still exist and are still parented to their owner (a scene clear/reload can
+        // release them behind our back, or hand their slots to someone else).
+        bool PiecesAlive(const Record& rec)
+        {
+            for (EntityBase e : rec.pieces)
+            {
+                World::Entity ent = e;
+                if (!ent.IsValid() || !ent.Has<Components::Parent>() || World::Entity(ent.Get<Components::Parent>().entity) != rec.track)
+                    return false;
+            }
+            return true;
+        }
+
+        World::Entity MakeChild(World::Entity owner, Components::Mask mask, TrackGen::V3 position, quaternion rotation)
+        {
+            World::Entity e;
+            e.Make(mask | Components::Transform::mask | Components::WorldMatrix::mask | Components::Parent::mask);
+            auto& tr = e.Get<Components::Transform>();
+            tr.position = float3(position.x, position.y, position.z);
+            tr.rotation = rotation;
+            tr.scale = float3(1.0f, 1.0f, 1.0f);
+            tr.version = 0;
+            auto& wm = e.Get<Components::WorldMatrix>();
+            wm.matrix = float4x4::identity();
+            wm.versionCache = ~0u;
+            e.Get<Components::Parent>().entity.Set(owner);
+            e.Get<Components::State>().flags |= Components::State::Flags::transient;
+            return e;
+        }
+
+        // Every piece x material -> a mesh asset (Write), and a child with an Instance and / or a static
+        // mesh collider. Then the lights.
+        template<typename MaterialOf>
+        uint SpawnPieces(World::Entity owner, Record& rec, const char* prefix, uint id, uint matCount, const char* const* matNames,
+                         MaterialOf materialOf, bool colliders, float friction)
+        {
+            uint written = 0;
+            for (const TrackGen::Piece& piece : rec.build->pieces)
+            {
+                for (uint mat = 0; mat < matCount; mat++)
+                {
+                    if (!piece.mesh.Uses(mat))
+                        continue;
+                    MeshLoader::MeshOriginal original;
+                    TrackGen::V3 centre;
+                    if (!piece.mesh.ToMesh(mat, original, centre))
+                        continue;
+                    MeshData meshData = MeshLoader::instance->Process(original, 0, 0);
+                    if (meshData.LODs.empty())
+                        continue;
+                    String name = std::format("{}{:08X}_{}_{}", prefix, id, piece.name, matNames[mat]);
+                    assetID assetId = MeshLoader::instance->Write(meshData, name);
+                    written++;
+                    // same name, same id as last build: the physics cache would hand back the old shape
+                    if (Physics::instance)
+                        Physics::instance->ForgetMeshShape(assetId);
+
+                    World::Entity meshEnt;
+                    meshEnt.Make(Components::Mesh::mask);
+                    meshEnt.Get<Components::Mesh>().id = assetId;
+                    meshEnt.Get<Components::Mesh>().noRayTracing = false;
+                    meshEnt.Get<Components::State>().flags |= Components::State::Flags::transient;
+                    rec.meshes.push_back(meshEnt);
+
+                    Components::Handle<Components::Material> material = materialOf(mat);
+                    bool render = material.IsValid() && World::Entity(material).IsValid();
+                    bool collide = colliders && piece.collider;
+                    Components::Mask mask = 0;
+                    if (render) mask |= Components::Instance::mask;
+                    if (collide) mask |= Components::RigidBody::mask | Components::CollisionShape::mask | Components::PhysicsBody::mask;
+                    if (mask == 0)
+                        continue;
+
+                    World::Entity e = MakeChild(owner, mask, centre, quaternion::identity());
+                    if (render)
+                    {
+                        auto& inst = e.Get<Components::Instance>();
+                        inst.mesh = Components::Handle<Components::Mesh>{ meshEnt };
+                        inst.meshRT = Components::Handle<Components::Mesh>{ entityInvalid };
+                        inst.material = material;
+                        inst.boundingSphereOverride = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        e.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;
+                    }
+                    if (collide)
+                    {
+                        auto& body = e.Get<Components::RigidBody>();
+                        body.motionType = 0;    // static
+                        body.objectLayer = 0;
+                        body.mass = 1.0f;
+                        body.friction = friction;
+                        body.restitution = 0.0f;
+                        body.linearDamping = 0.05f;
+                        body.angularDamping = 0.05f;
+                        body.gravityFactor = 1.0f;
+                        body.allowSleeping = 1;
+                        body.isSensor = 0;
+                        auto& shape = e.Get<Components::CollisionShape>();
+                        shape.shapeType = 5;    // mesh
+                        shape.mesh = Components::Handle<Components::Mesh>{ meshEnt };
+                        shape.halfExtent = float3(0.5f, 0.5f, 0.5f);
+                        shape.offset = float3(0.0f, 0.0f, 0.0f);
+                        shape.convexRadius = 0.05f;
+                        shape.overrideCenterOfMass = 0;
+                        shape.centerOfMass = float3(0.0f, 0.0f, 0.0f);
+                        e.Get<Components::PhysicsBody>().bodyID = 0xFFFFFFFF;
+                        e.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
+                    }
+                    rec.pieces.push_back(e);
+                }
+            }
+
+            for (const TrackGen::LightSpec& l : rec.build->lights)
+            {
+                World::Entity e = MakeChild(owner, Components::Light::mask, l.pos, l.type == 0 ? TrackLookRotation(l.dir) : quaternion::identity());
+                auto& light = e.Get<Components::Light>();
+                light.color = float4(l.color.x, l.color.y, l.color.z, l.power);
+                light.size = l.size;
+                light.range = 0.0f;
+                light.angle = 0.0f;
+                light.type = (HLSL::LightType)l.type;
+                light.castShadow = l.shadow;
+                rec.pieces.push_back(e);
+            }
+            return written;
+        }
+
+        void Rebuild(World* world, World::Entity owner, Record& rec)
+        {
+            ZoneScopedN("TrackRebuild");
+            ReleasePieces(rec);
+            world->structureChanged = true;
+
+            if (rec.gym)
+            {
+                Components::Gym g = owner.Get<Components::Gym>();     // copy: Make below moves pools around
+                rec.build = TrackGen::GenerateGym(g);
+                if (MeshLoader::instance == nullptr)
+                    return;
+                uint written = SpawnPieces(owner, rec, "Gym", g.gymId, TrackGen::gymMatCount, TrackGen::gymMaterialNames,
+                                           [&](uint m) { return GymMaterial(g, m); }, g.colliders, 0.6f);
+                IOs::Log("Gym {:08X}: {} ({} meshes, generated in {:.1f} ms)", g.gymId, rec.build->message.c_str(), written, rec.build->milliseconds);
+                return;
+            }
+
+            Components::Track t = owner.Get<Components::Track>();
+            rec.build = TrackGen::Generate(t, TrackGen::Options{});
+            if (!rec.build->ok || MeshLoader::instance == nullptr)
+                return;
+            uint written = SpawnPieces(owner, rec, "Track", t.trackId, TrackGen::matCount, TrackGen::materialNames,
+                                       [&](uint m) { return TrackMaterial(t, m); }, t.colliders, t.friction);
+
+            // the lap timer's gates (LapTimer.h): you drive through them along their local +Z
+            const TrackGen::Build& b = *rec.build;
+            if (b.hasStart)
+            {
+                World::Entity gate = MakeChild(owner, Components::StartLine::mask, TrackGen::Ground(b.startPos, 0.0f), TrackYaw(b.startDir));
+                auto& line = gate.Get<Components::StartLine>();
+                line.width = 2.0f * b.startHalfWidth;
+                line.height = 1.0f;
+                rec.pieces.push_back(gate);
+            }
+            for (uint k = 0; k < (uint)b.checkpoints.size(); k++)
+            {
+                const TrackGen::Gate& g = b.checkpoints[k];
+                World::Entity gate = MakeChild(owner, Components::Checkpoint::mask, TrackGen::Ground(g.pos, 0.0f), TrackYaw(g.dir));
+                auto& cp = gate.Get<Components::Checkpoint>();
+                cp.index = k + 1;
+                cp.width = 2.0f * g.halfWidth;
+                cp.height = 1.0f;
+                rec.pieces.push_back(gate);
+            }
+
+            IOs::Log("Track {:08X}: {} ({} meshes, {} checkpoints, generated in {:.1f} ms)", t.trackId, b.message.c_str(), written,
+                     b.checkpoints.size(), b.milliseconds);
+        }
+
+        // Debounced rebuild of one owner whose component hashes to `hash`.
+        void Process(World* world, World::Entity owner, bool gym, uint64_t hash, std::chrono::steady_clock::time_point now)
+        {
+            Record& rec = records[RecordKey(owner, gym)];
+            if (!(rec.track == owner) || rec.gym != gym)
+            {
+                ReleasePieces(rec);
+                rec = Record();
+                rec.track = owner;
+                rec.gym = gym;
+            }
+            if (rec.builtHash != 0 && !PiecesAlive(rec))
+            {
+                rec.pieces.clear();
+                rec.meshes.clear();
+                rec.builtHash = 0;
+            }
+            if (hash == rec.builtHash && !rec.forceRebuild)
+                return;
+            if (hash != rec.pendingHash)
+            {
+                rec.pendingHash = hash;
+                rec.pendingSince = now;
+            }
+            bool settled = std::chrono::duration<double>(now - rec.pendingSince).count() >= debounceSeconds;
+            bool firstBuild = rec.builtHash == 0;
+            if (rec.forceRebuild || (!interacting && !interacting3D && (settled || firstBuild)))
+            {
+                rec.forceRebuild = false;
+                rec.builtHash = hash;
+                Rebuild(world, owner, rec);
+            }
+        }
+
+        // Unique ids name the generated mesh assets: a duplicated owner would share, and fight over, them.
+        uint UniqueId(uint id, std::unordered_set<uint>& ids)
+        {
+            while (id == 0 || ids.count(id))
+                id = (uint)rng();
+            ids.insert(id);
+            return id;
+        }
+
+        void Update(World* world)
+        {
+            ZoneScoped;
+            auto now = std::chrono::steady_clock::now();
+
+            std::vector<EntityBase> tracks, gyms;
+            uint query = world->Query(Components::Track::mask | Components::Transform::mask, 0, true);
+            for (World::Entity& e : world->frameQueries[query])
+                tracks.push_back(e.Get<Components::Entity>());
+            query = world->Query(Components::Gym::mask | Components::Transform::mask, 0, true);
+            for (World::Entity& e : world->frameQueries[query])
+                gyms.push_back(e.Get<Components::Entity>());
+
+            // owners that are gone: drop their pieces
+            for (auto it = records.begin(); it != records.end();)
+            {
+                bool alive = false;
+                for (EntityBase e : it->second.gym ? gyms : tracks)
+                    if (World::Entity(e) == it->second.track) { alive = true; break; }
+                if (!alive)
+                {
+                    ReleasePieces(it->second);
+                    world->structureChanged = true;
+                    it = records.erase(it);
+                }
+                else
+                    ++it;
+            }
+
+            std::unordered_set<uint> ids;
+            for (EntityBase base : tracks)
+            {
+                World::Entity owner = base;
+                Components::Track& t = owner.Get<Components::Track>();
+                t.trackId = UniqueId(t.trackId, ids);
+                Process(world, owner, false, ComponentHash(t), now);
+            }
+            ids.clear();
+            for (EntityBase base : gyms)
+            {
+                World::Entity owner = base;
+                Components::Gym& g = owner.Get<Components::Gym>();
+                g.gymId = UniqueId(g.gymId, ids);
+                Process(world, owner, true, ComponentHash(g), now);
+            }
+        }
+
+        // Track bounds (road edges and walls), track local XZ, from its last build.
+        bool TrackBounds(World::Entity track, TrackGen::V2& mn, TrackGen::V2& mx)
+        {
+            Record* rec = Find(track);
+            if (!rec || !rec->build || !rec->build->ok)
+                return false;
+            const TrackGen::Build& b = *rec->build;
+            mn = { TrackGen::big, TrackGen::big };
+            mx = { -TrackGen::big, -TrackGen::big };
+            auto grow = [&](TrackGen::V2 p) { mn = { std::min(mn.x, p.x), std::min(mn.y, p.y) }; mx = { std::max(mx.x, p.x), std::max(mx.y, p.y) }; };
+            for (uint i = 0; i < (uint)b.pts.size(); i++)
+            {
+                grow(b.pts[i] + b.nors[i] * b.hws[i]);
+                grow(b.pts[i] - b.nors[i] * b.hws[i]);
+            }
+            for (const TrackGen::Polyline& w : b.walls)
+                for (TrackGen::V2 p : w.pts)
+                    grow(p);
+            return mn.x < mx.x;
+        }
+    };
+    TrackBuilder* TrackBuilder::instance = nullptr;
+}
+
+// =================================================================================================
+//  New track: entity + its materials
+// =================================================================================================
+static Components::Handle<Components::Material> MakeTrackMaterial(const char* name, Components::Handle<Components::Shader> shader,
+                                                                  float3 color, float roughness, float metalness)
+{
+    World::Entity e;
+    e.Make(Components::Material::mask | Components::Name::mask, name);
+    auto& m = e.Get<Components::Material>();
+    Components::MaterialSetDefaults(m);
+    m.shader = shader;
+    m.baseColor = color;
+    m.specularRoughness = roughness;
+    m.baseMetalness = metalness;
+    return Components::Handle<Components::Material>{ e };
+}
+
+// The carpet textures the add-on wrote (Blender-Track/RC_*_Albedo.png / _Normal.png), when they are
+// somewhere in the project's import path. Otherwise the materials keep their flat colour.
+static Components::Handle<Components::Texture> TrackTexture(const char* file)
+{
+    if (TextureLoader::instance == nullptr || AssetLibrary::instance == nullptr || AssetLibrary::instance->FindInImportPath(file).empty())
+        return Components::Handle<Components::Texture>{ entityInvalid };
+    return TextureLoader::instance->ImportByName(file);
+}
+
+static World::Entity MakeTrack()
+{
+    World::Entity ent;
+    ent.Make(Components::Track::mask | Components::Transform::mask, "Track");
+    auto& tr = ent.Get<Components::Transform>();
+    tr.position = float3(0.0f, 0.0f, 0.0f);
+    tr.rotation = quaternion::identity();
+    tr.scale = float3(1.0f, 1.0f, 1.0f);
+    tr.version = 0;
+
+    Components::Handle<Components::Shader> shader;
+    {
+        World::Entity shaderEnt;
+        shaderEnt.Make(Components::Shader::mask);
+        auto& sh = shaderEnt.Get<Components::Shader>();
+        sh.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+        strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
+        shader = Components::Handle<Components::Shader>{ shaderEnt };
+    }
+
+    // colours and roughness of the add-on (linear)
+    Components::Handle<Components::Material> road = MakeTrackMaterial("Track Road", shader, float3(0.106f, 0.134f, 0.191f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> floor = MakeTrackMaterial("Track Floor", shader, float3(0.075f, 0.094f, 0.131f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> border = MakeTrackMaterial("Track Border", shader, float3(0.90f, 0.90f, 0.88f), 0.15f, 0.0f);
+    Components::Handle<Components::Material> rope = MakeTrackMaterial("Track Rope", shader, float3(0.05f, 0.05f, 0.05f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> curbRed = MakeTrackMaterial("Track Curb Red", shader, float3(0.85f, 0.08f, 0.06f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> curbWhite = MakeTrackMaterial("Track Curb White", shader, float3(0.92f, 0.92f, 0.92f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> disc = MakeTrackMaterial("Track Disc", shader, float3(1.0f, 0.36f, 0.02f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> tape = MakeTrackMaterial("Track Tape", shader, float3(0.62f, 0.63f, 0.65f), 0.25f, 0.6f);
+
+    // carpets: the texture replaces the colour (base colour = texture x factor)
+    struct Carpet { Components::Handle<Components::Material> mat; const char* albedo; const char* normal; };
+    for (Carpet c : { Carpet{ road, "RC_Road_Albedo.png", "RC_Road_Normal.png" }, Carpet{ floor, "RC_Floor_Albedo.png", "RC_Floor_Normal.png" } })
+    {
+        Components::Handle<Components::Texture> albedo = TrackTexture(c.albedo);
+        Components::Handle<Components::Texture> normal = TrackTexture(c.normal);
+        auto& m = c.mat.Get();
+        if (albedo.IsValid())
+        {
+            m.baseColorTexture = albedo;
+            m.baseColor = float3(1.0f, 1.0f, 1.0f);
+        }
+        if (normal.IsValid())
+            m.normalTexture = normal;
+    }
+
+    auto& t = ent.Get<Components::Track>();
+    Components::TrackSetDefaults(t);
+    t.roadMaterial = road;
+    t.floorMaterial = floor;
+    t.borderMaterial = border;
+    t.ropeMaterial = rope;
+    t.curbRedMaterial = curbRed;
+    t.curbWhiteMaterial = curbWhite;
+    t.discMaterial = disc;
+    t.tapeMaterial = tape;
+    return ent;
+}
+
+// =================================================================================================
+//  Track editor: top-down 2D view of the selected track
+// =================================================================================================
+class TrackEditorWindow : public EditorWindow
+{
+public:
+    TrackEditorWindow() : EditorWindow("Track Editor") {}
+
+    enum class Mode { edit, draw, jumps, image };
+    Mode mode = Mode::edit;
+    World::Entity target = entityInvalid;
+    int selectedJump = -1;
+
+    // view: track local (x, z) at the canvas centre, pixels per metre
+    TrackGen::V2 viewCenter = { 0.0f, 0.0f };
+    float scale = 25.0f;
+    bool frameRequested = true;
+
+    int hoverPoint = -1, dragPoint = -1;
+    int hoverJump = -1, dragJump = -1;
+    int hoverSegment = -1;
+    TrackGen::V2 hoverSegmentPoint;
+    bool panning = false;
+    bool escapeRequested = false;
+    bool dragImage = false;
+    TrackGen::V2 dragImageOffset;
+
+    // reference image: its SRV lives in the ImGui descriptor heap, slot 2 (0 = font, 1 = GPU resources window)
+    uint64_t referenceKey = 0;
+    ImTextureID referenceTex = 0;
+    float referenceAspect = 1.0f;       // width / height
+    bool ReferenceTexture(const Components::Track& t)
+    {
+        World::Entity texEnt = t.referenceImage;
+        if (!texEnt.IsValid() || !texEnt.Has<Components::Texture>() || UI::instance == nullptr)
+            return false;
+        Resource* res = AssetLibrary::instance->Get<Resource>(texEnt.Get<Components::Texture>().id);
+        if (res == nullptr || res->GetResource() == nullptr)
+            return false;
+        ID3D12Resource* r = res->GetResource();
+        uint64_t key = (uint64_t)(uintptr_t)r;
+        if (key != referenceKey)
+        {
+            D3D12_RESOURCE_DESC desc = r->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+                return false;
+            D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+            srv.Format = desc.Format;
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srv.Texture2D.MostDetailedMip = 0;
+            srv.Texture2D.MipLevels = desc.MipLevels;
+            UINT64 inc = GPU::instance->descriptorHeap.descriptorIncrementSize;
+            D3D12_CPU_DESCRIPTOR_HANDLE cpu = UI::instance->imgCPUHandle;
+            cpu.ptr += (SIZE_T)inc;
+            GPU::instance->device->CreateShaderResourceView(r, &srv, cpu);
+            referenceTex = (ImTextureID)(UI::instance->imgGPUHandle.ptr + inc);
+            referenceAspect = desc.Height > 0 ? (float)desc.Width / (float)desc.Height : 1.0f;
+            referenceKey = key;
+        }
+        return true;
+    }
+    // The image's corners (top-left, top-right, bottom-right, bottom-left), track local XZ.
+    void ReferenceCorners(const Components::Track& t, TrackGen::V2 out[4]) const
+    {
+        float hw = std::max(t.referenceSize, 0.01f) * 0.5f;
+        float hh = hw / std::max(referenceAspect, 1e-3f);
+        float a = t.referenceRotation * TrackGen::pi / 180.0f;
+        TrackGen::V2 c = { t.referenceX, t.referenceZ };
+        TrackGen::V2 local[4] = { { -hw, hh }, { hw, hh }, { hw, -hh }, { -hw, -hh } };
+        for (int i = 0; i < 4; i++)
+            out[i] = c + TrackGen::Rot(local[i], a);
+    }
+
+    std::shared_ptr<TrackGen::Build> preview;
+    uint64_t previewHash = 0;
+    bool previewHasWalls = false;
+
+    std::vector<Components::Track> undo;    // whole-component snapshots, only the shape is restored
+
+    void Edit(World::Entity track, Mode m)
+    {
+        target = track;
+        mode = m;
+        frameRequested = true;
+        Open();
+        ImGui::SetWindowFocus(name.c_str());
+    }
+
+    bool KeyEvent() override
+    {
+        // Esc ends a drawing (the track stays open) instead of deselecting / quitting the engine.
+        if (isOpen && mode == Mode::draw && IOs::instance->keys.pressed[VK_ESCAPE])
+        {
+            escapeRequested = true;
+            return true;
+        }
+        return false;
+    }
+
+    void PushUndo(const Components::Track& t)
+    {
+        if (undo.size() >= 64)
+            undo.erase(undo.begin());
+        undo.push_back(t);
+    }
+    void PopUndo(Components::Track& t)
+    {
+        if (undo.empty())
+            return;
+        const Components::Track& u = undo.back();
+        t.pointCount = u.pointCount;
+        memcpy(t.pointX, u.pointX, sizeof(t.pointX));
+        memcpy(t.pointZ, u.pointZ, sizeof(t.pointZ));
+        memcpy(t.pointWidth, u.pointWidth, sizeof(t.pointWidth));
+        t.closed = u.closed;
+        t.jumpCount = u.jumpCount;
+        memcpy(t.jumpDistance, u.jumpDistance, sizeof(t.jumpDistance));
+        memcpy(t.jumpOffset, u.jumpOffset, sizeof(t.jumpOffset));
+        undo.pop_back();
+    }
+
+    ImVec2 canvasPos, canvasSize;
+    ImVec2 ToScreen(TrackGen::V2 p) const
+    {
+        return ImVec2(canvasPos.x + canvasSize.x * 0.5f + (p.x - viewCenter.x) * scale,
+                      canvasPos.y + canvasSize.y * 0.5f - (p.y - viewCenter.y) * scale);
+    }
+    TrackGen::V2 ToWorld(ImVec2 s) const
+    {
+        return { viewCenter.x + (s.x - canvasPos.x - canvasSize.x * 0.5f) / scale,
+                 viewCenter.y - (s.y - canvasPos.y - canvasSize.y * 0.5f) / scale };
+    }
+
+    void FrameView(const Components::Track& t)
+    {
+        TrackGen::V2 mn = { TrackGen::big, TrackGen::big }, mx = { -TrackGen::big, -TrackGen::big };
+        auto grow = [&](TrackGen::V2 p) { mn = { std::min(mn.x, p.x), std::min(mn.y, p.y) }; mx = { std::max(mx.x, p.x), std::max(mx.y, p.y) }; };
+        for (uint i = 0; i < std::min(t.pointCount, (uint)TRACK_MAX_POINTS); i++)
+            grow({ t.pointX[i], t.pointZ[i] });
+        if (preview && preview->hasFloor)
+        {
+            grow(preview->floorMin);
+            grow(preview->floorMax);
+        }
+        if (mn.x > TrackGen::big * 0.5f)
+        {
+            viewCenter = { 0.0f, 0.0f };
+            scale = 25.0f;
+            return;
+        }
+        viewCenter = (mn + mx) * 0.5f;
+        float w = std::max(mx.x - mn.x, 2.0f), h = std::max(mx.y - mn.y, 2.0f);
+        scale = std::min((canvasSize.x - 40.0f) / w, (canvasSize.y - 40.0f) / h);
+        scale = TrackGen::Clamp(scale, 2.0f, 2000.0f);
+    }
+
+    void Update() override;
+    void DrawPanel(World::Entity trackEnt, Components::Track& t);
+    void DrawCanvas(World::Entity trackEnt, Components::Track& t);
+};
+TrackEditorWindow trackEditorWindow;
+
+static void TrackDrawJumpParams(Components::Track& t, uint j)
+{
+    ImGui::PushID((int)j);
+    int type = (int)std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1);
+    if (ImGui::Combo("type", &type, TrackGen::jumpTypeNames, TrackGen::jumpTypeCount))
+        t.jumpType[j] = (uint)type;
+    ImGui::DragFloat("distance", &t.jumpDistance[j], 0.05f, 0.0f, 10000.0f, "%.2f m");
+    ImGui::SetItemTooltip("Along the centerline from the first point.");
+    ImGui::DragFloat("offset", &t.jumpOffset[j], 0.01f, -50.0f, 50.0f, "%.2f m");
+    ImGui::SetItemTooltip("To the left of the centerline.");
+    ImGui::DragFloat("width", &t.jumpWidth[j], 0.01f, 0.0f, 50.0f, t.jumpWidth[j] > 0.0f ? "%.2f m" : "road width");
+    ImGui::DragFloat("height", &t.jumpHeight[j], 0.005f, 0.01f, 5.0f, "%.3f m");
+    uint type_ = t.jumpType[j];
+    if (type_ == TrackGen::jumpBump || type_ == TrackGen::jumpWhoops)
+    {
+        ImGui::DragFloat("bump length", &t.jumpBumpLength[j], 0.01f, 0.05f, 20.0f, "%.2f m");
+        if (type_ == TrackGen::jumpWhoops)
+        {
+            int count = (int)t.jumpBumpCount[j];
+            if (ImGui::SliderInt("count", &count, 1, 50))
+                t.jumpBumpCount[j] = (uint)count;
+        }
+    }
+    else
+    {
+        ImGui::DragFloat("take-off length", &t.jumpUpLength[j], 0.01f, 0.05f, 20.0f, "%.2f m");
+        if (type_ != TrackGen::jumpKicker)
+        {
+            ImGui::DragFloat("top length", &t.jumpTopLength[j], 0.01f, 0.0f, 20.0f, "%.2f m");
+            ImGui::DragFloat("landing length", &t.jumpDownLength[j], 0.01f, 0.05f, 20.0f, "%.2f m");
+        }
+        if (type_ == TrackGen::jumpDouble)
+            ImGui::DragFloat("gap", &t.jumpGap[j], 0.01f, 0.0f, 20.0f, "%.2f m");
+    }
+    ImGui::Checkbox("smooth ramps", &t.jumpSmooth[j]);
+    if (t.jumpSmooth[j])
+    {
+        int segs = (int)t.jumpSegments[j];
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(80.0f);
+        if (ImGui::SliderInt("segments", &segs, 1, 64))
+            t.jumpSegments[j] = (uint)segs;
+    }
+    ImGui::Checkbox("reverse", &t.jumpReverse[j]);
+    ImGui::SameLine();
+    ImGui::Checkbox("edge tape", &t.jumpTape[j]);
+    if (t.jumpTape[j])
+        ImGui::DragFloat("tape width", &t.jumpTapeWidth[j], 0.002f, 0.005f, 0.5f, "%.3f m");
+    ImGui::PopID();
+}
+
+// The jump fields live in parallel arrays: removing one shifts them all.
+static void TrackDeleteJump(Components::Track& t, uint index)
+{
+    for (uint j = index; j + 1 < t.jumpCount; j++)
+    {
+        t.jumpDistance[j] = t.jumpDistance[j + 1]; t.jumpOffset[j] = t.jumpOffset[j + 1]; t.jumpType[j] = t.jumpType[j + 1];
+        t.jumpWidth[j] = t.jumpWidth[j + 1]; t.jumpHeight[j] = t.jumpHeight[j + 1]; t.jumpUpLength[j] = t.jumpUpLength[j + 1];
+        t.jumpTopLength[j] = t.jumpTopLength[j + 1]; t.jumpDownLength[j] = t.jumpDownLength[j + 1]; t.jumpGap[j] = t.jumpGap[j + 1];
+        t.jumpBumpLength[j] = t.jumpBumpLength[j + 1]; t.jumpBumpCount[j] = t.jumpBumpCount[j + 1]; t.jumpSegments[j] = t.jumpSegments[j + 1];
+        t.jumpSmooth[j] = t.jumpSmooth[j + 1]; t.jumpReverse[j] = t.jumpReverse[j + 1]; t.jumpTape[j] = t.jumpTape[j + 1];
+        t.jumpTapeWidth[j] = t.jumpTapeWidth[j + 1];
+    }
+    if (t.jumpCount > 0)
+        t.jumpCount--;
+    Components::TrackSetJumpDefaults(t, t.jumpCount);
+}
+
+static void TrackInsertPoint(Components::Track& t, uint at, TrackGen::V2 p, float width)
+{
+    if (t.pointCount >= TRACK_MAX_POINTS || at > t.pointCount)
+        return;
+    for (uint i = t.pointCount; i > at; i--)
+    {
+        t.pointX[i] = t.pointX[i - 1];
+        t.pointZ[i] = t.pointZ[i - 1];
+        t.pointWidth[i] = t.pointWidth[i - 1];
+    }
+    t.pointX[at] = p.x;
+    t.pointZ[at] = p.y;
+    t.pointWidth[at] = width;
+    t.pointCount++;
+}
+
+static void TrackDeletePoint(Components::Track& t, uint at)
+{
+    if (at >= t.pointCount)
+        return;
+    for (uint i = at; i + 1 < t.pointCount; i++)
+    {
+        t.pointX[i] = t.pointX[i + 1];
+        t.pointZ[i] = t.pointZ[i + 1];
+        t.pointWidth[i] = t.pointWidth[i + 1];
+    }
+    t.pointCount--;
+    t.pointWidth[t.pointCount] = 1.0f;
+    if (t.pointCount < 3)
+        t.closed = false;
+}
+
+void TrackEditorWindow::Update()
+{
+    // the selected track, else the one being edited
+    World::Entity sel = editorState.selectedObject;
+    if (sel.IsValid() && sel.Has<Components::Track>() && !(sel == target))
+    {
+        target = sel;
+        frameRequested = true;
+        undo.clear();
+        selectedJump = -1;
+        preview = nullptr;
+        previewHash = 0;
+    }
+    if (!target.IsValid() || !target.Has<Components::Track>())
+        target = entityInvalid;
+
+    ImGui::SetNextWindowSize(ImVec2(1100, 750), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(name.c_str(), &isOpen))
+    {
+        ImGui::End();
+        return;
+    }
+    if (target == entityInvalid)
+    {
+        ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");
+        ImGui::End();
+        if (Systems::TrackBuilder::instance)
+            Systems::TrackBuilder::instance->interacting = false;
+        return;
+    }
+
+    Components::Track& t = target.Get<Components::Track>();
+    if (ImGui::BeginTable("trackEditor", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
+    {
+        ImGui::TableSetupColumn("panel", ImGuiTableColumnFlags_WidthFixed, 280.0f);
+        ImGui::TableSetupColumn("canvas", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::BeginChild("panel");
+        DrawPanel(target, t);
+        ImGui::EndChild();
+        ImGui::TableSetColumnIndex(1);
+        DrawCanvas(target, t);
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
+{
+    if (trackEnt.Has<Components::Name>())
+        ImGui::Text("%s", trackEnt.Get<Components::Name>().name);
+
+    auto modeButton = [&](const char* label, Mode m)
+    {
+        bool active = mode == m;
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::Button(label))
+        {
+            if (m == Mode::draw && mode != Mode::draw)
+                t.closed = false;   // drawing continues from the last point, so the loop opens
+            mode = m;
+        }
+        if (active) ImGui::PopStyleColor();
+    };
+    modeButton("Edit", Mode::edit);
+    ImGui::SameLine();
+    modeButton("Draw", Mode::draw);
+    ImGui::SameLine();
+    modeButton("Jumps", Mode::jumps);
+    ImGui::SameLine();
+    modeButton("Image", Mode::image);
+    if (ImGui::Button("New drawing"))
+    {
+        PushUndo(t);
+        t.pointCount = 0;
+        t.closed = false;
+        mode = Mode::draw;
+    }
+
+    bool closed = t.closed;
+    if (ImGui::Checkbox("closed loop", &closed))
+    {
+        PushUndo(t);
+        t.closed = closed;
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%u / %u points", t.pointCount, TRACK_MAX_POINTS);
+
+    if (ImGui::Button("Frame"))
+        frameRequested = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Rebuild now") && Systems::TrackBuilder::instance)
+        Systems::TrackBuilder::instance->RequestRebuild(trackEnt);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(undo.empty());
+    if (ImGui::Button("Undo"))
+        PopUndo(t);
+    ImGui::EndDisabled();
+
+    ImGui::Separator();
+    if (preview && preview->ok)
+    {
+        ImGui::Text("Length %.1f m", preview->total);
+        ImGui::Text("Min radius %.2f m", preview->minRadius);
+        if (!preview->cyclic)
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Open track (not a loop)");
+    }
+    else if (preview)
+        ImGui::TextDisabled("%s", preview->message.c_str());
+    if (Systems::TrackBuilder::instance)
+    {
+        Systems::TrackBuilder::Record* rec = Systems::TrackBuilder::instance->Find(trackEnt);
+        if (rec && rec->build && rec->build->ok)
+            ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s", rec->pieces.size(), rec->build->milliseconds,
+                                rec->builtHash == TrackHash(t) ? "" : " (pending)");
+    }
+
+    ImGui::Separator();
+    switch (mode)
+    {
+    case Mode::draw:
+        ImGui::TextWrapped("LMB add a point, Ctrl snaps to 15 deg. Click the first point, Enter or RMB to close the loop. "
+                           "Esc stops (the track stays open). Backspace removes the last point.");
+        break;
+    case Mode::edit:
+        ImGui::TextWrapped("Drag a point to move it, drag a segment to insert one. RMB or Del deletes. "
+                           "Shift+wheel on a point changes the road width there (%.2fx).",
+                           hoverPoint >= 0 ? t.pointWidth[hoverPoint] : 1.0f);
+        break;
+    case Mode::jumps:
+        ImGui::TextWrapped("LMB on the track adds a jump, drag it along the track, RMB deletes.");
+        break;
+    case Mode::image:
+        ImGui::TextWrapped("Place the reference image: LMB drag moves it, Shift+wheel scales it around the mouse, Ctrl+wheel rotates (Alt: finer).");
+        break;
+    }
+    ImGui::TextDisabled("MMB / RMB drag pans, wheel zooms, Ctrl+Z undoes.");
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Reference image", mode == Mode::image ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+    {
+        ImGui::PushID("reference");
+        UIHelpers::DrawHandle(*(EntityBase*)&t.referenceImage, Components::Texture::mask);
+        ImGui::PopID();
+        float c[2] = { t.referenceX, t.referenceZ };
+        if (ImGui::DragFloat2("centre", c, 0.05f, -10000.0f, 10000.0f, "%.2f m"))
+        {
+            t.referenceX = c[0];
+            t.referenceZ = c[1];
+        }
+        ImGui::DragFloat("width", &t.referenceSize, 0.05f, 0.1f, 10000.0f, "%.2f m");
+        ImGui::SetItemTooltip("Width of the image in metres: scale it until a known distance on the photo matches the grid.");
+        ImGui::DragFloat("rotation", &t.referenceRotation, 0.25f, -360.0f, 360.0f, "%.1f deg");
+        ImGui::SliderFloat("opacity", &t.referenceOpacity, 0.0f, 1.0f);
+        if (ImGui::Button("Centre on track") && preview && preview->ok && preview->hasFloor)
+        {
+            t.referenceX = 0.5f * (preview->floorMin.x + preview->floorMax.x);
+            t.referenceZ = 0.5f * (preview->floorMin.y + preview->floorMax.y);
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Jumps", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        for (uint j = 0; j < t.jumpCount; j++)
+        {
+            ImGui::PushID((int)j);
+            char label[64];
+            snprintf(label, sizeof(label), "%u %s at %.1f m", j, TrackGen::jumpTypeNames[std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1)], t.jumpDistance[j]);
+            if (ImGui::Selectable(label, selectedJump == (int)j))
+                selectedJump = (int)j;
+            ImGui::PopID();
+        }
+        if (selectedJump >= 0 && selectedJump < (int)t.jumpCount)
+        {
+            ImGui::Separator();
+            TrackDrawJumpParams(t, (uint)selectedJump);
+            if (ImGui::Button("Delete jump"))
+            {
+                PushUndo(t);
+                TrackDeleteJump(t, (uint)selectedJump);
+                selectedJump = -1;
+            }
+        }
+    }
+
+    if (preview && !preview->issues.empty() && ImGui::CollapsingHeader("Issues", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        for (uint i = 0; i < (uint)preview->issues.size() && i < 300; i++)
+        {
+            ImGui::PushID((int)i);
+            if (ImGui::Selectable(preview->issues[i].text.c_str()))
+                viewCenter = preview->issues[i].pos;
+            ImGui::PopID();
+        }
+    }
+}
+
+void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
+{
+    using namespace TrackGen;
+    ImGuiIO& io = ImGui::GetIO();
+    canvasPos = ImGui::GetCursorScreenPos();
+    canvasSize = ImGui::GetContentRegionAvail();
+    canvasSize.x = std::max(canvasSize.x, 100.0f);
+    canvasSize.y = std::max(canvasSize.y, 100.0f);
+    ImGui::InvisibleButton("canvas", canvasSize, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    bool hovered = ImGui::IsItemHovered();
+    bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), true);
+    dl->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), IM_COL32(28, 30, 34, 255));
+
+    V2 mouse = ToWorld(io.MousePos);
+    uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+    if (count == 0 && mode == Mode::edit)
+        mode = Mode::draw;
+
+    // ---- the point a click in draw mode would add (Ctrl: 15 degree steps from the last point)
+    V2 drawPoint = mouse;
+    if (mode == Mode::draw && io.KeyCtrl && count > 0)
+    {
+        V2 last = { t.pointX[count - 1], t.pointZ[count - 1] };
+        V2 v = mouse - last;
+        float L = Length(v);
+        if (L > 1e-6f)
+        {
+            float st = 15.0f * pi / 180.0f;
+            float a = roundf(atan2f(v.y, v.x) / st) * st;
+            drawPoint = last + V2{ cosf(a), sinf(a) } * L;
+        }
+    }
+    bool nearFirst = false;
+    if (mode == Mode::draw && count >= 3)
+    {
+        ImVec2 f = ToScreen({ t.pointX[0], t.pointZ[0] });
+        nearFirst = fabsf(f.x - io.MousePos.x) < 9.0f && fabsf(f.y - io.MousePos.y) < 9.0f;
+    }
+
+    // ---- preview: the component as is, plus the point under the mouse while drawing
+    bool showMousePoint = mode == Mode::draw && hovered && !nearFirst && count < TRACK_MAX_POINTS;
+    bool dragging = dragPoint >= 0 || dragJump >= 0;
+    {
+        static Components::Track scratch;   // 3 KB: not on the stack every frame
+        scratch = t;
+        if (showMousePoint)
+        {
+            scratch.pointX[count] = drawPoint.x;
+            scratch.pointZ[count] = drawPoint.y;
+            scratch.pointWidth[count] = count > 0 ? t.pointWidth[count - 1] : 1.0f;
+            scratch.pointCount = count + 1;
+            scratch.closed = false;
+        }
+        uint64_t hash = TrackHash(scratch);
+        bool wantWalls = !dragging && !showMousePoint;
+        if (hash != previewHash || (wantWalls && !previewHasWalls))
+        {
+            TrackGen::Options opt;
+            opt.meshes = false;
+            opt.walls = wantWalls;
+            preview = Generate(scratch, opt);
+            previewHash = hash;
+            previewHasWalls = wantWalls;
+        }
+    }
+    if (frameRequested && canvasSize.x > 100.0f)
+    {
+        FrameView(t);
+        frameRequested = false;
+    }
+
+    // ---- reference image, under everything
+    if (t.referenceOpacity > 0.0f && ReferenceTexture(t))
+    {
+        V2 c[4];
+        ReferenceCorners(t, c);
+        ImU32 tint = IM_COL32(255, 255, 255, (int)(Clamp(t.referenceOpacity, 0.0f, 1.0f) * 255.0f));
+        dl->AddImageQuad(referenceTex, ToScreen(c[0]), ToScreen(c[1]), ToScreen(c[2]), ToScreen(c[3]),
+                         ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), tint);
+        if (mode == Mode::image)
+            dl->AddQuad(ToScreen(c[0]), ToScreen(c[1]), ToScreen(c[2]), ToScreen(c[3]), IM_COL32(255, 255, 255, 160), 1.5f);
+    }
+
+    // ---- grid: 1 m (or coarser when zoomed out) with a brighter line every 5
+    {
+        float step = 1.0f;
+        while (step * scale < 12.0f) step *= 5.0f;
+        V2 a = ToWorld(canvasPos), b = ToWorld(ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y));
+        for (float x = floorf(a.x / step) * step; x <= b.x; x += step)
+        {
+            bool major = fabsf(fmodf(roundf(x / step), 5.0f)) < 0.5f;
+            dl->AddLine(ToScreen({ x, a.y }), ToScreen({ x, b.y }), major ? IM_COL32(60, 64, 72, 255) : IM_COL32(42, 45, 50, 255));
+        }
+        for (float y = floorf(b.y / step) * step; y <= a.y; y += step)
+        {
+            bool major = fabsf(fmodf(roundf(y / step), 5.0f)) < 0.5f;
+            dl->AddLine(ToScreen({ a.x, y }), ToScreen({ b.x, y }), major ? IM_COL32(60, 64, 72, 255) : IM_COL32(42, 45, 50, 255));
+        }
+        dl->AddText(ImVec2(canvasPos.x + 6, canvasPos.y + canvasSize.y - 20), IM_COL32(150, 150, 150, 255), std::format("grid {:g} m", step).c_str());
+    }
+
+    // ---- generated layout
+    const Build* b = preview.get();
+    if (b && b->hasFloor)
+        dl->AddRect(ToScreen(b->floorMin), ToScreen(b->floorMax), IM_COL32(80, 90, 110, 255));
+    if (b && b->ok)
+    {
+        uint n = (uint)b->pts.size();
+        uint segs = b->cyclic ? n : n - 1;
+        for (uint i = 0; i < segs; i++)
+        {
+            uint j = (i + 1) % n;
+            V2 l0 = b->pts[i] + b->nors[i] * b->hws[i], r0 = b->pts[i] - b->nors[i] * b->hws[i];
+            V2 l1 = b->pts[j] + b->nors[j] * b->hws[j], r1 = b->pts[j] - b->nors[j] * b->hws[j];
+            dl->AddQuadFilled(ToScreen(l0), ToScreen(l1), ToScreen(r1), ToScreen(r0), IM_COL32(52, 62, 82, 255));
+        }
+        for (int side : { 1, -1 })
+            for (uint i = 0; i < segs; i++)
+            {
+                uint j = (i + 1) % n;
+                dl->AddLine(ToScreen(b->pts[i] + b->nors[i] * (side * b->hws[i])), ToScreen(b->pts[j] + b->nors[j] * (side * b->hws[j])), IM_COL32(255, 140, 15, 255), 2.0f);
+            }
+        for (uint i = 0; i < segs; i++)
+            dl->AddLine(ToScreen(b->pts[i]), ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
+
+        float wallPx = std::max(1.5f, t.borderWidth * scale);
+        for (const TrackGen::Polyline& w : b->walls)
+        {
+            std::vector<ImVec2> sp;
+            for (V2 p : w.pts) sp.push_back(ToScreen(p));
+            dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(235, 235, 225, 255), w.closed ? ImDrawFlags_Closed : 0, wallPx);
+        }
+        for (const TrackGen::Polyline& c : b->curbLines)
+        {
+            std::vector<ImVec2> sp;
+            for (V2 p : c.pts) sp.push_back(ToScreen(p));
+            dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(220, 40, 30, 255), 0, std::max(2.0f, t.curbWidth * scale));
+        }
+        for (const V3& d : b->discs)
+            dl->AddCircle(ToScreen({ d.x, d.y }), d.z * scale, IM_COL32(255, 110, 10, 255), 16, 1.5f);
+        if (b->hasStart)
+        {
+            V2 N = Left(b->startDir);
+            dl->AddLine(ToScreen(b->startPos + N * b->startHalfWidth), ToScreen(b->startPos - N * b->startHalfWidth), IM_COL32(90, 255, 120, 255), 3.0f);
+            dl->AddLine(ToScreen(b->startPos), ToScreen(b->startPos + b->startDir * 1.0f), IM_COL32(90, 255, 120, 255), 2.0f);
+        }
+        for (uint k = 0; k < (uint)b->checkpoints.size(); k++)
+        {
+            const Gate& g = b->checkpoints[k];
+            V2 N = Left(g.dir);
+            dl->AddLine(ToScreen(g.pos + N * g.halfWidth), ToScreen(g.pos - N * g.halfWidth), IM_COL32(80, 200, 255, 200), 2.0f);
+            dl->AddText(ToScreen(g.pos + N * (g.halfWidth + 0.2f)), IM_COL32(80, 200, 255, 255), std::format("{}", k + 1).c_str());
+        }
+        for (const JumpPreview& jp : b->jumps)
+        {
+            bool sel = (int)jp.index == selectedJump || (int)jp.index == hoverJump;
+            ImU32 col = sel ? IM_COL32(255, 230, 80, 255) : IM_COL32(200, 170, 60, 255);
+            dl->AddQuad(ToScreen(jp.corners[0]), ToScreen(jp.corners[1]), ToScreen(jp.corners[2]), ToScreen(jp.corners[3]), col, sel ? 3.0f : 2.0f);
+            dl->AddLine(ToScreen(jp.centre), ToScreen(jp.centre + jp.dir * 0.5f), col, 2.0f);
+        }
+        for (const Issue& is : b->issues)
+        {
+            ImVec2 sp = ToScreen(is.pos);
+            dl->AddCircle(sp, 10.0f, IM_COL32(255, 40, 40, 255), 16, 2.0f);
+            if (hovered && fabsf(io.MousePos.x - sp.x) < 10 && fabsf(io.MousePos.y - sp.y) < 10)
+                ImGui::SetTooltip("%s", is.text.c_str());
+        }
+    }
+
+    // ---- clicked polygon (the closing segment only once the loop is closed)
+    for (uint i = 0; i + 1 < count; i++)
+        dl->AddLine(ToScreen({ t.pointX[i], t.pointZ[i] }), ToScreen({ t.pointX[i + 1], t.pointZ[i + 1] }), IM_COL32(50, 200, 255, 200), 1.5f);
+    if (t.closed && count >= 3)
+        dl->AddLine(ToScreen({ t.pointX[count - 1], t.pointZ[count - 1] }), ToScreen({ t.pointX[0], t.pointZ[0] }), IM_COL32(50, 200, 255, 200), 1.5f);
+    if (showMousePoint && count > 0)
+        dl->AddLine(ToScreen({ t.pointX[count - 1], t.pointZ[count - 1] }), ToScreen(drawPoint), IM_COL32(50, 200, 255, 120), 1.5f);
+
+    // ---- hover
+    hoverPoint = -1;
+    hoverSegment = -1;
+    hoverJump = -1;
+    if (hovered && !panning)
+    {
+        float bestD = 81.0f;
+        for (uint i = 0; i < count; i++)
+        {
+            ImVec2 sp = ToScreen({ t.pointX[i], t.pointZ[i] });
+            float dx = sp.x - io.MousePos.x, dy = sp.y - io.MousePos.y;
+            if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; hoverPoint = (int)i; }
+        }
+        if (mode == Mode::edit && hoverPoint < 0 && count >= 2)
+        {
+            float bestS = 8.0f;
+            uint segsP = t.closed && count >= 3 ? count : count - 1;
+            for (uint i = 0; i < segsP; i++)
+            {
+                V2 a = { t.pointX[i], t.pointZ[i] }, c = { t.pointX[(i + 1) % count], t.pointZ[(i + 1) % count] };
+                V2 d = c - a;
+                float L2 = Dot(d, d);
+                if (L2 < 1e-12f) continue;
+                float u = Clamp(Dot(mouse - a, d) / L2, 0.05f, 0.95f);
+                V2 q = a + d * u;
+                float px = Length(q - mouse) * scale;
+                if (px < bestS) { bestS = px; hoverSegment = (int)i; hoverSegmentPoint = q; }
+            }
+        }
+        if (mode == Mode::jumps && b)
+            for (const JumpPreview& jp : b->jumps)
+            {
+                // inside the footprint (convex quad), or near its centre
+                bool in = true;
+                for (int k = 0; k < 4; k++)
+                    if (Cross(jp.corners[(k + 1) % 4] - jp.corners[k], mouse - jp.corners[k]) < 0.0f) { in = false; break; }
+                if (in || Length(jp.centre - mouse) * scale < 10.0f)
+                    hoverJump = (int)jp.index;
+            }
+    }
+
+    // ---- points
+    for (uint i = 0; i < count; i++)
+    {
+        ImVec2 sp = ToScreen({ t.pointX[i], t.pointZ[i] });
+        bool hot = (int)i == hoverPoint || (int)i == dragPoint || (i == 0 && nearFirst);
+        dl->AddCircleFilled(sp, hot ? 6.0f : 4.5f, i == 0 ? IM_COL32(90, 255, 120, 255) : IM_COL32(50, 200, 255, 255));
+        if (fabsf(t.pointWidth[i] - 1.0f) > 1e-3f)
+            dl->AddText(ImVec2(sp.x + 7, sp.y - 7), IM_COL32(180, 220, 255, 255), std::format("{:.2f}x", t.pointWidth[i]).c_str());
+    }
+    if (hoverSegment >= 0)
+        dl->AddCircle(ToScreen(hoverSegmentPoint), 5.0f, IM_COL32(50, 200, 255, 200), 12, 1.5f);
+    if (showMousePoint)
+        dl->AddCircle(ToScreen(drawPoint), 5.0f, IM_COL32(50, 200, 255, 255), 12, 1.5f);
+
+    // ---- view: wheel zooms around the mouse, MMB / RMB drag pans
+    if (hovered && io.MouseWheel != 0.0f && !(io.KeyShift && hoverPoint >= 0) && !(mode == Mode::image && (io.KeyShift || io.KeyCtrl)))
+    {
+        V2 before = mouse;
+        scale = Clamp(scale * powf(1.15f, io.MouseWheel), 2.0f, 2000.0f);
+        V2 after = ToWorld(io.MousePos);
+        viewCenter = viewCenter + (before - after);
+    }
+    bool rmbDragged = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f);
+    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || (rmbDragged && !panning && ImGui::IsMouseDown(ImGuiMouseButton_Right))))
+        panning = true;
+    if (panning)
+    {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) || ImGui::IsMouseDown(ImGuiMouseButton_Right))
+            viewCenter = viewCenter + V2{ -io.MouseDelta.x / scale, io.MouseDelta.y / scale };
+        else
+            panning = false;
+    }
+    bool rmbClick = hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !rmbDragged && !panning;
+
+    // ---- editing
+    auto finishDrawing = [&](bool close)
+    {
+        if (close && count >= 3)
+        {
+            PushUndo(t);
+            t.closed = true;
+        }
+        mode = Mode::edit;
+    };
+    switch (mode)
+    {
+    case Mode::draw:
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            if (nearFirst)
+                finishDrawing(true);
+            else if (count < TRACK_MAX_POINTS)
+            {
+                PushUndo(t);
+                TrackInsertPoint(t, count, drawPoint, count > 0 ? t.pointWidth[count - 1] : 1.0f);
+                t.closed = false;
+            }
+        }
+        if (rmbClick || (focused && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter))))
+            finishDrawing(true);
+        if (focused && ImGui::IsKeyPressed(ImGuiKey_Backspace) && count > 0)
+        {
+            PushUndo(t);
+            TrackDeletePoint(t, count - 1);
+        }
+        if (escapeRequested)
+            finishDrawing(false);
+        break;
+
+    case Mode::edit:
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            if (hoverPoint >= 0)
+            {
+                PushUndo(t);
+                dragPoint = hoverPoint;
+            }
+            else if (hoverSegment >= 0 && count < TRACK_MAX_POINTS)
+            {
+                PushUndo(t);
+                uint at = (uint)hoverSegment + 1;
+                float w = 0.5f * (t.pointWidth[hoverSegment] + t.pointWidth[(hoverSegment + 1) % count]);
+                TrackInsertPoint(t, at, hoverSegmentPoint, w);
+                dragPoint = (int)at;
+            }
+        }
+        if (dragPoint >= 0)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && dragPoint < (int)t.pointCount)
+            {
+                V2 p = mouse;
+                if (io.KeyCtrl)   // snap to 10 cm
+                    p = { roundf(p.x * 10.0f) / 10.0f, roundf(p.y * 10.0f) / 10.0f };
+                t.pointX[dragPoint] = p.x;
+                t.pointZ[dragPoint] = p.y;
+            }
+            else
+                dragPoint = -1;
+        }
+        if (hoverPoint >= 0 && dragPoint < 0)
+        {
+            if (rmbClick || (focused && ImGui::IsKeyPressed(ImGuiKey_Delete)))
+            {
+                PushUndo(t);
+                TrackDeletePoint(t, (uint)hoverPoint);
+                hoverPoint = -1;
+            }
+            else if (hovered && io.KeyShift && io.MouseWheel != 0.0f)
+                t.pointWidth[hoverPoint] = Clamp(t.pointWidth[hoverPoint] + 0.05f * io.MouseWheel, 0.3f, 3.0f);
+        }
+        break;
+
+    case Mode::jumps:
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && b && b->ok)
+        {
+            if (hoverJump >= 0)
+            {
+                PushUndo(t);
+                selectedJump = hoverJump;
+                dragJump = hoverJump;
+            }
+            else if (t.jumpCount < TRACK_MAX_JUMPS)
+            {
+                PushUndo(t);
+                uint j = t.jumpCount++;
+                Components::TrackSetJumpDefaults(t, j);
+                t.jumpDistance[j] = NearestArc(*b, mouse);
+                selectedJump = (int)j;
+                dragJump = (int)j;
+            }
+        }
+        if (dragJump >= 0)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && dragJump < (int)t.jumpCount && b && b->ok)
+                t.jumpDistance[dragJump] = NearestArc(*b, mouse);
+            else
+                dragJump = -1;
+        }
+        if (rmbClick && hoverJump >= 0)
+        {
+            PushUndo(t);
+            TrackDeleteJump(t, (uint)hoverJump);
+            selectedJump = -1;
+            hoverJump = -1;
+        }
+        break;
+
+    case Mode::image:
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            dragImage = true;
+            dragImageOffset = V2{ t.referenceX, t.referenceZ } - mouse;
+        }
+        if (dragImage)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                t.referenceX = mouse.x + dragImageOffset.x;
+                t.referenceZ = mouse.y + dragImageOffset.y;
+            }
+            else
+                dragImage = false;
+        }
+        if (hovered && io.MouseWheel != 0.0f)
+        {
+            if (io.KeyShift)
+            {
+                // scale around the mouse
+                float f = powf(1.05f, io.MouseWheel);
+                V2 c = V2{ t.referenceX, t.referenceZ };
+                c = mouse + (c - mouse) * f;
+                t.referenceX = c.x;
+                t.referenceZ = c.y;
+                t.referenceSize = Clamp(t.referenceSize * f, 0.1f, 10000.0f);
+            }
+            else if (io.KeyCtrl)
+                t.referenceRotation += io.MouseWheel * (io.KeyAlt ? 0.25f : 2.0f);
+        }
+        break;
+    }
+    escapeRequested = false;
+
+    if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z))
+        PopUndo(t);
+
+    if (Systems::TrackBuilder::instance)
+        Systems::TrackBuilder::instance->interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+
+    dl->PopClipRect();
+}
+
+// =================================================================================================
+//  Property window
+// =================================================================================================
+namespace Components
+{
+    static void TrackPropertyDraw(char* p)
+    {
+        Track& t = *(Track*)p;
+        World::Entity ent = editorState.selectedObject;
+        bool isSelected = ent.IsValid() && ent.Has<Track>() && &ent.Get<Track>() == &t;
+
+        if (isSelected)
+        {
+            if (ImGui::Button("Open track editor"))
+                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
+            ImGui::SameLine();
+            if (ImGui::Button("Rebuild") && Systems::TrackBuilder::instance)
+                Systems::TrackBuilder::instance->RequestRebuild(ent);
+            if (Systems::TrackBuilder::instance)
+                if (auto* rec = Systems::TrackBuilder::instance->Find(ent); rec && rec->build)
+                    ImGui::TextDisabled("%s", rec->build->message.c_str());
+        }
+        ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
+        ImGui::Checkbox("closed loop", &t.closed);
+
+        auto combo = [](const char* label, uint& v, const char* items)
+        {
+            int i = (int)v;
+            if (ImGui::Combo(label, &i, items))
+                v = (uint)i;
+        };
+
+        if (ImGui::CollapsingHeader("Road", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::DragFloat("track width", &t.trackWidth, 0.01f, 0.3f, 20.0f, "%.2f m");
+            ImGui::Checkbox("auto round corners", &t.autoCorners);
+            ImGui::SetItemTooltip("Round every clicked corner (hairpins included) with an arc large enough that the road never folds.");
+            ImGui::DragFloat("min corner radius", &t.cornerRadius, 0.01f, 0.1f, 50.0f, "%.2f m");
+            ImGui::SetItemTooltip("Centerline radius of the corners, raised to half width + border + clearance when smaller.");
+            ImGui::DragFloat("sample step", &t.step, 0.005f, 0.05f, 2.0f, "%.3f m");
+            ImGui::DragFloat("road height", &t.roadHeight, 0.0005f, 0.0f, 0.1f, "%.4f m");
+            ImGui::DragFloat("UV tile", &t.uvTile, 0.01f, 0.01f, 20.0f, "%.2f m");
+            ImGui::DragFloat("section length", &t.sectionLength, 0.1f, 1.0f, 100.0f, "%.1f m");
+            ImGui::SetItemTooltip("Road and border meshes are cut every this many metres.");
+        }
+        if (ImGui::CollapsingHeader("Borders and walls", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            combo("border", t.borderType, "Batten\0Rope\0None\0");
+            ImGui::DragFloat("border width", &t.borderWidth, 0.001f, 0.005f, 1.0f, "%.3f m");
+            ImGui::DragFloat("border height", &t.borderHeight, 0.001f, 0.005f, 1.0f, "%.3f m");
+            combo("walls", t.wallMode, "Follow road\0Shared cells\0");
+            ImGui::SetItemTooltip("Follow road: a border on both road edges.\nShared cells: flood fill around the track, walls on the outer limit and shared walls where different parts of the track meet.");
+            if (t.wallMode == TrackGen::wallCells)
+            {
+                ImGui::DragFloat("wall distance", &t.wallDistance, 0.01f, 0.0f, 10.0f, "%.2f m");
+                ImGui::SetItemTooltip("Maximum free space between the road edge and a wall. Shared walls sit half-way where parts are closer.");
+                ImGui::DragFloat("divider angle", &t.wallAngle, 0.5f, 60.0f, 179.0f, "%.1f deg");
+                ImGui::SetItemTooltip("Inside a bend turning more than this, the two legs get a divider wall up to the centre of the bend.");
+                ImGui::DragFloat("wall resolution", &t.wallResolution, 0.001f, 0.005f, 0.25f, "%.3f m");
+                int smooth = (int)t.wallSmooth;
+                if (ImGui::SliderInt("wall smoothing", &smooth, 0, 50))
+                    t.wallSmooth = (uint)smooth;
+            }
+            ImGui::DragFloat("clearance", &t.clearance, 0.005f, 0.0f, 2.0f, "%.3f m");
+        }
+        if (ImGui::CollapsingHeader("Curbs"))
+        {
+            ImGui::Checkbox("curbs", &t.curbs);
+            combo("curb style", t.curbStyle, "Red/white stripes\0Marker discs\0");
+            ImGui::DragFloat("below radius", &t.curbRadius, 0.01f, 0.2f, 50.0f, "%.2f m");
+            ImGui::SetItemTooltip("Corners tighter than this radius get an inner curb.");
+            ImGui::DragFloat("extend", &t.curbExtend, 0.01f, 0.0f, 10.0f, "%.2f m");
+            if (t.curbStyle == TrackGen::curbStripes)
+            {
+                ImGui::DragFloat("curb width", &t.curbWidth, 0.005f, 0.02f, 2.0f, "%.3f m");
+                ImGui::DragFloat("curb height", &t.curbHeight, 0.001f, 0.001f, 0.2f, "%.3f m");
+                ImGui::DragFloat("stripe length", &t.curbStripe, 0.005f, 0.02f, 2.0f, "%.3f m");
+            }
+            else
+            {
+                ImGui::DragFloat("disc diameter", &t.discDiameter, 0.005f, 0.05f, 2.0f, "%.3f m");
+                ImGui::DragFloat("disc height", &t.discHeight, 0.001f, 0.002f, 0.2f, "%.3f m");
+                ImGui::DragFloat("disc top diameter", &t.discTopDiameter, 0.001f, 0.002f, 0.5f, "%.3f m");
+                ImGui::DragFloat("disc gap", &t.discGap, 0.005f, -0.5f, 1.0f, "%.3f m");
+                ImGui::SetItemTooltip("Edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping).");
+                ImGui::DragFloat("disc overhang", &t.discOffset, 0.005f, -1.0f, 1.0f, "%.3f m");
+                ImGui::SetItemTooltip("Outer disc edge relative to the inner track limit (0 = flush, positive = sticks out).");
+                int segs = (int)t.discSegments;
+                if (ImGui::SliderInt("disc segments", &segs, 6, 64))
+                    t.discSegments = (uint)segs;
+            }
+        }
+        if (ImGui::CollapsingHeader("Floor, start line, checkpoints, physics"))
+        {
+            ImGui::Checkbox("floor carpet", &t.floorCarpet);
+            ImGui::DragFloat("floor margin", &t.floorMargin, 0.05f, 0.0f, 50.0f, "%.2f m");
+            ImGui::Checkbox("start line", &t.startLine);
+            ImGui::SetItemTooltip("A white line at the first point, and the lap timer's gate.");
+            ImGui::Checkbox("checkpoints", &t.checkpoints);
+            ImGui::SetItemTooltip("Checkpoint gates along the track: a lap only counts when the car went through all of them, in order.");
+            ImGui::DragFloat("checkpoint spacing", &t.checkpointSpacing, 0.1f, 1.0f, 1000.0f, "%.1f m");
+            ImGui::Checkbox("colliders", &t.colliders);
+            ImGui::DragFloat("friction", &t.friction, 0.01f, 0.0f, 2.0f, "%.2f");
+        }
+        if (ImGui::CollapsingHeader("Jumps"))
+        {
+            for (uint j = 0; j < t.jumpCount; j++)
+            {
+                char label[64];
+                snprintf(label, sizeof(label), "Jump %u", j);
+                if (ImGui::TreeNode(label))
+                {
+                    TrackDrawJumpParams(t, j);
+                    if (ImGui::Button("delete"))
+                    {
+                        TrackDeleteJump(t, j);
+                        ImGui::TreePop();
+                        break;
+                    }
+                    ImGui::TreePop();
+                }
+            }
+            if (t.jumpCount < TRACK_MAX_JUMPS && ImGui::Button("add jump"))
+            {
+                uint j = t.jumpCount++;
+                TrackSetJumpDefaults(t, j);
+            }
+        }
+        if (ImGui::CollapsingHeader("Materials"))
+        {
+            Handle<Material>* mats[TrackGen::matCount] = { &t.roadMaterial, &t.floorMaterial, &t.borderMaterial, &t.ropeMaterial,
+                                                           &t.curbRedMaterial, &t.curbWhiteMaterial, &t.discMaterial, &t.tapeMaterial };
+            for (uint m = 0; m < TrackGen::matCount; m++)
+            {
+                ImGui::PushID((int)m);
+                ImGui::TextDisabled("%s", TrackGen::materialNames[m]);
+                UIHelpers::DrawHandle(*(EntityBase*)mats[m], Material::mask);
+                ImGui::PopID();
+            }
+        }
+    }
+}
+
+// =================================================================================================
+//  3D gizmo: the selected track's points in the viewport (called by Editor.h's Guizmo window)
+//  LMB drag a point to move it on the track's ground plane, drag a segment to insert one,
+//  RMB or Del on a point deletes it. Shares the 2D editor's undo.
+// =================================================================================================
+struct TrackGizmo3D
+{
+    int hoverPoint = -1;
+    int dragPoint = -1;
+    int hoverSegment = -1;
+    TrackGen::V2 hoverSegmentPoint;
+    World::Entity dragTrack = entityInvalid;
+
+    void Update(World::Entity ent, bool imguizmoOver)
+    {
+        using namespace TrackGen;
+        Components::Track& t = ent.Get<Components::Track>();
+        ImGuiIO& io = ImGui::GetIO();
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+
+        float4x4 W = ComputeWorldMatrix(ent);
+        float4x4 invW = inverse(W);
+        float4x4 viewProj = mul(inverse(editorState.cameraView), editorState.cameraProj);
+        ImVec2 disp = io.DisplaySize;
+        auto toWorld = [&](V2 p, float h) { float4 w = mul(float4(p.x, h, p.y, 1.0f), W); return float3(w.xyz); };
+        auto W2S = [&](float3 p, ImVec2& out) -> bool
+        {
+            float4 cp = mul(float4(p, 1.0f), viewProj);
+            float w = (float)cp.w;
+            if (w <= 1e-4f) return false;
+            out = ImVec2(((float)cp.x / w * 0.5f + 0.5f) * disp.x, (1.0f - ((float)cp.y / w * 0.5f + 0.5f)) * disp.y);
+            return true;
+        };
+        auto line = [&](V2 a, V2 b, float h, ImU32 col, float thick)
+        {
+            ImVec2 sa, sb;
+            if (W2S(toWorld(a, h), sa) && W2S(toWorld(b, h), sb))
+                dl->AddLine(sa, sb, col, thick);
+        };
+
+        // the last built layout: road edges
+        float h = t.roadHeight + 0.01f;
+        if (Systems::TrackBuilder::instance)
+            if (auto* rec = Systems::TrackBuilder::instance->Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
+            {
+                const Build& b = *rec->build;
+                uint n = (uint)b.pts.size();
+                uint segs = b.cyclic ? n : n - 1;
+                for (int side : { 1, -1 })
+                    for (uint i = 0; i < segs; i++)
+                    {
+                        uint j = (i + 1) % n;
+                        line(b.pts[i] + b.nors[i] * (side * b.hws[i]), b.pts[j] + b.nors[j] * (side * b.hws[j]), h, IM_COL32(255, 140, 15, 160), 1.5f);
+                    }
+            }
+
+        // clicked polygon and points
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        auto P = [&](uint i) { return V2{ t.pointX[i], t.pointZ[i] }; };
+        for (uint i = 0; i + 1 < count; i++)
+            line(P(i), P(i + 1), h, IM_COL32(50, 200, 255, 220), 2.0f);
+        if (t.closed && count >= 3)
+            line(P(count - 1), P(0), h, IM_COL32(50, 200, 255, 220), 2.0f);
+
+        // the mouse on the track's ground plane
+        bool overUI = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) || ImGui::IsAnyItemActive();
+        bool hit = false;
+        V2 mouseLocal;
+        {
+            float nx = io.MousePos.x / disp.x * 2.0f - 1.0f;
+            float ny = 1.0f - io.MousePos.y / disp.y * 2.0f;
+            float4 q = mul(float4(nx, ny, 0.5f, 1.0f), inverse(viewProj));
+            float3 far3 = float3(q.xyz) / (float)q.w;
+            float3 cam = editorState.cameraView[3].xyz;
+            float3 dir = normalize(far3 - cam);
+            float3 n = normalize(W[1].xyz);
+            float denom = (float)dot(dir, n);
+            if (fabsf(denom) > 1e-6f)
+            {
+                float d = (float)dot(W[3].xyz - cam, n) / denom;
+                if (d > 0.0f)
+                {
+                    float3 world = cam + dir * d;
+                    float4 local = mul(float4(world, 1.0f), invW);
+                    mouseLocal = { (float)local.x, (float)local.z };
+                    hit = true;
+                }
+            }
+        }
+
+        hoverPoint = -1;
+        hoverSegment = -1;
+        if (!overUI && !imguizmoOver && dragPoint < 0)
+        {
+            float best = 100.0f;    // 10 px
+            for (uint i = 0; i < count; i++)
+            {
+                ImVec2 s;
+                if (!W2S(toWorld(P(i), h), s)) continue;
+                float dx = s.x - io.MousePos.x, dy = s.y - io.MousePos.y;
+                if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hoverPoint = (int)i; }
+            }
+            if (hoverPoint < 0 && hit && count >= 2)
+            {
+                float bestS = 8.0f;
+                uint segsP = t.closed && count >= 3 ? count : count - 1;
+                for (uint i = 0; i < segsP; i++)
+                {
+                    ImVec2 sa, sb;
+                    if (!W2S(toWorld(P(i), h), sa) || !W2S(toWorld(P((i + 1) % count), h), sb)) continue;
+                    float ex = sb.x - sa.x, ey = sb.y - sa.y;
+                    float L2 = ex * ex + ey * ey;
+                    if (L2 < 1.0f) continue;
+                    float u = Clamp(((io.MousePos.x - sa.x) * ex + (io.MousePos.y - sa.y) * ey) / L2, 0.05f, 0.95f);
+                    float px = sa.x + ex * u - io.MousePos.x, py = sa.y + ey * u - io.MousePos.y;
+                    float dpx = sqrtf(px * px + py * py);
+                    if (dpx < bestS) { bestS = dpx; hoverSegment = (int)i; hoverSegmentPoint = mouseLocal; }
+                }
+            }
+        }
+
+        for (uint i = 0; i < count; i++)
+        {
+            ImVec2 s;
+            if (!W2S(toWorld(P(i), h), s)) continue;
+            bool hot = (int)i == hoverPoint || (int)i == dragPoint;
+            dl->AddCircleFilled(s, hot ? 7.0f : 5.0f, i == 0 ? IM_COL32(90, 255, 120, 255) : IM_COL32(50, 200, 255, 255));
+            dl->AddCircle(s, hot ? 7.0f : 5.0f, IM_COL32(0, 0, 0, 200), 12, 1.0f);
+        }
+        if (hoverSegment >= 0)
+        {
+            ImVec2 s;
+            if (W2S(toWorld(hoverSegmentPoint, h), s))
+                dl->AddCircle(s, 6.0f, IM_COL32(50, 200, 255, 220), 12, 2.0f);
+        }
+
+        // editing
+        if (!overUI && !imguizmoOver && dragPoint < 0)
+        {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                if (hoverPoint >= 0)
+                {
+                    trackEditorWindow.PushUndo(t);
+                    dragPoint = hoverPoint;
+                    dragTrack = ent;
+                }
+                else if (hoverSegment >= 0 && count < TRACK_MAX_POINTS)
+                {
+                    trackEditorWindow.PushUndo(t);
+                    uint at = (uint)hoverSegment + 1;
+                    TrackInsertPoint(t, at, hoverSegmentPoint, 0.5f * (t.pointWidth[hoverSegment] + t.pointWidth[(hoverSegment + 1) % count]));
+                    dragPoint = (int)at;
+                    dragTrack = ent;
+                }
+            }
+            else if (hoverPoint >= 0 && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Delete)))
+            {
+                trackEditorWindow.PushUndo(t);
+                TrackDeletePoint(t, (uint)hoverPoint);
+                hoverPoint = -1;
+            }
+        }
+        if (dragPoint >= 0)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && dragTrack == ent && dragPoint < (int)t.pointCount)
+            {
+                if (hit)
+                {
+                    V2 p = mouseLocal;
+                    if (io.KeyCtrl)   // snap to 10 cm
+                        p = { roundf(p.x * 10.0f) / 10.0f, roundf(p.y * 10.0f) / 10.0f };
+                    t.pointX[dragPoint] = p.x;
+                    t.pointZ[dragPoint] = p.y;
+                }
+            }
+            else
+            {
+                dragPoint = -1;
+                dragTrack = entityInvalid;
+            }
+        }
+
+        // keep the click (and the drag) away from the editor camera, which rotates on LMB
+        if (hoverPoint >= 0 || hoverSegment >= 0 || dragPoint >= 0)
+            ImGui::SetNextFrameWantCaptureMouse(true);
+        if (Systems::TrackBuilder::instance)
+            Systems::TrackBuilder::instance->interacting3D = dragPoint >= 0;
+    }
+};
+TrackGizmo3D trackGizmo3D;
+
+// =================================================================================================
+//  Gym: new entity, property window
+// =================================================================================================
+static Components::Handle<Components::Shader> MakeDefaultMeshShader()
+{
+    World::Entity shaderEnt;
+    shaderEnt.Make(Components::Shader::mask);
+    auto& sh = shaderEnt.Get<Components::Shader>();
+    sh.id = AssetLibrary::instance->Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+    strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
+    return Components::Handle<Components::Shader>{ shaderEnt };
+}
+
+static World::Entity MakeGym()
+{
+    World::Entity ent;
+    ent.Make(Components::Gym::mask | Components::Transform::mask, "Gym");
+    auto& tr = ent.Get<Components::Transform>();
+    tr.position = float3(0.0f, 0.0f, 0.0f);
+    tr.rotation = quaternion::identity();
+    tr.scale = float3(1.0f, 1.0f, 1.0f);
+    tr.version = 0;
+
+    Components::Handle<Components::Shader> shader = MakeDefaultMeshShader();
+    // the add-on's colours (linear), in TrackGen::GymMaterial order
+    struct Def { const char* name; float3 color; float roughness; };
+    const Def defs[TrackGen::gymMatCount] =
+    {
+        { "Gym Floor", float3(0.10f, 0.42f, 0.32f), 0.5f },
+        { "Gym Wall", float3(0.86f, 0.86f, 0.84f), 0.9f },
+        { "Gym Ceiling", float3(0.78f, 0.78f, 0.76f), 0.9f },
+        { "Gym Beam", float3(0.55f, 0.55f, 0.55f), 0.7f },
+        { "Gym Frame", float3(0.06f, 0.06f, 0.06f), 0.5f },
+        { "Gym Glass", float3(0.55f, 0.75f, 0.70f), 0.05f },
+        { "Gym Line White", float3(0.95f, 0.95f, 0.95f), 0.5f },
+        { "Gym Line Blue", float3(0.15f, 0.45f, 0.95f), 0.5f },
+        { "Gym Line Red", float3(0.85f, 0.10f, 0.10f), 0.5f },
+        { "Gym Line Black", float3(0.03f, 0.03f, 0.03f), 0.5f },
+        { "Gym Wood", float3(0.62f, 0.45f, 0.28f), 0.6f },
+        { "Gym Board", float3(0.95f, 0.95f, 0.95f), 0.3f },
+        { "Gym Metal", float3(0.25f, 0.25f, 0.27f), 0.4f },
+        { "Gym Ring", float3(0.95f, 0.35f, 0.05f), 0.5f },
+        { "Gym Door", float3(0.50f, 0.52f, 0.55f), 0.5f },
+        { "Gym Net", float3(0.92f, 0.92f, 0.90f), 0.9f },
+        { "Gym Light", float3(1.0f, 1.0f, 0.95f), 0.5f },
+    };
+    Components::Handle<Components::Material> mats[TrackGen::gymMatCount];
+    for (uint i = 0; i < TrackGen::gymMatCount; i++)
+        mats[i] = MakeTrackMaterial(defs[i].name, shader, defs[i].color, defs[i].roughness, 0.0f);
+    {
+        // glass and net: see-through, and out of the ray tracing scene so the sun reaches the floor
+        auto& glass = mats[TrackGen::gymGlass].Get();
+        glass.geometryOpacity = 0.3f;
+        glass.geometryThinWalled = true;
+        glass.transmissionWeight = 1.0f;
+        glass.noRayTracing = true;
+        auto& net = mats[TrackGen::gymNet].Get();
+        net.geometryOpacity = 0.35f;
+        net.doubleSided = true;
+        net.noRayTracing = true;
+        auto& metal = mats[TrackGen::gymMetal].Get();
+        metal.baseMetalness = 1.0f;
+        auto& light = mats[TrackGen::gymLight].Get();
+        light.emissionLuminance = 2000.0f;
+        light.emissionColor = float3(1.0f, 0.97f, 0.90f);
+    }
+
+    auto& g = ent.Get<Components::Gym>();
+    Components::GymSetDefaults(g);
+    Components::Handle<Components::Material>* slots = GymMaterials(g);
+    for (uint i = 0; i < TrackGen::gymMatCount; i++)
+        slots[i] = mats[i];
+    return ent;
+}
+
+// Sizes the gym to the track's bounds plus a margin, and centres it on the track (same rotation).
+static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, float margin)
+{
+    TrackGen::V2 mn, mx;
+    if (!Systems::TrackBuilder::instance || !Systems::TrackBuilder::instance->TrackBounds(trackEnt, mn, mx))
+        return false;
+    auto& g = gymEnt.Get<Components::Gym>();
+    g.length = (mx.x - mn.x) + 2.0f * margin;
+    g.width = (mx.y - mn.y) + 2.0f * margin;
+    float4x4 trackWorld = ComputeWorldMatrix(trackEnt);
+    float4 centre = mul(float4(0.5f * (mn.x + mx.x), 0.0f, 0.5f * (mn.y + mx.y), 1.0f), trackWorld);
+    auto& tr = gymEnt.Get<Components::Transform>();
+    tr.position = float3(centre.xyz);
+    tr.rotation = trackEnt.Get<Components::Transform>().rotation;
+    tr.version++;
+    gymEnt.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;
+    return true;
+}
+
+namespace Components
+{
+    static void GymPropertyDraw(char* p)
+    {
+        Gym& g = *(Gym*)p;
+        World::Entity ent = editorState.selectedObject;
+        bool isSelected = ent.IsValid() && ent.Has<Gym>() && &ent.Get<Gym>() == &g;
+
+        if (isSelected)
+        {
+            static float margin = 1.5f;
+            World::Entity track = trackEditorWindow.target;
+            if (!track.IsValid() || !track.Has<Track>())
+            {
+                uint q = World::instance->Query(Track::mask | Transform::mask, 0, true);
+                track = World::instance->frameQueries[q].empty() ? World::Entity(entityInvalid) : World::Entity(World::instance->frameQueries[q][0]);
+            }
+            ImGui::BeginDisabled(!track.IsValid());
+            if (ImGui::Button("Fit around track"))
+                FitGymAroundTrack(ent, track, margin);
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Centre the gym on the track (the one in the Track Editor, else the first one) and size it to its bounds plus the margin.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(80.0f);
+            ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
+            ImGui::SameLine();
+            if (ImGui::Button("Rebuild") && Systems::TrackBuilder::instance)
+                Systems::TrackBuilder::instance->RequestRebuild(ent, true);
+            if (Systems::TrackBuilder::instance)
+                if (auto* rec = Systems::TrackBuilder::instance->Find(ent, true); rec && rec->build)
+                    ImGui::TextDisabled("%s", rec->build->message.c_str());
+        }
+
+        auto combo = [](const char* label, uint& v, const char* items)
+        {
+            int i = (int)v;
+            if (ImGui::Combo(label, &i, items))
+                v = (uint)i;
+        };
+        if (ImGui::CollapsingHeader("Hall", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::DragFloat("length", &g.length, 0.05f, 4.0f, 200.0f, "%.2f m");
+            ImGui::SetItemTooltip("Along the gym's local X.");
+            ImGui::DragFloat("width", &g.width, 0.05f, 4.0f, 200.0f, "%.2f m");
+            ImGui::SetItemTooltip("Along the gym's local Z.");
+            ImGui::DragFloat("height", &g.height, 0.05f, 2.5f, 50.0f, "%.2f m");
+            ImGui::DragFloat("wall thickness", &g.wallThickness, 0.01f, 0.02f, 2.0f, "%.2f m");
+            combo("windows", g.windowSide, "+Z wall\0-Z wall\0Both\0None\0");
+            ImGui::DragFloat("window bottom", &g.windowBottom, 0.05f, 0.2f, 50.0f, "%.2f m");
+            ImGui::DragFloat("window top", &g.windowTop, 0.05f, 0.5f, 50.0f, "%.2f m");
+            ImGui::DragFloat("pane width", &g.paneWidth, 0.05f, 0.5f, 20.0f, "%.2f m");
+            ImGui::Checkbox("doors", &g.doors);
+            ImGui::Checkbox("colliders", &g.colliders);
+        }
+        if (ImGui::CollapsingHeader("Equipment", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::Checkbox("court lines", &g.lines);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(100.0f);
+            ImGui::DragFloat("line width", &g.lineWidth, 0.001f, 0.01f, 0.5f, "%.3f m");
+            ImGui::Checkbox("end wall hoops", &g.hoops);
+            ImGui::SameLine();
+            ImGui::Checkbox("side wall hoops", &g.sideHoops);
+            ImGui::Checkbox("handball goals", &g.handballGoals);
+            ImGui::Checkbox("benches", &g.benches);
+            int benches = (int)g.benchesPerWall;
+            if (ImGui::SliderInt("benches per wall", &benches, 0, 20))
+                g.benchesPerWall = (uint)benches;
+        }
+        if (ImGui::CollapsingHeader("Ceiling and lights", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::Checkbox("ceiling", &g.ceiling);
+            ImGui::SetItemTooltip("Ceiling, beams and light fixtures.");
+            ImGui::DragFloat("beam spacing", &g.beamSpacing, 0.05f, 1.0f, 50.0f, "%.2f m");
+            ImGui::Checkbox("point lights", &g.lamps);
+            ImGui::SetItemTooltip("A point light just under every ceiling fixture.");
+            ImGui::DragFloat("point light power", &g.lampPower, 1.0f, 0.0f, 100000.0f, "%.0f W");
+            ImGui::Checkbox("sun", &g.sun);
+            ImGui::SetItemTooltip("A directional light through the window band.\nThe FIRST directional light of the scene also drives the sky: leave this off when the scene has its own sun.");
+            ImGui::DragFloat("sun strength", &g.sunStrength, 0.05f, 0.0f, 1000.0f, "%.2f");
+            ImGui::DragFloat("sun elevation", &g.sunElevation, 0.25f, 1.0f, 89.0f, "%.1f deg");
+            ImGui::DragFloat("sun angle along wall", &g.sunAzimuth, 0.25f, -80.0f, 80.0f, "%.1f deg");
+        }
+        if (ImGui::CollapsingHeader("Materials"))
+        {
+            Handle<Material>* mats = &g.floorMaterial;
+            for (uint m = 0; m < TrackGen::gymMatCount; m++)
+            {
+                ImGui::PushID((int)m);
+                ImGui::TextDisabled("%s", TrackGen::gymMaterialNames[m]);
+                UIHelpers::DrawHandle(*(EntityBase*)&mats[m], Material::mask);
+                ImGui::PopID();
+            }
+        }
+    }
+}

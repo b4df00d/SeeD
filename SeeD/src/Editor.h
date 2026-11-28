@@ -2230,6 +2230,12 @@ void InitComponentData(World::Entity ent, const ComponentInfo& info)
         ent.Get<Components::FollowCamera>() = Components::FollowCamera();
     if (info.mask == Components::StartLine::mask)
         ent.Get<Components::StartLine>() = Components::StartLine();
+    if (info.mask == Components::Track::mask)
+        Components::TrackSetDefaults(ent.Get<Components::Track>());
+    if (info.mask == Components::Gym::mask)
+        Components::GymSetDefaults(ent.Get<Components::Gym>());
+    if (info.mask == Components::Checkpoint::mask)
+        ent.Get<Components::Checkpoint>() = Components::Checkpoint();
 }
 
 // "new Entity": every component of the new entity except the ones Make itself fills
@@ -3015,9 +3021,9 @@ public:
                                 }
                             }
                         }
-
-                        ImGui::PopID();
                     }
+                    // outside "if (isopen)": a collapsed component pushed its id too
+                    ImGui::PopID();
                 }
             }
 
@@ -3297,8 +3303,13 @@ public:
             DrawVolumeGizmo(editorState.selectedObject);
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::FogVolume>())
             DrawFogVolumeGizmo(editorState.selectedObject);
-        if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::StartLine>())
+        if (editorState.selectedObject.IsValid() && (editorState.selectedObject.Has<Components::StartLine>() || editorState.selectedObject.Has<Components::Checkpoint>()))
             StartLineGizmo(editorState.selectedObject, [&](float3 a, float3 b, ImU32 col) { DrawWorldLine(a, b, col); });
+        // the selected track's points, editable in the viewport (Track.h)
+        if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Track>())
+            trackGizmo3D.Update(editorState.selectedObject, ImGuizmo::IsOver());
+        else if (Systems::TrackBuilder::instance)
+            Systems::TrackBuilder::instance->interacting3D = false;
     }
 };
 Guizmo guizmo;
@@ -3645,6 +3656,21 @@ public:
                         editorState.dirtyHierarchy = true;
                     }
                     ImGui::SetItemTooltip("Lap start/finish gate: drive through it along its local +Z (the arrow) while playing.\nThe lap timer HUD shows up in play mode.");
+                    if (ImGui::MenuItem("Track"))
+                    {
+                        World::Entity track = MakeTrack();
+                        editorState.selectedObject = track;
+                        editorState.dirtyHierarchy = true;
+                        trackEditorWindow.Edit(track, TrackEditorWindow::Mode::draw);
+                    }
+                    ImGui::SetItemTooltip("RC track generator: draw the centerline in the Track Editor, the road, walls, curbs,\nfloor, jumps, colliders and lap timer gate are generated around it (Track.h).");
+                    if (ImGui::MenuItem("Gym"))
+                    {
+                        World::Entity gym = MakeGym();
+                        editorState.selectedObject = gym;
+                        editorState.dirtyHierarchy = true;
+                    }
+                    ImGui::SetItemTooltip("A school sports hall (walls, windows, court lines, hoops, goals, benches, ceiling and lights)\nto put around a track: its property window has \"Fit around track\" (Track.h).");
                     if (ImGui::MenuItem("Terrain"))
                     {
                         World::Entity ent;

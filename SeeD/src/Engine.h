@@ -22,6 +22,7 @@ public:
     Systems::LapTimer lapTimer;
     Systems::PrefabStreaming prefabStreaming;
     Systems::TerrainStreaming terrainStreaming;
+    Systems::TrackBuilder trackBuilder;
     Physics physics;
     Calibration calibration;
 
@@ -52,6 +53,7 @@ public:
         lapTimer.On();      // after driver: it runsAfter Driver::instance
         prefabStreaming.On();
         terrainStreaming.On();
+        trackBuilder.On();
         physics.On();
         calibration.On();
     }
@@ -101,6 +103,7 @@ public:
         driver.Off();
         prefabStreaming.Off();
         terrainStreaming.Off();
+        trackBuilder.Off();
 
         shaderLoader.Off();
         ommBaker.Off();
@@ -177,11 +180,15 @@ public:
         tf::Task frameStartTask = flow.emplace([this]() { world.FrameStart(); }).name("WorldFrameStart");
         tf::Task prefabTask = flow.emplace([this]() { prefabStreaming.Update(&world); }).name("PrefabStreaming");
         tf::Task terrainTask = flow.emplace([this]() { terrainStreaming.Update(&world); }).name("TerrainStreaming");
+        // creates / releases the generated track pieces: single-threaded, and before the physics
+        // sync so their static bodies are created the frame they appear
+        tf::Task trackTask = flow.emplace([this]() { trackBuilder.Update(&world); }).name("TrackBuilder");
         tf::Task deferredReleaseTask = flow.emplace([this]() { world.DeferredRelease(); }).name("DeferredRelease"); // thread this ?
         tf::Task physicsSyncTask = flow.emplace([this]() { physics.SyncAndReadback(&world); }).name("PhysicsSyncReadback");
         frameStartTask.precede(prefabTask);
         prefabTask.precede(terrainTask);
-        terrainTask.precede(physicsSyncTask);
+        terrainTask.precede(trackTask);
+        trackTask.precede(physicsSyncTask);
         physicsSyncTask.precede(deferredReleaseTask);
 
         world.Schedule(flow, deferredReleaseTask);

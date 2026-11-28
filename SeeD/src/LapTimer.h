@@ -26,20 +26,82 @@ namespace Components
         ImGui::SetItemTooltip("Gate height above the entity origin (local Y). Metres, scale is ignored.\n"
                               "Drive through it along the entity's local +Z (the arrow) for a lap to count.");
     }
+
+    // A gate a lap must go through, in index order, between two crossings of the StartLine: a lap that
+    // skipped one (a shortcut) does not count. Same shape as a StartLine. The track generator (Track.h)
+    // places them every Track::checkpointSpacing metres. No checkpoint at all = only the start line counts.
+    struct Checkpoint : ComponentBase<Checkpoint>
+    {
+        uint index = 1;         // order along the lap, 1 = first after the start line
+        float width = 4.0f;     // m, across the track (local X)
+        float height = 2.0f;    // m, above the entity origin (local Y)
+    };
+    static void CheckpointPropertyDraw(char* p)
+    {
+        Checkpoint* cp = (Checkpoint*)p;
+        int index = (int)cp->index;
+        if (ImGui::DragInt("index", &index, 0.1f, 1, 10000))
+            cp->index = (uint)index;
+        ImGui::SetItemTooltip("Order along the lap: 1 is the first one after the start line.");
+        ImGui::DragFloat("width", &cp->width, 0.05f, 0.1f, 1000.0f, "%.2f m");
+        ImGui::DragFloat("height", &cp->height, 0.05f, 0.1f, 1000.0f, "%.2f m");
+    }
 }
+
+// A start line or checkpoint gate in world space.
+struct LapGate
+{
+    float3 origin, x, y, z;     // unit axes
+    float halfWidth = 0.0f, height = 0.0f;
+
+    LapGate() {}
+    LapGate(World::Entity ent, float width, float h)
+    {
+        float4x4 world = ComputeWorldMatrix(ent);
+        origin = world[3].xyz;
+        x = normalize(world[0].xyz);
+        y = normalize(world[1].xyz);
+        z = normalize(world[2].xyz);
+        halfWidth = width * 0.5f;
+        height = h;
+    }
+
+    // +1 when the segment p0 -> p1 goes through the gate forward (along +z), -1 backward, 0 when it misses it.
+    int Crossing(float3 p0, float3 p1) const
+    {
+        p0 = p0 - origin;
+        p1 = p1 - origin;
+        float z0 = (float)dot(p0, z);
+        float z1 = (float)dot(p1, z);
+        bool forward = z0 < 0.0f && z1 >= 0.0f;
+        bool backward = z0 >= 0.0f && z1 < 0.0f;
+        if (!forward && !backward)
+            return 0;
+        // where the segment pierces the gate plane: inside the rectangle?
+        float t = z0 / (z0 - z1);
+        float3 hit = p0 + (p1 - p0) * t;
+        float hx = (float)dot(hit, x);
+        float hy = (float)dot(hit, y);
+        if (fabsf(hx) > halfWidth || hy < 0.0f || hy > height)
+            return 0;
+        return forward ? 1 : -1;
+    }
+};
 
 // The gate as world-space lines (rectangle + direction arrow), for the editor gizmo (Editor.h).
 template<typename DrawLine>
 static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
 {
-    const Components::StartLine& line = ent.Get<Components::StartLine>();
+    bool isStart = ent.Has<Components::StartLine>();
+    float width = isStart ? ent.Get<Components::StartLine>().width : ent.Get<Components::Checkpoint>().width;
+    float height = isStart ? ent.Get<Components::StartLine>().height : ent.Get<Components::Checkpoint>().height;
     float4x4 world = ComputeWorldMatrix(ent);
     float3 origin = world[3].xyz;
-    float3 x = normalize(world[0].xyz) * (line.width * 0.5f);
-    float3 y = normalize(world[1].xyz) * line.height;
+    float3 x = normalize(world[0].xyz) * (width * 0.5f);
+    float3 y = normalize(world[1].xyz) * height;
     float3 z = normalize(world[2].xyz);
 
-    const ImU32 gateCol = IM_COL32(255, 200, 60, 255);
+    const ImU32 gateCol = isStart ? IM_COL32(255, 200, 60, 255) : IM_COL32(80, 200, 255, 255);
     const ImU32 arrowCol = IM_COL32(90, 255, 120, 255);
     float3 a = origin - x, b = origin + x, c = origin + x + y, d = origin - x + y;
     drawLine(a, b, gateCol);
@@ -47,7 +109,7 @@ static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
     drawLine(c, d, gateCol);
     drawLine(d, a, gateCol);
 
-    float arrowLength = std::max(0.5f, line.width * 0.25f);
+    float arrowLength = std::max(0.5f, width * 0.25f);
     float3 tail = origin + y * 0.5f;
     float3 tip = tail + z * arrowLength;
     float3 side = normalize(x) * (arrowLength * 0.25f);
@@ -87,6 +149,9 @@ namespace Systems
             Clock::time_point lapStart;
             float3 prevPos = float3(0, 0, 0);
             bool prevValid = false;
+            uint nextCheckpoint = 0;        // position in the sorted checkpoint list this lap waits for
+            Clock::time_point missedAt;     // last lap dropped for a missed checkpoint (HUD message)
+            bool missed = false;
 
             double CurrentLapSeconds() const
             {
@@ -97,6 +162,7 @@ namespace Systems
 
         std::unordered_map<uint, CarLaps> cars;     // by entity id; the stored entity's rev is checked
         bool hasStartLine = false;
+        uint checkpointCount = 0;                   // as of this frame's Update, for the HUD
         bool wasPlaying = false;
 
         // The HUD, owned and fed by the system.
@@ -166,19 +232,24 @@ namespace Systems
             uint lineQuery = world->Query(Components::StartLine::mask, 0, true);
             auto& lines = world->frameQueries[lineQuery];
             hasStartLine = !lines.empty();
-            float3 lineOrigin, lineX, lineY, lineZ;
-            float halfWidth = 0.0f, height = 0.0f;
+            LapGate startGate;
             if (hasStartLine)
             {
                 World::Entity line = lines[0];
-                float4x4 lineWorld = ComputeWorldMatrix(line);
-                lineOrigin = lineWorld[3].xyz;
-                lineX = normalize(lineWorld[0].xyz);
-                lineY = normalize(lineWorld[1].xyz);
-                lineZ = normalize(lineWorld[2].xyz);
-                halfWidth = line.Get<Components::StartLine>().width * 0.5f;
-                height = line.Get<Components::StartLine>().height;
+                startGate = LapGate(line, line.Get<Components::StartLine>().width, line.Get<Components::StartLine>().height);
             }
+
+            // The checkpoints, in lap order.
+            std::vector<std::pair<uint, LapGate>> checkpoints;
+            uint cpQuery = world->Query(Components::Checkpoint::mask, 0, true);
+            for (World::Entity& ent : world->frameQueries[cpQuery])
+            {
+                World::Entity e = ent;
+                const Components::Checkpoint& cp = e.Get<Components::Checkpoint>();
+                checkpoints.push_back({ cp.index, LapGate(e, cp.width, cp.height) });
+            }
+            std::stable_sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            checkpointCount = (uint)checkpoints.size();
 
             // Every car: road vehicles and RC buggy chassis.
             std::vector<World::Entity> vehicles;
@@ -224,46 +295,43 @@ namespace Systems
                 quaternion rotation;
                 PhysicsGetWorldPose(vehicle, position, rotation);
 
-                if (hasStartLine && car.prevValid)
+                // the next checkpoint, forward: one more step of the lap (the others are not checked:
+                // driving through a later one first is a shortcut, and the lap will miss this one)
+                if (car.prevValid && car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size()
+                    && checkpoints[car.nextCheckpoint].second.Crossing(car.prevPos, position) > 0)
+                    car.nextCheckpoint++;
+
+                int crossing = hasStartLine && car.prevValid ? startGate.Crossing(car.prevPos, position) : 0;
+                if (crossing > 0)
                 {
-                    float3 p0 = car.prevPos - lineOrigin;
-                    float3 p1 = position - lineOrigin;
-                    float z0 = (float)dot(p0, lineZ);
-                    float z1 = (float)dot(p1, lineZ);
-                    bool forward = z0 < 0.0f && z1 >= 0.0f;
-                    bool backward = z0 >= 0.0f && z1 < 0.0f;
-                    if (forward || backward)
+                    if (car.lapRunning && car.lapValid)
                     {
-                        // Where the segment pierces the gate plane: inside the rectangle?
-                        float t = z0 / (z0 - z1);
-                        float3 hit = p0 + (p1 - p0) * t;
-                        float hx = (float)dot(hit, lineX);
-                        float hy = (float)dot(hit, lineY);
-                        if (fabsf(hx) <= halfWidth && hy >= 0.0f && hy <= height)
+                        if (car.nextCheckpoint >= (uint)checkpoints.size())
                         {
-                            if (forward)
-                            {
-                                if (car.lapRunning && car.lapValid)
-                                {
-                                    double lap = std::chrono::duration<double>(now - car.lapStart).count();
-                                    car.laps.push_front(lap);
-                                    if (car.laps.size() > maxShownLaps)
-                                        car.laps.pop_back();
-                                    car.sum += lap;
-                                    car.count++;
-                                    if (car.best == 0.0 || lap < car.best)
-                                        car.best = lap;
-                                }
-                                car.lapStart = now;
-                                car.lapRunning = true;
-                                car.lapValid = true;
-                            }
-                            else
-                            {
-                                car.lapValid = false;
-                            }
+                            double lap = std::chrono::duration<double>(now - car.lapStart).count();
+                            car.laps.push_front(lap);
+                            if (car.laps.size() > maxShownLaps)
+                                car.laps.pop_back();
+                            car.sum += lap;
+                            car.count++;
+                            if (car.best == 0.0 || lap < car.best)
+                                car.best = lap;
+                            car.missed = false;
+                        }
+                        else
+                        {
+                            car.missed = true;      // dropped: a checkpoint was skipped
+                            car.missedAt = now;
                         }
                     }
+                    car.lapStart = now;
+                    car.lapRunning = true;
+                    car.lapValid = true;
+                    car.nextCheckpoint = 0;
+                }
+                else if (crossing < 0)
+                {
+                    car.lapValid = false;
                 }
 
                 car.prevPos = position;
@@ -335,8 +403,12 @@ void Systems::LapTimer::Window::Update()
         ImGui::TextColored(GameStyle::dim, "Cross the line to start");
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
+    else if (timer->checkpointCount > 0)
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, timer->checkpointCount);
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
+    if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
+        ImGui::TextColored(GameStyle::red, "LAP NOT COUNTED - missed a checkpoint");
 
     ImGui::Separator();
 

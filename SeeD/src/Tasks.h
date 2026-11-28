@@ -53,5 +53,11 @@ static tf::Taskflow taskflow;
 
 //#define LINK(S, T, P) T.succeed(S); P.succeed(T)
 #define LINK(S, T) T.succeed(S)
-#define RUN() {ZoneScoped;executor.run(taskflow).wait();}
+// A task that throws makes taskflow cancel the rest of the graph, and wait() alone says nothing: the
+// frame is silently cut short (the first visible symptom is ImGui's "Forgot to call Render()" assert
+// next frame, since the UI pass never ran). get() rethrows the task's exception, so name it here.
+#define RUN() {ZoneScoped; tf::Future<void> frameRun = executor.run(taskflow); frameRun.wait(); \
+    try { frameRun.get(); } \
+    catch (const std::exception& e) { IOs::Log("A frame task threw, the rest of the frame was skipped: {}", e.what()); seedAssert(false); } \
+    catch (...) { IOs::Log("A frame task threw a non-std exception, the rest of the frame was skipped"); seedAssert(false); } }
 #define CLEAR() {ZoneScoped;taskflow.clear();}
