@@ -3566,7 +3566,24 @@ public:
                 {
                     World::Entity sel = editorState.selectedObject;
                     if (sel.IsValid())
-                        World::instance->SavePrefab(sel, "Prefab.seed");
+                    {
+                        // Default to <project>/prefab/<entity name>.seed; the browser callback is a
+                        // capture-less fn ptr, so the entity rides on a static (selection may change meanwhile).
+                        namespace fs = std::filesystem;
+                        fs::path dir = fs::path(Project::instance->projectDir.c_str()) / "prefab";
+                        std::error_code ec;
+                        fs::create_directories(dir, ec);
+                        String defaultName = sel.Has<Components::Name>()
+                            ? String(std::format("{}.seed", sel.Get<Components::Name>().name))
+                            : String("Prefab.seed");
+                        static World::Entity pendingPrefabRoot;
+                        pendingPrefabRoot = sel;
+                        fileBrowserWindow.OpenSave(dir.string(), defaultName, { ".seed" }, [](String path)
+                            {
+                                if (path.empty() || !pendingPrefabRoot.IsValid()) return; // cancelled / entity gone
+                                World::instance->SavePrefab(pendingPrefabRoot, path);
+                            });
+                    }
                 }
                 if (ImGui::MenuItem("Clear World"))
                 {
