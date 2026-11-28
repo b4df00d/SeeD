@@ -1624,7 +1624,7 @@ namespace RCBuggySim
 
         void Remove(std::unordered_map<uint, Runtime*>::iterator it)
         {
-            physics.physicsSystem.RemoveStepListener(it->second);
+            world.GetSystem<Physics>().physicsSystem.RemoveStepListener(it->second);
             delete it->second;
         }
 
@@ -1647,7 +1647,7 @@ namespace RCBuggySim
             double mass = 1.5;
             V3 com(0, 0.035, 0);
             {
-                JPH::BodyLockRead lock(physics.physicsSystem.GetBodyLockInterface(), bodyID);
+                JPH::BodyLockRead lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), bodyID);
                 if (!lock.Succeeded())
                     return false;
                 const JPH::Body& body = lock.GetBody();
@@ -1661,7 +1661,7 @@ namespace RCBuggySim
                 if (invMass > 0) mass = 1.0 / invMass;
                 com = FromJ(body.GetShape()->GetCenterOfMass());
             }
-            double g = physics.physicsSystem.GetGravity().Length();
+            double g = world.GetSystem<Physics>().physicsSystem.GetGravity().Length();
             if (g < 0.1) g = 9.81;
 
             Params P;
@@ -1695,11 +1695,11 @@ namespace RCBuggySim
             // which always sit a few mm in the ground -- a sweep that starts inside the floor
             // returns whatever EPA makes of it, and the CCD impulse threw the car around.
             {
-                JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), bodyID);
+                JPH::BodyLockWrite lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), bodyID);
                 if (lock.Succeeded())
                     lock.GetBody().SetEnhancedInternalEdgeRemoval(true);
             }
-            physics.physicsSystem.GetBodyInterface().SetMotionQuality(bodyID, JPH::EMotionQuality::Discrete);
+            world.GetSystem<Physics>().physicsSystem.GetBodyInterface().SetMotionQuality(bodyID, JPH::EMotionQuality::Discrete);
 
             const EndParams& F = rt.P.end[0];
             const EndParams& R = rt.P.end[1];
@@ -1735,8 +1735,8 @@ namespace RCBuggySim
                 World::Entity ent = result[i];
                 seen.insert(ent.id);
 
-                auto bodyRecord = physics.bodies.find(ent.id);
-                bool hasBody = bodyRecord != physics.bodies.end() && bodyRecord->second.rev == ent.rev;
+                auto bodyRecord = world->GetSystem<Physics>().bodies.find(ent.id);
+                bool hasBody = bodyRecord != world->GetSystem<Physics>().bodies.end() && bodyRecord->second.rev == ent.rev;
                 bool dirty = ent.Has<Components::State>() && (ent.Get<Components::State>().flags & Components::State::Flags::vehicleDirty);
 
                 auto it = cars.find(ent.id);
@@ -1761,7 +1761,7 @@ namespace RCBuggySim
                         continue;
                     }
                     cars[ent.id] = rt;
-                    physics.physicsSystem.AddStepListener(rt);
+                    world->GetSystem<Physics>().physicsSystem.AddStepListener(rt);
                 }
                 else
                 {
@@ -1779,7 +1779,7 @@ namespace RCBuggySim
                 // A sleeping body's listener still runs, but OnStep skips inactive bodies -- and the
                 // listener does not run at all while nothing in the world is active.
                 if (rt->throttle != 0 || rt->steering != 0)
-                    physics.physicsSystem.GetBodyInterface().ActivateBody(rt->body);
+                    world->GetSystem<Physics>().physicsSystem.GetBodyInterface().ActivateBody(rt->body);
 
                 ApplyMass(*rt);
                 UpdateWheelColliders(*rt);
@@ -1808,7 +1808,7 @@ namespace RCBuggySim
                     continue;
                 byBody[rt->body.GetIndexAndSequenceNumber()] = rt;
                 if (rt->gateChanged.exchange(false, std::memory_order_relaxed))
-                    physics.physicsSystem.GetBodyInterface().InvalidateContactCache(rt->body);
+                    world->GetSystem<Physics>().physicsSystem.GetBodyInterface().InvalidateContactCache(rt->body);
             }
         }
 
@@ -1818,7 +1818,7 @@ namespace RCBuggySim
         // The body's mass is kept as Physics set it. The step is not running here (see Sync).
         void ApplyMass(Runtime& rt)
         {
-            JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), rt.body);
+            JPH::BodyLockWrite lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), rt.body);
             if (!lock.Succeeded() || !lock.GetBody().IsDynamic())
                 return;
             JPH::MotionProperties* mp = lock.GetBody().GetMotionProperties();
@@ -1843,7 +1843,7 @@ namespace RCBuggySim
         // every step from the shape's local bounds, which ModifyShapes keeps up to date.
         void UpdateWheelColliders(Runtime& rt)
         {
-            JPH::BodyLockWrite lock(physics.physicsSystem.GetBodyLockInterface(), rt.body);
+            JPH::BodyLockWrite lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), rt.body);
             if (!lock.Succeeded())
                 return;
             JPH::Body& b = lock.GetBody();
@@ -1965,7 +1965,6 @@ namespace RCBuggySim
     };
 }
 
-RCBuggySim::Manager rcBuggyManager;
 
 World::Entity RCBuggyChassisOf(World::Entity ent)
 {
@@ -2092,12 +2091,12 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         JPH::uint64 kind = tag & ~JPH::uint64(0xFF);
         if (kind == tubShapeTag)
         {
-            reject = !dbg.enabled[partTub].load(std::memory_order_relaxed) || !rcBuggyManager.ChassisCollidersOn(b);
+            reject = !dbg.enabled[partTub].load(std::memory_order_relaxed) || !world.GetSystem<RCBuggySim::Manager>().ChassisCollidersOn(b);
             return partTub;
         }
         if (kind == skidShapeTag)
         {
-            reject = !dbg.enabled[partSkid].load(std::memory_order_relaxed) || !rcBuggyManager.ChassisCollidersOn(b);
+            reject = !dbg.enabled[partSkid].load(std::memory_order_relaxed) || !world.GetSystem<RCBuggySim::Manager>().ChassisCollidersOn(b);
             return partSkid;
         }
         if (kind != wheelShapeTag)
@@ -2200,16 +2199,16 @@ RCBuggyContactListener rcBuggyContactListener;
 // Registered after physics (Engine::On), so Jolt is up here and still up in Off.
 void RCBuggySim::Manager::On()
 {
-    physics.physicsSystem.SetContactListener(&rcBuggyContactListener);
-    physics.shapeOverride = RCBuggyChassisShape;
+    world.GetSystem<Physics>().physicsSystem.SetContactListener(&rcBuggyContactListener);
+    world.GetSystem<Physics>().shapeOverride = RCBuggyChassisShape;
 }
 
 void RCBuggySim::Manager::Off()
 {
     // step listeners holding body ids: out before physics destroys the bodies
     Shutdown();
-    physics.physicsSystem.SetContactListener(nullptr);
-    physics.shapeOverride = nullptr;
+    world.GetSystem<Physics>().physicsSystem.SetContactListener(nullptr);
+    world.GetSystem<Physics>().shapeOverride = nullptr;
 }
 
 namespace Components
@@ -2230,7 +2229,7 @@ namespace Components
         ImGui::Text("FDR %.2f, motor ~%.0f kV", fdr, kv);
 
         World::Entity ent = editorState.selectedObject;
-        RCBuggySim::Runtime* rt = ent.IsValid() ? rcBuggyManager.Find(ent) : nullptr;
+        RCBuggySim::Runtime* rt = ent.IsValid() ? world.GetSystem<RCBuggySim::Manager>().Find(ent) : nullptr;
         if (rt == nullptr || !rt->built)
         {
             ImGui::TextDisabled("no car built");
@@ -3189,7 +3188,7 @@ public:
         slider("tilt, < 2 tires", d.gateAirTiltDeg, 5.0f, 90.0f, "%.0f deg", "Chassis contacts on above this tilt when fewer than 2 tires touch\n(nose- / tail-first landing, rolling over).");
         slider("hold", d.gateHoldTime, 0.0f, 1.0f, "%.2f s", "Stays on this long after the condition clears.");
         ImGui::EndDisabled();
-        if (RCBuggySim::Runtime* rt = rcBuggyManager.Find(car))
+        if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
         {
             bool on = rt->chassisColliders.load(std::memory_order_relaxed);
             ImGui::TextColored(on ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.5f, 0.9f, 0.5f, 1.0f), on ? "tub + skids: ON" : "tub + skids: off (on its wheels)");
@@ -3263,7 +3262,7 @@ public:
         }
 
         Components::RCBuggy& s = car.Get<Components::RCBuggy>();
-        RCBuggySim::Runtime* rt = rcBuggyManager.Find(car);
+        RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
         bool changed = false;
 
         ImGui::Text("%s", car.Has<Components::Name>() ? car.Get<Components::Name>().name : "RC buggy");
@@ -3554,5 +3553,5 @@ void MakeRCBuggy(bool fourWD)
     }
 
     editorState.selectedObject = chassis;
-    editorState.dirtyHierarchy = true;
+    world.StructureChanged();
 }

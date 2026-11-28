@@ -407,8 +407,6 @@ namespace Components
         Handle<Material> material;
         float4 boundingSphereOverride;
     };
-    // Defined in Loading.h, right after OMMBaker (whose RequestBake this calls) is declared.
-    static void InstancePropertyDraw(char* p);
 
     struct State : ComponentBase<State>
     {
@@ -872,9 +870,20 @@ extern World world; // the one world, defined after the class: World::Entity and
 
 namespace Systems
 {
-    // Registered with World::Register (Engine::On), which calls On(); Unregister calls Off().
+    // A small id per system type, so World::GetSystem<T> works without RTTI (off in this build).
+    inline uint systemTypeCount = 0;
+    template <class T>
+    uint SystemTypeId()
+    {
+        static const uint id = systemTypeCount++;
+        return id;
+    }
+
+    // Owned by Engine, registered with World::Register (Engine::On), which calls On(); Unregister
+    // calls Off(). Systems find each other through World::GetSystem<T>.
     struct SystemBase
     {
+        uint typeId = ~0u;      // set by World::Register
         // Explicit ordering: this system's task succeeds the task of every system listed here (one
         // that is not registered is ignored). Without an entry, parallel systems run in no defined
         // order. Fill it in On().
@@ -1225,11 +1234,14 @@ public:
 
     std::vector<Systems::SystemBase*> systems;
 
-    bool structureChanged = false;
+    // Bumped by code that adds or removes entities the user should see (scene loads, prefab
+    // streaming, track pieces, new cars): the hierarchy window rebuilds when it changes. Transient
+    // churn (terrain quadtree nodes) deliberately does not bump it.
+    uint structureVersion = 0;
+    void StructureChanged() { structureVersion++; }
 
     void On()
     {
-        structureChanged = false;
         entitySlots.reserve(1024 * 1024);
         entityFreeSlots.reserve(entitySlots.size());
     }
@@ -1786,10 +1798,36 @@ public:
     // Bumped by Clear(): the renderer drops what it cached about the old scene (GI history)
     uint clearCount = 0;
 
-    void Register(Systems::SystemBase* system)
+    template <class T>
+    void Register(T& system)
     {
-        system->On();
-        systems.push_back(system);
+        seedAssert(!HasSystem<T>());     // one system per type: that is what GetSystem relies on
+        system.typeId = Systems::SystemTypeId<T>();
+        system.On();
+        systems.push_back(&system);
+    }
+
+    template <class T>
+    bool HasSystem()
+    {
+        uint id = Systems::SystemTypeId<T>();
+        for (Systems::SystemBase* system : systems)
+            if (system->typeId == id)
+                return true;
+        return false;
+    }
+
+    // The registered system of type T. It has to be registered: HasSystem tells for an optional one.
+    template <class T>
+    T& GetSystem()
+    {
+        uint id = Systems::SystemTypeId<T>();
+        for (Systems::SystemBase* system : systems)
+            if (system->typeId == id)
+                return static_cast<T&>(*system);
+        IOs::Log("World::GetSystem: system not registered");
+        seedAssert(false);
+        std::abort();
     }
 
     void Unregister(Systems::SystemBase* system)
@@ -2151,6 +2189,15 @@ float Rand01()
 // sees, for the systems that care (terrain streaming LOD, the physics debug draw's shape LOD).
 HLSL::Camera mainViewCamera = {};
 
+// The entity under the mouse at the last left click (GPU picking in the renderer's GPUDebug pass).
+// `count` goes up on every pick, so a consumer (the editor's selection) can tell a new one.
+struct MousePick
+{
+    EntityBase entity = entityInvalid;
+    uint count = 0;
+};
+MousePick mousePick;
+
 // What Systems::Driver (Driver.h) hands to Systems::Player's chase camera. It is the only state
 // that crosses between two ECS systems, and World::Schedule emplaces them as independent tasks with
 // no edges between them -- they run in parallel, in no defined order -- so it is atomic. Reading a
@@ -2470,7 +2517,7 @@ namespace Systems
             }
             inst.created.clear();
             inst.loaded = false;
-            world.structureChanged = true;
+            world.StructureChanged();
         }
 
         void UnloadAll()
@@ -2530,7 +2577,7 @@ namespace Systems
                         }
                     }
                     inst.loaded = true;
-                    world->structureChanged = true;
+                    world->StructureChanged();
                 }
                 else if (inst.loaded && d > pf.loadDistance * 1.1f)
                 {
@@ -2541,5 +2588,3 @@ namespace Systems
     };
 
 }
-Systems::Player player;
-Systems::PrefabStreaming prefabStreaming;

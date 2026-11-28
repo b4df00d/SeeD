@@ -93,7 +93,7 @@ public:
             auto& entry = captures[entryIndex];
             Log("[calibration] '{}' loading {}{}", entry.name.c_str(), entry.scene.c_str(),
                 entry.directOnly ? " (direct only)" : "");
-            LoadScene(entry.scene);
+            assetLibrary.LoadScene(entry.scene);
             renderer.mainView.raytracingContext.rtParameters.directOnly = entry.directOnly;
             idleFrames = 0;
             Enter(State::WaitAssets);

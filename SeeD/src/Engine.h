@@ -1,9 +1,19 @@
 
-// Brings the engine's subsystems (globals, one per class, defined next to their class) up and down,
-// and builds and runs the frame graph.
+// Owns the ECS systems and brings everything up and down. The other subsystems are globals defined
+// next to their class; the systems are not, they find each other through World::GetSystem<T>.
+// Also builds and runs the frame graph.
 class Engine
 {
 public:
+    Systems::Player player;
+    Systems::Driver driver;
+    Systems::LapTimer lapTimer;
+    Systems::PrefabStreaming prefabStreaming;
+    Systems::TerrainStreaming terrainStreaming;
+    Systems::TrackBuilder trackBuilder;
+    Physics physics;
+    Systems::PhysicsStep physicsStep;
+    RCBuggySim::Manager rcBuggyManager;
     // the frame graph is built once and re-run (see Tasks.h): these are its persistent sub-graphs
     tf::Taskflow worldFlow;
     tf::Taskflow rendererFlow;
@@ -18,33 +28,29 @@ public:
         gpu.On(&ios.window);
         assetLibrary.On();
         profiler.On();
-        meshLoader.On();
-        sceneLoader.On();
-        textureLoader.On();
-        shaderLoader.On();
-        ommBakeQueue.On();
         renderer.On(uint2(gpu.backBuffer.Get().GetResource()->GetDesc().Width, gpu.backBuffer.Get().GetResource()->GetDesc().Height));
         ui.On(&ios.window, gpu.device, gpu.swapChain);
 
         // Parallel systems. Whoever reads or moves a simulated pose runs after the physics sync.
         player.runAfter = { &physics };
         driver.runAfter = { &rcBuggyManager };
-        if (options.playerSystem) world.Register(&player);
-        world.Register(&driver);
-        world.Register(&lapTimer);      // after driver: it runsAfter it
+        project.SetupPlayer(player);
+        if (options.playerSystem) world.Register(player);
+        world.Register(driver);
+        world.Register(lapTimer);      // after driver: it runsAfter it
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear
-        world.Register(&prefabStreaming);
+        world.Register(prefabStreaming);
         terrainStreaming.runAfter = { &prefabStreaming };
-        world.Register(&terrainStreaming);
+        world.Register(terrainStreaming);
         trackBuilder.runAfter = { &terrainStreaming };
-        world.Register(&trackBuilder);
+        world.Register(trackBuilder);
         // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer)
-        world.Register(&physics);
-        world.Register(&physicsStep);
+        world.Register(physics);
+        world.Register(physicsStep);
         rcBuggyManager.runAfter = { &physics };
-        world.Register(&rcBuggyManager);
+        world.Register(rcBuggyManager);
         calibration.On();
     }
 
@@ -54,7 +60,6 @@ public:
         {
             ZoneScoped;
 
-            world.structureChanged = false;
 
             engineTime.Update();
             gpu.FrameStart();
@@ -66,7 +71,7 @@ public:
 
             RUN();
 
-            shaderStats.Update();
+            shaderStats.Update(assetLibrary.shaderLoaded > 0);
 
             calibration.Update(renderer);
 
@@ -90,11 +95,6 @@ public:
             (*it)->Off();
         world.systems.clear();
 
-        shaderLoader.Off();
-        ommBakeQueue.Off();
-        textureLoader.Off();
-        meshLoader.Off();
-        sceneLoader.Off();
         ui.Off();
         profiler.Off();
         renderer.Off();
@@ -152,7 +152,7 @@ public:
         }
         if (ios.DropFile())
         {
-            LoadScene(ios.window.dropFile);
+            assetLibrary.LoadScene(ios.window.dropFile);
         }
     }
 
@@ -180,12 +180,7 @@ public:
         }
 
         if (!consumed && ios.keys.pressed[VK_ESCAPE])
-        {
-            if (editorState.selectedObject != entityInvalid)
-                editorState.selectedObject = entityInvalid;
-            else
-                return false; // nothing left to dismiss -> quit
-        }
+            return false; // no window had anything left to dismiss (SelectionSync clears the selection first) -> quit
         return true;
     }
 };

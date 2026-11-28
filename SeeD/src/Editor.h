@@ -289,7 +289,7 @@ public:
 
         for (auto& item : assetLibrary.map)
         {
-            bool loaded = item.second.data != nullptr;
+            bool loaded = item.second.Resident();
             if (!showOnlyLoaded || loaded)
             {
                 ImGui::RadioButton("##radio", loaded);
@@ -444,12 +444,14 @@ class HierarchyWindow : public EditorWindow
     }
 
 public:
+    uint seenStructureVersion = ~0u;
+
     HierarchyWindow() : EditorWindow("Hierarchy") {}
     void Update() override final
     {
         ZoneScoped;
 
-        if (editorState.dirtyHierarchy || world.structureChanged)
+        if (editorState.dirtyHierarchy || world.structureVersion != seenStructureVersion)
         {
             nodes.clear();
 
@@ -525,6 +527,7 @@ public:
                 node.parent->childs.push_back(&node);
             }
             editorState.dirtyHierarchy = false;
+            seenStructureVersion = world.structureVersion;
         }
 
         if (!ImGui::Begin("HierarchyWindow", &isOpen, ImGuiWindowFlags_None))
@@ -737,7 +740,7 @@ private:
             return;
         }
 
-        renderer.ExecuteImmediate(cmd, gpu.copyQueue);
+        gpu.ExecuteImmediate(cmd, gpu.copyQueue);
 
         // cleanup
         cmd->Release();
@@ -1062,85 +1065,6 @@ public:
 GPUResourcesWindow gpuResourcesWindow;
 
 
-class InstancesWindow : public EditorWindow
-{
-public:
-    InstancesWindow() : EditorWindow("Instances") {}
-    void Update() override final
-    {
-        ZoneScoped;
-        if (!ImGui::Begin("InstancesWindow", &isOpen, ImGuiWindowFlags_None))
-        {
-            ImGui::End();
-            return;
-        }
-
-        float width = ImGui::GetContentRegionAvail().x * 0.5f - ImGui::GetStyle().ItemSpacing.x * 0.5f;
-
-        if (ImGui::BeginTable("cpuTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_HighlightHoveredColumn, ImVec2(width, 0)))
-        {
-            ImGui::TableHeader("CPU Data");
-            ImGui::TableSetupColumn("meshIndex");
-            ImGui::TableSetupColumn("materialIndex");
-            ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rayTracingBLAS");
-            ImGui::TableSetupColumn("current");
-            ImGui::TableSetupColumn("previous");
-            ImGui::TableHeadersRow();
-            for (auto& item : renderer.mainView.viewWorld.instances.cpuData)
-            {
-                ImGui::TableNextRow();
-                uint col = 0;
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.meshIndex);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.materialIndex);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.objectID);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rayTracingBLAS);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%4.1f %4.1f %4.1f", item.previous[3][0], item.previous[3][1], item.previous[3][2]);
-            }
-            ImGui::EndTable();
-        }
-        ImGui::SameLine();
-        if (ImGui::BeginTable("readbackTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_HighlightHoveredColumn, ImVec2(width, 0)))
-        {
-            ImGui::TableHeader("GPU Readback");
-            ImGui::TableSetupColumn("meshIndex");
-            ImGui::TableSetupColumn("materialIndex");
-            ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rayTracingBLAS");
-            ImGui::TableSetupColumn("current");
-            ImGui::TableSetupColumn("previous");
-            ImGui::TableHeadersRow();
-            for (auto& item : renderer.mainView.viewWorld.instancesReadBackDebug)
-            {
-                ImGui::TableNextRow();
-                uint col = 0;
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.meshIndex);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.materialIndex);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.objectID);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rayTracingBLAS);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
-                ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%4.1f %4.1f %4.1f", item.previous[3][0], item.previous[3][1], item.previous[3][2]);
-            }
-            ImGui::EndTable();
-        }
-
-        ImGui::End();
-    }
-};
-InstancesWindow instancesWindow;
 
 #include "Shaders/structs.hlsl"
 // Single window combining frame/debug options with post-process tuning.
@@ -1159,7 +1083,7 @@ public:
             return;
         }
 
-        auto& rt = renderer.mainView.raytracingContext.rtParameters;
+        RenderSettings& rt = renderSettings;
 
         if (ImGui::CollapsingHeader("Debug View"))
         {
@@ -1242,15 +1166,14 @@ public:
 
         if (ImGui::CollapsingHeader("Upscaling", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            MainView& view = renderer.mainView;
-            DLSS& dlss = view.dlss;
+            RenderSettings& settings = renderSettings;
 
             // Axis 1: technique. dlss = Super Resolution, dlssd = Ray Reconstruction (separate NGX
             // features, not models of one another). Switching here recreates the feature in Render().
             const char* modes[] = { "none", "taa", "dlss", "dlssd" };
-            ImGui::Combo("technique", (int*)&view.upscaling, modes, 4);
+            ImGui::Combo("technique", (int*)&settings.upscaling, modes, 4);
 
-            const bool dlssActive = (view.upscaling == HLSL::Upscaling::dlss || view.upscaling == HLSL::Upscaling::dlssd);
+            const bool dlssActive = (settings.upscaling == HLSL::Upscaling::dlss || settings.upscaling == HLSL::Upscaling::dlssd);
             if (dlssActive)
             {
                 // Axis 2: quality. Shared by SR and RR; drives the internal render resolution, so a
@@ -1266,17 +1189,16 @@ public:
                 };
                 int qualityIdx = 2; // Balanced
                 for (int i = 0; i < IM_ARRAYSIZE(qualityValues); i++)
-                    if (qualityValues[i] == dlss.requestedQuality) { qualityIdx = i; break; }
+                    if (qualityValues[i] == settings.dlssQuality) { qualityIdx = i; break; }
                 if (ImGui::Combo("quality", &qualityIdx, qualityNames, IM_ARRAYSIZE(qualityNames)))
                 {
-                    dlss.requestedQuality = qualityValues[qualityIdx];
+                    settings.dlssQuality = qualityValues[qualityIdx];
                     // Only rebuild if the render resolution actually changes vs the active mode.
-                    dlss.qualityChangePending = (dlss.requestedQuality != dlss.perf_quality);
                 }
 
                 // Axis 3: model / preset. SR and RR have distinct preset enums, so the list is
                 // context-sensitive to the active technique. A change just recreates the feature.
-                if (view.upscaling == HLSL::Upscaling::dlss)
+                if (settings.upscaling == HLSL::Upscaling::dlss)
                 {
                     static const char* srNames[] = { "Default", "Transformer (K)", "Transformer (J)", "Ultra-Perf (L)", "Performance (M)" };
                     static const NVSDK_NGX_DLSS_Hint_Render_Preset srValues[] = {
@@ -1288,11 +1210,10 @@ public:
                     };
                     int modelIdx = 0;
                     for (int i = 0; i < IM_ARRAYSIZE(srValues); i++)
-                        if (srValues[i] == dlss.dlssPreset) { modelIdx = i; break; }
+                        if (srValues[i] == settings.dlssPreset) { modelIdx = i; break; }
                     if (ImGui::Combo("model", &modelIdx, srNames, IM_ARRAYSIZE(srNames)))
                     {
-                        dlss.dlssPreset = srValues[modelIdx];
-                        dlss.featureDirty = true;
+                        settings.dlssPreset = srValues[modelIdx];
                     }
                 }
                 else // dlssd: Ray Reconstruction
@@ -1306,11 +1227,10 @@ public:
                     };
                     int modelIdx = 0;
                     for (int i = 0; i < IM_ARRAYSIZE(rrValues); i++)
-                        if (rrValues[i] == dlss.dlssdPreset) { modelIdx = i; break; }
+                        if (rrValues[i] == settings.dlssdPreset) { modelIdx = i; break; }
                     if (ImGui::Combo("model", &modelIdx, rrNames, IM_ARRAYSIZE(rrNames)))
                     {
-                        dlss.dlssdPreset = rrValues[modelIdx];
-                        dlss.featureDirty = true;
+                        settings.dlssdPreset = rrValues[modelIdx];
                     }
                 }
             }
@@ -1349,7 +1269,7 @@ class MeshStorageWindow : public EditorWindow
     {
         uint frame = gpu.frameNumber;
         size_t assetCount = assetLibrary.map.size();
-        size_t meshCount = meshStorage.allMeshes.size();
+        size_t meshCount = assetLibrary.meshStorage.allMeshes.size();
         if (assetCount == namesAssetCount && meshCount == namesMeshCount && frame - namesFrame < 120)
             return;
         namesAssetCount = assetCount;
@@ -1359,7 +1279,7 @@ class MeshStorageWindow : public EditorWindow
         namesByStorageIndex.clear();
         for (auto& kv : assetLibrary.map)
         {
-            if (kv.second.type != AssetLibrary::AssetType::mesh || kv.second.storageIndex == ~0u)
+            if (kv.second.type != AssetCatalog::AssetType::mesh || kv.second.storageIndex == ~0u)
                 continue;
             const String& path = kv.second.originalFilePath.size() > 0 ? kv.second.originalFilePath : kv.second.path;
             std::string_view name = path.c_str();
@@ -1374,8 +1294,8 @@ class MeshStorageWindow : public EditorWindow
 
         rows.clear();
         {
-            std::lock_guard<std::mutex> lk(meshStorage.asBuildsLock);
-            for (auto& kv : meshStorage.asBuilds)
+            std::lock_guard<std::mutex> lk(assetLibrary.meshStorage.asBuildsLock);
+            for (auto& kv : assetLibrary.meshStorage.asBuilds)
             {
                 auto& b = kv.second;
                 Row& r = rows.emplace_back();
@@ -1395,8 +1315,8 @@ class MeshStorageWindow : public EditorWindow
                 }
                 // a terrain node's BLAS belongs to an override mesh : follow it back to the
                 // source asset, which is the name that means something to the reader
-                auto src = meshStorage.overrideSourceByIndex.find(b.index);
-                if (src != meshStorage.overrideSourceByIndex.end())
+                auto src = assetLibrary.meshStorage.overrideSourceByIndex.find(b.index);
+                if (src != assetLibrary.meshStorage.overrideSourceByIndex.end())
                 {
                     r.meshIndex = src->second;
                     r.isOverride = true;
@@ -1483,7 +1403,7 @@ public:
             return;
         }
 
-        const std::lock_guard<std::recursive_mutex> lock(meshStorage.lock);
+        const std::lock_guard<std::recursive_mutex> lock(assetLibrary.meshStorage.lock);
 
         const double toMB = 1.0 / (1024.0 * 1024.0);
         auto bytes = [](uint count, size_t stride) { return (double)count * (double)stride; };
@@ -1500,50 +1420,50 @@ public:
             };
 
         ImGui::SeparatorText("Buffers");
-        bar("meshes", meshStorage.nextMeshOffset, meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh));
-        bar("meshlets", meshStorage.nextMeshletOffset, meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
-        bar("meshlet vertices", meshStorage.nextMeshletVertexOffset, meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int));
-        bar("meshlet triangles", meshStorage.nextMeshletTriangleOffset, meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
-        bar("vertices", meshStorage.nextVertexOffset, meshStorage.verticesAllocatedCount, sizeof(VertexPacked));
-        bar("indices", meshStorage.nextIndexOffset, meshStorage.indicesAllocatedCount, sizeof(unsigned int));
+        bar("meshes", assetLibrary.meshStorage.nextMeshOffset, assetLibrary.meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh));
+        bar("meshlets", assetLibrary.meshStorage.nextMeshletOffset, assetLibrary.meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
+        bar("meshlet vertices", assetLibrary.meshStorage.nextMeshletVertexOffset, assetLibrary.meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int));
+        bar("meshlet triangles", assetLibrary.meshStorage.nextMeshletTriangleOffset, assetLibrary.meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
+        bar("vertices", assetLibrary.meshStorage.nextVertexOffset, assetLibrary.meshStorage.verticesAllocatedCount, sizeof(VertexPacked));
+        bar("indices", assetLibrary.meshStorage.nextIndexOffset, assetLibrary.meshStorage.indicesAllocatedCount, sizeof(unsigned int));
 
         double totalUsed =
-            bytes(meshStorage.nextMeshOffset, sizeof(HLSL::Mesh)) +
-            bytes(meshStorage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
-            bytes(meshStorage.nextMeshletVertexOffset, sizeof(unsigned int)) +
-            bytes(meshStorage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
-            bytes(meshStorage.nextVertexOffset, sizeof(VertexPacked)) +
-            bytes(meshStorage.nextIndexOffset, sizeof(unsigned int));
+            bytes(assetLibrary.meshStorage.nextMeshOffset, sizeof(HLSL::Mesh)) +
+            bytes(assetLibrary.meshStorage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
+            bytes(assetLibrary.meshStorage.nextMeshletVertexOffset, sizeof(unsigned int)) +
+            bytes(assetLibrary.meshStorage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
+            bytes(assetLibrary.meshStorage.nextVertexOffset, sizeof(VertexPacked)) +
+            bytes(assetLibrary.meshStorage.nextIndexOffset, sizeof(unsigned int));
         double totalCap =
-            bytes(meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
-            bytes(meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
-            bytes(meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int)) +
-            bytes(meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
-            bytes(meshStorage.verticesAllocatedCount, sizeof(VertexPacked)) +
-            bytes(meshStorage.indicesAllocatedCount, sizeof(unsigned int));
+            bytes(assetLibrary.meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
+            bytes(assetLibrary.meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
+            bytes(assetLibrary.meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int)) +
+            bytes(assetLibrary.meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
+            bytes(assetLibrary.meshStorage.verticesAllocatedCount, sizeof(VertexPacked)) +
+            bytes(assetLibrary.meshStorage.indicesAllocatedCount, sizeof(unsigned int));
 
         ImGui::Separator();
         ImGui::Text("Total %.2f / %.2f MB across %zu meshes",
-            totalUsed * toMB, totalCap * toMB, meshStorage.allMeshes.size());
+            totalUsed * toMB, totalCap * toMB, assetLibrary.meshStorage.allMeshes.size());
 
         ImGui::SeparatorText("BLAS scratch");
-        uint scratchPeakFrame = meshStorage.scratchPeakLastFrame.load(std::memory_order_relaxed);
-        uint scratchPeakEver = meshStorage.scratchPeakEver.load(std::memory_order_relaxed);
-        bar("last frame", scratchPeakFrame, meshStorage.maxScratchSizeInBytes, 1);
+        uint scratchPeakFrame = assetLibrary.meshStorage.scratchPeakLastFrame.load(std::memory_order_relaxed);
+        uint scratchPeakEver = assetLibrary.meshStorage.scratchPeakEver.load(std::memory_order_relaxed);
+        bar("last frame", scratchPeakFrame, assetLibrary.meshStorage.maxScratchSizeInBytes, 1);
         ImGui::Text("session peak %.2f MB (%.1f%% of the %.0f MB reserved)",
             scratchPeakEver * toMB,
-            meshStorage.maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / meshStorage.maxScratchSizeInBytes : 0.0,
-            meshStorage.maxScratchSizeInBytes * toMB);
-        ImGui::Text("extra batches last frame %u", meshStorage.scratchBatchesLastFrame.load(std::memory_order_relaxed));
+            assetLibrary.meshStorage.maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / assetLibrary.meshStorage.maxScratchSizeInBytes : 0.0,
+            assetLibrary.meshStorage.maxScratchSizeInBytes * toMB);
+        ImGui::Text("extra batches last frame %u", assetLibrary.meshStorage.scratchBatchesLastFrame.load(std::memory_order_relaxed));
 
         // broad AS totals: a plain walk of the builds, no copies
         ImGui::SeparatorText("Acceleration structures");
         size_t asCount = 0;
         uint resultTotal = 0, batchEndMax = 0;
         {
-            std::lock_guard<std::mutex> lk(meshStorage.asBuildsLock);
-            asCount = meshStorage.asBuilds.size();
-            for (auto& kv : meshStorage.asBuilds)
+            std::lock_guard<std::mutex> lk(assetLibrary.meshStorage.asBuildsLock);
+            asCount = assetLibrary.meshStorage.asBuilds.size();
+            for (auto& kv : assetLibrary.meshStorage.asBuilds)
             {
                 resultTotal += kv.second.resultBytes;
                 batchEndMax = max(batchEndMax, kv.second.scratchEnd);
@@ -1555,7 +1475,7 @@ public:
         {
             ImGui::Text("%zu structures | %.2f MB live", asCount, resultTotal * toMB);
             ImGui::Text("largest batch end %.2f MB -> what the %.0f MB reservation must cover",
-                batchEndMax * toMB, meshStorage.maxScratchSizeInBytes * toMB);
+                batchEndMax * toMB, assetLibrary.meshStorage.maxScratchSizeInBytes * toMB);
         }
 
         // per-structure table and per-mesh layout: only paid for when expanded
@@ -1576,13 +1496,13 @@ public:
         ImVec2 p1 = ImVec2(p0.x + width, p0.y + height);
         dl->AddRectFilled(p0, p1, IM_COL32(40, 40, 40, 255));
 
-        uint cap = meshStorage.verticesAllocatedCount;
+        uint cap = assetLibrary.meshStorage.verticesAllocatedCount;
         if (cap > 0)
         {
             // allMeshes is a sparse unordered_map (holds both regular and override meshes,
             // recycled slots leave holes) -- iterate it directly rather than by numeric index.
             uint i = 0;
-            for (auto& kv : meshStorage.allMeshes)
+            for (auto& kv : assetLibrary.meshStorage.allMeshes)
             {
                 auto& m = kv.second;
                 float x0 = p0.x + width * ((float)m.vertexOffset / cap);
@@ -1600,71 +1520,6 @@ public:
 };
 MeshStorageWindow meshStorageWindow;
 
-class ShaderBucketsWindow : public EditorWindow
-{
-public:
-    ShaderBucketsWindow() : EditorWindow("ShaderBuckets") {}
-    void Update() override final
-    {
-        ZoneScoped;
-        if (!ImGui::Begin("ShaderBucketsWindow", &isOpen, ImGuiWindowFlags_None))
-        {
-            ImGui::End();
-            return;
-        }
-
-
-        // Snapshot under the registry's own lock (see ShaderBucketRegistry::GetDebugStats) --
-        // separate from BuildFrameSnapshot, which the render loop uses every frame and must
-        // stay minimal, so this window carries its own (slightly heavier) per-bucket walk.
-        std::vector<ShaderBucketDebugEntry> stats = renderer.mainView.viewWorld.shaderBucketRegistry.GetDebugStats();
-
-        uint totalMeshlets = 0;
-        uint totalInstances = 0;
-        for (auto& s : stats)
-        {
-            totalMeshlets += s.meshletCount;
-            totalInstances += s.instanceCount;
-        }
-        ImGui::Text("%zu buckets, %u meshlets, %u instances", stats.size(), totalMeshlets, totalInstances);
-        ImGui::Separator();
-
-        if (ImGui::BeginTable("##ShaderBuckets", 4,
-            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp))
-        {
-            ImGui::TableSetupColumn("Bucket", ImGuiTableColumnFlags_WidthFixed, 50.0f);
-            ImGui::TableSetupColumn("Shader");
-            ImGui::TableSetupColumn("Meshlets", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-            ImGui::TableSetupColumn("Instances", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-            ImGui::TableHeadersRow();
-
-            for (auto& s : stats)
-            {
-                ImGui::TableNextRow();
-
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", s.bucketIndex);
-
-                ImGui::TableNextColumn();
-                if (assetLibrary.map.contains(s.shaderAssetId))
-                    ImGui::TextUnformatted(assetLibrary.map[s.shaderAssetId].path.c_str());
-                else
-                    ImGui::TextDisabled("<unknown %llu>", (unsigned long long)s.shaderAssetId.hash);
-
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", s.meshletCount);
-
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", s.instanceCount);
-            }
-
-            ImGui::EndTable();
-        }
-
-        ImGui::End();
-    }
-};
-ShaderBucketsWindow shaderBucketsWindow;
 
 class HandlePickingWindow : public EditorWindow
 {
@@ -2435,7 +2290,7 @@ namespace Components
                     continue;
                 ShaderFile shaderFile;
                 shaderFile.path = String(ShaderLoader::shadersPath + entry.path().filename().string());
-                shaderLoader.ListVariations(shaderFile.path, shaderFile.variations);
+                assetLibrary.shaderLoader.ListVariations(shaderFile.path, shaderFile.variations);
                 if (!shaderFile.variations.empty())
                     shaderFiles.push_back(shaderFile);
             }
@@ -2864,7 +2719,7 @@ public:
     // skipped when an end is behind the camera
     void DrawWorldLine(float3 a, float3 b, ImU32 col)
     {
-        float4x4 viewProj = mul(inverse(editorState.cameraView), editorState.cameraProj);
+        float4x4 viewProj = mainViewCamera.viewProj;
         ImVec2 disp = ImGui::GetIO().DisplaySize;
         auto W2S = [&](float3 p, ImVec2& out) -> bool
             {
@@ -2965,7 +2820,7 @@ public:
     {
         ZoneScoped;
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Transform>())
-            EditTransform(editorState.cameraView, editorState.cameraProj, editorState.selectedObject);
+            EditTransform(mainViewCamera.view_inv, mainViewCamera.proj, editorState.selectedObject);
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::RenderSettingsVolume>())
             DrawVolumeGizmo(editorState.selectedObject);
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::FogVolume>())
@@ -2976,7 +2831,7 @@ public:
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Track>())
             trackGizmo3D.Update(editorState.selectedObject, ImGuizmo::IsOver());
         else
-            trackBuilder.interacting3D = false;
+            world.GetSystem<Systems::TrackBuilder>().interacting3D = false;
     }
 };
 Guizmo guizmo;
@@ -3219,7 +3074,7 @@ public:
                             editorState.selectedObject = {};
                             //world.ClearImmediate();
                             editorState.currentWorldPath = path; // remember for Save/Load World
-                            LoadScene(path);
+                            assetLibrary.LoadScene(path);
                             editorState.dirtyHierarchy = true;
                         });
                 }
@@ -3408,7 +3263,7 @@ public:
                         terrain.BVHMaxDepth = 5;
                         terrain.BVHMinRadius = 512.0f;
                         terrain.BVHMaxRadius = 4096.0f;
-                        terrain.gridMesh = meshLoader.BuildTerrainGridMesh(terrain.gridSpacing, terrain.gridSize);
+                        terrain.gridMesh = assetLibrary.meshLoader.BuildTerrainGridMesh(terrain.gridSpacing, terrain.gridSize);
                         editorState.dirtyHierarchy = true;
                     }
                     if (ImGui::MenuItem("RC Buggy 1/10 2WD (RC10B7.1)"))
@@ -3508,7 +3363,7 @@ void UIHelpers::DrawHandle(EntityBase& target, Components::Mask dataTemplateType
                     if (path.empty() || pendingTextureImportTarget == nullptr)
                         return;
                     std::filesystem::path p(path.c_str());
-                    Components::Handle<Components::Texture> tex = textureLoader.ImportByName(String(p.filename().string()));
+                    Components::Handle<Components::Texture> tex = assetLibrary.textureLoader.ImportByName(String(p.filename().string()));
                     *pendingTextureImportTarget = World::Entity(tex);
                     pendingTextureImportTarget = nullptr;
                 });
@@ -3939,3 +3794,40 @@ public:
     }
 };
 ControllerWindow controllerWindow;
+
+// The editor's selection, pushed to the parts of the engine that react to it -- none of them reads
+// the editor: a GPU pick (mousePick) becomes the selection, the physics debug draw highlights it, and
+// a selected car becomes the one the driver drives. Escape clears it before it can quit the app.
+// Always open, draws nothing.
+class SelectionSync : public EditorWindow
+{
+    uint seenPick = 0;
+public:
+    SelectionSync() : EditorWindow("SelectionSync") { isOpen = true; }
+
+    void Update() override
+    {
+        if (mousePick.count != seenPick)
+        {
+            seenPick = mousePick.count;
+            editorState.selectedObject = mousePick.entity;
+        }
+        World::Entity selected = editorState.selectedObject;
+        world.GetSystem<Physics>().debugHighlight = selected;
+        if (selected.IsValid())
+        {
+            World::Entity car = RCBuggyChassisOf(selected);
+            if (car.IsValid())
+                world.GetSystem<Systems::Driver>().vehicle = car;
+        }
+    }
+
+    bool KeyEvent() override
+    {
+        if (!ios.keys.pressed[VK_ESCAPE] || !editorState.selectedObject.IsValid())
+            return false;
+        editorState.selectedObject = entityInvalid;
+        return true;
+    }
+};
+SelectionSync selectionSync;

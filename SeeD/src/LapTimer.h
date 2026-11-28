@@ -201,8 +201,8 @@ namespace Systems
 
         void On() override
         {
-            runAfter = { &driver };
-            Driver::resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
+            runAfter = { &world.GetSystem<Driver>() };
+            world.GetSystem<Systems::Driver>().resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
             {
                 return RespawnPose(vehicle, position, rotation);
             };
@@ -212,7 +212,7 @@ namespace Systems
         void Off() override
         {
             GameWindow::Unregister(&window);
-            Driver::resetPose = nullptr;
+            world.GetSystem<Systems::Driver>().resetPose = nullptr;
         }
 
         // Clears every car's results and drops the laps being timed (they restart at the next crossing).
@@ -275,7 +275,7 @@ namespace Systems
             }
             bool playStarted = !wasPlaying;
             wasPlaying = true;
-            playerVehicle = Driver::FindVehicle(world);
+            playerVehicle = world->GetSystem<Systems::Driver>().FindVehicle(world);
 
             // The first StartLine.
             World::EntityList lines = world->Query(Components::StartLine::mask, 0, true);
@@ -330,7 +330,7 @@ namespace Systems
                 // Reset: no crossing test across the teleport -- a reset right behind the line must
                 // neither finish nor start a lap. Back to the last validated gate, the lap goes on;
                 // reset anywhere else (no gate validated yet), it is void.
-                if (Driver::WasResetThisFrame(vehicle))
+                if (world->GetSystem<Systems::Driver>().WasResetThisFrame(vehicle))
                 {
                     if (!car.respawned)
                         car.lapValid = false;
@@ -392,7 +392,6 @@ namespace Systems
         }
     };
 }
-Systems::LapTimer lapTimer;
 
 // "1:23.456" (or "23.456" under a minute)
 static void FormatLapTime(double seconds, char* out, size_t size)
@@ -410,8 +409,8 @@ static void FormatLapTime(double seconds, char* out, size_t size)
 
 void Systems::LapTimer::Window::Update()
 {
-    const CarLaps* car = lapTimer.PlayerCar();
-    if (!lapTimer.hasStartLine && (car == nullptr || car->count == 0))
+    const CarLaps* car = world.GetSystem<Systems::LapTimer>().PlayerCar();
+    if (!world.GetSystem<Systems::LapTimer>().hasStartLine && (car == nullptr || car->count == 0))
         return;     // nothing to time on this track
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -444,7 +443,7 @@ void Systems::LapTimer::Window::Update()
 
     bool smallFont = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
-    if (!lapTimer.hasStartLine)
+    if (!world.GetSystem<Systems::LapTimer>().hasStartLine)
         ImGui::TextColored(GameStyle::red, "No start line");
     else if (car == nullptr)
         ImGui::TextColored(GameStyle::dim, "No car");
@@ -452,8 +451,8 @@ void Systems::LapTimer::Window::Update()
         ImGui::TextColored(GameStyle::dim, "Cross the line to start");
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
-    else if (lapTimer.checkpointCount > 0)
-        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, lapTimer.checkpointCount);
+    else if (world.GetSystem<Systems::LapTimer>().checkpointCount > 0)
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, world.GetSystem<Systems::LapTimer>().checkpointCount);
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
     if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
@@ -516,7 +515,7 @@ void Systems::LapTimer::Window::Update()
 
     ImGui::Spacing();
     if (ImGui::Button("Reset"))
-        lapTimer.Reset();
+        world.GetSystem<Systems::LapTimer>().Reset();
 
     GameStyle::PopFont(smallFont);
     ImGui::End();

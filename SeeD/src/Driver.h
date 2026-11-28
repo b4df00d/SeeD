@@ -19,14 +19,14 @@ namespace Systems
         // Every car ResetVehicle teleported this frame (player, and later AI / network drivers going
         // through the same function). Cleared at the start of Update, read by systems that
         // runAfter Driver -- Systems::LapTimer voids the lap of a car that was reset.
-        static std::vector<World::Entity> resetsThisFrame;
+        std::vector<World::Entity> resetsThisFrame;
 
         // Where a reset puts a car when some system knows better than "where it stands": the lap timer
         // answers with the last gate the car validated (LapTimer.h, included after this file). Returns
         // false to fall back to the default reset below.
-        static std::function<bool(World::Entity vehicle, float3& position, quaternion& rotation)> resetPose;
+        std::function<bool(World::Entity vehicle, float3& position, quaternion& rotation)> resetPose;
 
-        static bool WasResetThisFrame(World::Entity vehicle)
+        bool WasResetThisFrame(World::Entity vehicle)
         {
             for (const World::Entity& reset : resetsThisFrame)
                 if (reset.id == vehicle.id && reset.rev == vehicle.rev)
@@ -42,17 +42,14 @@ namespace Systems
         {
         }
 
-        // The car under the wheel: the selected one in the editor when the selection is (part of) a
-        // car, so a scene with more than one car is drivable at all. Otherwise the first car.
-        static World::Entity FindVehicle(World* world)
+        // The car to drive: the one the editor last selected (it sets `vehicle`), while that is still a
+        // car; otherwise the first car in the world.
+        World::Entity vehicle;
+
+        World::Entity FindVehicle(World* world)
         {
-            World::Entity selected = editorState.selectedObject;
-            if (selected.IsValid())
-            {
-                World::Entity buggy = RCBuggyChassisOf(selected);
-                if (buggy.IsValid())
-                    return buggy;
-            }
+            if (vehicle.IsValid() && RCBuggyChassisOf(vehicle).IsValid())
+                return vehicle;
             return RCBuggyFirst(world);
         }
 
@@ -92,7 +89,7 @@ namespace Systems
         // optional here: see Physics::StopBody.
         static constexpr float fallOffHeight = -1.0f;      // m; below this the car is reset automatically
 
-        static void ResetVehicle(World::Entity vehicle)
+        void ResetVehicle(World::Entity vehicle)
         {
             if (!vehicle.Has<Components::Transform>())
                 return;
@@ -104,7 +101,7 @@ namespace Systems
             if (resetPose && resetPose(vehicle, position, rotation))
             {
                 PhysicsSetWorldPose(vehicle, position, rotation);
-                physics.StopBody(vehicle);
+                world.GetSystem<Physics>().StopBody(vehicle);
                 resetsThisFrame.push_back(vehicle);
                 return;
             }
@@ -133,7 +130,7 @@ namespace Systems
             // and teleports the body -- the one supported way of moving something under simulation.
             PhysicsSetWorldPose(vehicle, target, MatrixToQuaternion(float3x3(upright)));
 
-            physics.StopBody(vehicle);
+            world.GetSystem<Physics>().StopBody(vehicle);
 
             resetsThisFrame.push_back(vehicle);
         }
@@ -196,7 +193,4 @@ namespace Systems
             SetInput(vehicle, throttle, steering);
         }
     };
-    std::vector<World::Entity> Driver::resetsThisFrame;
-    std::function<bool(World::Entity, float3&, quaternion&)> Driver::resetPose;
 }
-Systems::Driver driver;

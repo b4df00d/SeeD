@@ -4,16 +4,15 @@
 // knownComponents) and the metadata generator (GenerateComponentMetaData) now live in
 // ComponentMetaTypes.h, included from World.h. Only the call sites remain in this file.
 
+// The editor's own state. Only editor code reads it: what the rest of the engine reacts to (the
+// selection) is pushed to it by SelectionSync (Editor.h).
 struct EditorState
 {
     bool show = true;
     World::Entity selectedObject = entityInvalid;
-    bool dirtyHierarchy = true;
+    bool dirtyHierarchy = true;     // hierarchy-only edits (filter, rename); entity add/remove is World::structureVersion
 
     String currentWorldPath;
-
-    float4x4 cameraView;
-    float4x4 cameraProj;
 };
 EditorState editorState ;
 

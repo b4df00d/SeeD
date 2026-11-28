@@ -392,6 +392,8 @@ struct Physics : Systems::SystemBase
     uint childrenWithoutBodyFrame = ~0u;
 
     uint syncFrame = 0;
+    // Drawn by the debug renderer even with drawPhysicsShapes off. The editor sets it to its selection.
+    World::Entity debugHighlight;
     float accumulator = 0.0f;
 
 #ifdef JPH_DEBUG_RENDERER
@@ -518,9 +520,9 @@ struct Physics : Systems::SystemBase
         const HLSL::Camera& camera = mainViewCamera;
         debugRenderer->SetCameraPos(JPH::RVec3(camera.worldPos.f32[0], camera.worldPos.f32[1], camera.worldPos.f32[2]));
 
-        // Normalized once so the two draws below only have to test the id: a stale selection (the
-        // entity was released) reads as "nothing selected" rather than as a live entity.
-        World::Entity selected = editorState.selectedObject;
+        // Normalized once so the two draws below only have to test the id: a stale highlight (the
+        // entity was released) reads as "nothing" rather than as a live entity.
+        World::Entity selected = debugHighlight;
         if (!selected.IsValid())
             selected = World::Entity();
 
@@ -692,7 +694,7 @@ private:
         if (meshPath.empty())
             return false;
 
-        MeshData meshData = meshLoader.Read(meshPath);
+        MeshData meshData = assetLibrary.meshLoader.Read(meshPath);
         if (meshData.vertices.empty() || meshData.LODs.empty())
             return false;
 
@@ -1630,14 +1632,13 @@ private:
         bodies[entityId] = { body->GetID(), entityRev, syncFrame, ComputeTransformVersion(ent), { scale[0], scale[1], scale[2] } };
     }
 };
-Physics physics;
 
 namespace Systems
 {
     struct PhysicsStep : SystemBase
     {
         PhysicsStep() { phase = Phase::afterRender; }
-        void Update(World* world) override { physics.Step(); }
+        void Update(World* world) override { world->GetSystem<Physics>().Step(); }
     };
 }
-Systems::PhysicsStep physicsStep;
+

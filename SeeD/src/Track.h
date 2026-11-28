@@ -2850,14 +2850,14 @@ namespace Systems
                     TrackGen::V3 centre;
                     if (!piece.mesh.ToMesh(mat, original, centre))
                         continue;
-                    MeshData meshData = meshLoader.Process(original, 0, 0);
+                    MeshData meshData = assetLibrary.meshLoader.Process(original, 0, 0);
                     if (meshData.LODs.empty())
                         continue;
                     String name = std::format("{}{:08X}_{}_{}", prefix, id, piece.name, matNames[mat]);
-                    assetID assetId = meshLoader.Write(meshData, name);
+                    assetID assetId = assetLibrary.meshLoader.Write(meshData, name);
                     written++;
                     // same name, same id as last build: the physics cache would hand back the old shape
-                    physics.ForgetMeshShape(assetId);
+                    world.GetSystem<Physics>().ForgetMeshShape(assetId);
 
                     World::Entity meshEnt;
                     meshEnt.Make(Components::Mesh::mask);
@@ -2931,7 +2931,7 @@ namespace Systems
         {
             ZoneScopedN("TrackRebuild");
             ReleasePieces(rec);
-            world->structureChanged = true;
+            world->StructureChanged();
 
             if (rec.gym)
             {
@@ -3039,7 +3039,7 @@ namespace Systems
                 if (!alive)
                 {
                     ReleasePieces(it->second);
-                    world->structureChanged = true;
+                    world->StructureChanged();
                     it = records.erase(it);
                 }
                 else
@@ -3086,7 +3086,6 @@ namespace Systems
         }
     };
 }
-Systems::TrackBuilder trackBuilder;
 
 // =================================================================================================
 //  New track: entity + its materials
@@ -3110,7 +3109,7 @@ static Components::Handle<Components::Texture> TrackTexture(const char* file)
 {
     if (assetLibrary.FindInImportPath(file).empty())
         return Components::Handle<Components::Texture>{ entityInvalid };
-    return textureLoader.ImportByName(file);
+    return assetLibrary.textureLoader.ImportByName(file);
 }
 
 static World::Entity MakeTrack()
@@ -3468,7 +3467,7 @@ void TrackEditorWindow::Update()
     {
         ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");
         ImGui::End();
-        trackBuilder.interacting = false;
+        world.GetSystem<Systems::TrackBuilder>().interacting = false;
         return;
     }
 
@@ -3534,7 +3533,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         frameRequested = true;
     ImGui::SameLine();
     if (ImGui::Button("Rebuild now"))
-        trackBuilder.RequestRebuild(trackEnt);
+        world.GetSystem<Systems::TrackBuilder>().RequestRebuild(trackEnt);
     ImGui::SameLine();
     ImGui::BeginDisabled(undo.empty());
     if (ImGui::Button("Undo"))
@@ -3551,7 +3550,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     }
     else if (preview)
         ImGui::TextDisabled("%s", preview->message.c_str());
-    Systems::TrackBuilder::Record* rec = trackBuilder.Find(trackEnt);
+    Systems::TrackBuilder::Record* rec = world.GetSystem<Systems::TrackBuilder>().Find(trackEnt);
     if (rec && rec->build && rec->build->ok)
         ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s", rec->pieces.size(), rec->build->milliseconds,
                             rec->builtHash == TrackHash(t) ? "" : " (pending)");
@@ -4041,7 +4040,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z))
         PopUndo(t);
 
-    trackBuilder.interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+    world.GetSystem<Systems::TrackBuilder>().interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
 
     dl->PopClipRect();
 }
@@ -4063,8 +4062,8 @@ namespace Components
                 trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
-                trackBuilder.RequestRebuild(ent);
-            if (auto* rec = trackBuilder.Find(ent); rec && rec->build)
+                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
+            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
         }
         ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
@@ -4210,7 +4209,7 @@ struct TrackGizmo3D
 
         float4x4 W = ComputeWorldMatrix(ent);
         float4x4 invW = inverse(W);
-        float4x4 viewProj = mul(inverse(editorState.cameraView), editorState.cameraProj);
+        float4x4 viewProj = mainViewCamera.viewProj;
         ImVec2 disp = io.DisplaySize;
         auto toWorld = [&](V2 p, float h) { float4 w = mul(float4(p.x, h, p.y, 1.0f), W); return float3(w.xyz); };
         auto W2S = [&](float3 p, ImVec2& out) -> bool
@@ -4230,7 +4229,7 @@ struct TrackGizmo3D
 
         // the last built layout: road edges
         float h = t.roadHeight + 0.01f;
-        if (auto* rec = trackBuilder.Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
+        if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
         {
             const Build& b = *rec->build;
             uint n = (uint)b.pts.size();
@@ -4260,7 +4259,7 @@ struct TrackGizmo3D
             float ny = 1.0f - io.MousePos.y / disp.y * 2.0f;
             float4 q = mul(float4(nx, ny, 0.5f, 1.0f), inverse(viewProj));
             float3 far3 = float3(q.xyz) / (float)q.w;
-            float3 cam = editorState.cameraView[3].xyz;
+            float3 cam = mainViewCamera.view_inv[3].xyz;
             float3 dir = normalize(far3 - cam);
             float3 n = normalize(W[1].xyz);
             float denom = (float)dot(dir, n);
@@ -4373,7 +4372,7 @@ struct TrackGizmo3D
         // keep the click (and the drag) away from the editor camera, which rotates on LMB
         if (hoverPoint >= 0 || hoverSegment >= 0 || dragPoint >= 0)
             ImGui::SetNextFrameWantCaptureMouse(true);
-        trackBuilder.interacting3D = dragPoint >= 0;
+        world.GetSystem<Systems::TrackBuilder>().interacting3D = dragPoint >= 0;
     }
 };
 TrackGizmo3D trackGizmo3D;
@@ -4457,7 +4456,7 @@ static World::Entity MakeGym()
 static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, float margin)
 {
     TrackGen::V2 mn, mx;
-    if (!trackBuilder.TrackBounds(trackEnt, mn, mx))
+    if (!world.GetSystem<Systems::TrackBuilder>().TrackBounds(trackEnt, mn, mx))
         return false;
     auto& g = gymEnt.Get<Components::Gym>();
     g.length = (mx.x - mn.x) + 2.0f * margin;
@@ -4498,8 +4497,8 @@ namespace Components
             ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
-                trackBuilder.RequestRebuild(ent, true);
-            if (auto* rec = trackBuilder.Find(ent, true); rec && rec->build)
+                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent, true);
+            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent, true); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
         }
 

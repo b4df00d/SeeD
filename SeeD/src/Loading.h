@@ -1,9 +1,12 @@
 #pragma once
 
-class AssetLibrary
+// What is known about every asset: its cache file, where it was imported from, its type, and where
+// it lives once loaded (storageIndex). The loaders work with this half only; AssetLibrary, defined
+// after them, adds the loading and owns the loaders and the loaded objects.
+struct AssetCatalog
 {
     std::shared_mutex lock;
-public:
+
     enum class AssetType
     {
         mesh,
@@ -14,163 +17,27 @@ public:
     {
         String path;
         String originalFilePath;
-        AssetLibrary::AssetType type;
-        void* data = nullptr; // points directly into MeshStorage::allMeshes / TextureStorage::textures / ShaderStorage::shaders
-        uint storageIndex = ~0u; // this asset's key in the storage above -- needed to erase it (see TextureStorage::Release)
+        AssetType type;
+        uint storageIndex = ~0u;        // where the loaded object lives in its store; ~0u = not loaded
         uint lastGetFrameCount = 0;
+        bool Resident() const { return storageIndex != ~0u; }
     };
-    // https://www.youtube.com/watch?v=cGB3wT0U5Ao&ab_channel=CppCon
-    // used Open Addressing Hash Map ?
-    // plf::colony ?
     String assetsPath;
     std::unordered_map<assetID, Asset> map;
     std::vector<assetID> assetsAlive;
     String importPath;
     std::unordered_map<assetID, String> allAssetsInImportPath;
     String allAssetsIndexedPath;        // importPath the index above was built from (for diagnostics)
-    std::unordered_map<assetID, uint> loadingRequest;
-    int meshLoadingLimit = 5;
-    int shaderLoadingLimit = 5;
-    int textureLoadingLimit = 5;
-    int unloadFrameThreshold = 600;
-    int meshLoaded = 0;
-    int shaderLoaded = 0;
-    int textureLoaded = 0;
 
-    // Nothing queued for next frame and nothing streamed in during this one.
-    // LoadAssets() clears loadingRequest as it drains it, so anything still in
-    // there was requested by a Get() later in the frame -- i.e. still missing.
-    // Callers should require this to hold for several consecutive frames, since
-    // one quiet frame does not mean the scene finished streaming.
-    bool IsIdle() const
-    {
-        return loadingRequest.empty() && meshLoaded == 0 && shaderLoaded == 0 && textureLoaded == 0;
-    }
-
-    PerFrame<CommandBuffer> commandBuffer;
-    const char* name = "AssetLibraryUpload";
-
-    void On()
-    {
-        ZoneScoped;
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            commandBuffer.Get(i).On(gpu.graphicQueue, name); // not copyQueue: BLAS builds need it. Not compute: the frame-start passes waiting on it are on graphics (see Renderer.h)
-        }
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        fs::create_directories((std::string)assetsPath, ec);
-        fs::create_directories((std::string)importPath, ec);
-    }
-
-    void Off()
-    {
-        ZoneScoped;
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            commandBuffer.Get(i).Off();
-        }
-
-        map.clear();
-        assetsAlive.clear();
-        loadingRequest.clear();
-    }
-
-    void Open()
-    {
-        ZoneScoped;
-
-        auto hr = commandBuffer->cmdAlloc->Reset();
-        commandBuffer->open = true;
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        hr = commandBuffer->cmd->Reset(commandBuffer->cmdAlloc, nullptr);
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-
-#ifdef USE_PIX
-        PIXBeginEvent(commandBuffer->cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name), name);
-#endif
-        profiler.StartProfile(commandBuffer.Get(), name);
-    }
-
-    void Close()
-    {
-        ZoneScoped;
-
-        profiler.EndProfile(commandBuffer.Get());
-#ifdef USE_PIX
-        PIXEndEvent(commandBuffer->cmd);
-#endif
-        auto hr = commandBuffer->cmd->Close();
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        commandBuffer->open = false;
-    }
-
-    void Execute()
-    {
-        if (commandBuffer->open)
-            IOs::Log("{} OPEN !!", name);
-
-        if (endOfLastFrame != nullptr && endOfLastFrame->GetPrevious().queue != commandBuffer->queue) // same queue: already ordered
-        {
-            commandBuffer->queue->Wait(endOfLastFrame->GetPrevious().passEnd.fence, endOfLastFrame->GetPrevious().passEnd.fenceValue);
-        }
-        commandBuffer->queue->ExecuteCommandLists(1, (ID3D12CommandList**)&commandBuffer->cmd);
-        commandBuffer->queue->Signal(commandBuffer->passEnd.fence, ++commandBuffer->passEnd.fenceValue);
-    }
-
-    void CheckAssetsLifeTime()
-    {
-        ZoneScoped;
-        for (uint i=0; i<assetsAlive.size(); i++)
-        {
-            assetID ID = assetsAlive[i];
-            auto& item = map[ID];
-            if (item.type == AssetLibrary::AssetType::shader)
-            {
-                if (Get<Shader>(ID)->NeedReload())
-                {
-                    LoadAsset(ID, false);
-                }
-            }
-            else if (item.type == AssetLibrary::AssetType::mesh || item.type == AssetLibrary::AssetType::texture)
-            {
-                item.lastGetFrameCount++;
-                if (item.lastGetFrameCount > (uint)unloadFrameThreshold)
-                {
-                    if (item.type == AssetLibrary::AssetType::texture)
-                    {
-                        textureStorage.Release(item.storageIndex);
-                        item.data = nullptr;
-                        item.storageIndex = ~0u;
-                        assetsAlive[i] = assetsAlive.back();
-                        assetsAlive.pop_back();
-                        i--;
-                    }
-                    // Mesh eviction deferred: MeshStorage has no slot reclaim yet (only BLAS.Release).
-                    // Meshes stay resident until that exists -- see plan risks.
-                }
-            }
-        }
-    }
-
-    AssetLibrary::AssetType GetType(assetID id)
+    AssetType GetType(assetID id)
     {
         String path = GetPath(id);
         int extentionStart = (uint)path.find_last_of('.') + 1;
         String extenstion = path.substr(extentionStart);
-        AssetLibrary::AssetType type;
-        if (extenstion.starts_with("mesh")) type = AssetLibrary::AssetType::mesh;
-        else if (extenstion.starts_with("hlsl")) type = AssetLibrary::AssetType::shader;
-        else if (extenstion.starts_with("tex")) type = AssetLibrary::AssetType::texture;
+        AssetType type;
+        if (extenstion.starts_with("mesh")) type = AssetType::mesh;
+        else if (extenstion.starts_with("hlsl")) type = AssetType::shader;
+        else if (extenstion.starts_with("tex")) type = AssetType::texture;
 
         return type;
     }
@@ -205,17 +72,16 @@ public:
     }
 
     // The cache file behind `id` was rewritten (re-import): forget the resident copy so the next
-    // Get() streams the new file in. The old MeshStorage slot is leaked (no slot reclaim yet, and
-    // in-flight frames may still read it) -- acceptable for an editor re-import.
+    // Get() streams the new file in. Meshes only (MeshLoader::Write): the old MeshStorage slot is
+    // leaked (no slot reclaim yet, and in-flight frames may still read it) -- acceptable for an
+    // editor re-import.
     void DropResident(assetID id)
     {
         std::unique_lock<std::shared_mutex> lk(lock);
         auto it = map.find(id);
-        if (it == map.end() || it->second.data == nullptr)
+        if (it == map.end() || !it->second.Resident())
             return;
-        if (it->second.type == AssetType::texture)
-            textureStorage.Release(it->second.storageIndex);
-        it->second.data = nullptr;
+        seedAssert(it->second.type == AssetType::mesh);
         it->second.storageIndex = ~0u;
         it->second.lastGetFrameCount = 0;
         assetsAlive.erase(std::remove(assetsAlive.begin(), assetsAlive.end(), id), assetsAlive.end());
@@ -246,48 +112,10 @@ public:
         map[id].path = path;
         map[id].type = type;
         map[id].originalFilePath = "";
-        map[id].data = nullptr;
+        map[id].storageIndex = ~0u;
         lock.unlock();
         return true;
     }
-
-    template<typename T>
-    T* Get(assetID id, bool immediate = false)
-    {
-        if (id == assetID::Invalid)
-            return nullptr;
-
-        if (!map.contains(id) && !ProbeCache(id))
-            return nullptr;
-
-        auto& asset = map[id];
-        if (asset.data == nullptr)
-        {
-            if (!immediate)
-            {
-                lock.lock();
-                loadingRequest[id]++;
-                lock.unlock();
-                return nullptr;
-            }
-            else
-            {
-                LoadAsset(id, true);
-            }
-        }
-
-        if (asset.data != nullptr)
-        {
-            asset.lastGetFrameCount = 0;
-            return (T*)asset.data;
-        }
-
-        return nullptr;
-    }
-
-    void LoadAssets();
-    void LoadAsset(assetID id, bool ignoreBudget);
-
 
     String FindInImportPath(String name)
     {
@@ -336,7 +164,6 @@ public:
         return "";
     }
 };
-AssetLibrary assetLibrary;
 
 #include <wincodec.h>
 //#include "../../Third/DirectXTex-main/WICTextureLoader/WICTextureLoader12.h"
@@ -373,6 +200,9 @@ inline bool LoadImageFromDisk(String path, DirectX::ScratchImage& imageOut, Dire
 class TextureLoader
 {
 public:
+    AssetCatalog& catalog;
+    explicit TextureLoader(AssetCatalog& catalog) : catalog(catalog) {}
+
     IWICImagingFactory* wicFactory = NULL;
     IDStorageFactory* factory;
     IDStorageCompressionCodec* compression;
@@ -595,7 +425,7 @@ public:
 
     String CacheVersionPath(assetID id)
     {
-        return std::format("{}{}.texver", assetLibrary.assetsPath.c_str(), id.hash);
+        return std::format("{}{}.texver", catalog.assetsPath.c_str(), id.hash);
     }
 
     assetID IsCached(String name)
@@ -604,7 +434,7 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.tex", catalog.assetsPath.c_str(), id.hash);
 
         std::ifstream fin(path, std::ios::binary);
         if (fin.is_open())
@@ -613,7 +443,7 @@ public:
 
             // Rebuild a stale entry when its source is at hand: written by an older import
             // pipeline, or the source image changed since. Without a source, keep what we have.
-            String source = assetLibrary.FindInImportPath(name);
+            String source = catalog.FindInImportPath(name);
             if (!source.empty())
             {
                 uint32_t version = 0;
@@ -631,7 +461,7 @@ public:
                     return assetID::Invalid;
                 }
             }
-            return assetLibrary.Add(path, name, id);
+            return catalog.Add(path, name, id);
             //return id;
         }
         return assetID::Invalid;
@@ -650,14 +480,14 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.dds", assetLibrary.assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.dds", catalog.assetsPath.c_str(), id.hash);
 
-        String originalPath = assetLibrary.FindInImportPath(name);
+        String originalPath = catalog.FindInImportPath(name);
         if (originalPath.empty())
         {
             if (logMisses)
                 IOs::Log("  texture '{}': no file with that name under import path '{}' (lookup is by file "
-                         "name only, case-insensitive)", name.c_str(), assetLibrary.importPath.c_str());
+                         "name only, case-insensitive)", name.c_str(), catalog.importPath.c_str());
             return assetID::Invalid;
         }
 
@@ -788,14 +618,14 @@ public:
         }
 
         HANDLE metadataFileHandle = INVALID_HANDLE_VALUE;
-        path = std::format("{}{}.meta", assetLibrary.assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.meta", catalog.assetsPath.c_str(), id.hash);
         if (!CreateFileOnDisk(path.ToWString().c_str(), &metadataFileHandle))
         {
             return assetID::Invalid;
         }
 
         HANDLE texturedataFileHandle = INVALID_HANDLE_VALUE;
-        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.tex", catalog.assetsPath.c_str(), id.hash);
         if (!CreateFileOnDisk(path.ToWString().c_str(), &texturedataFileHandle))
         {
             return assetID::Invalid;
@@ -868,8 +698,8 @@ public:
             ver.write((const char*)&TextureCacheVersion, sizeof(TextureCacheVersion));
         }
 
-        path = std::format("{}{}.tex", assetLibrary.assetsPath.c_str(), id.hash);
-        return assetLibrary.Add(path, name, id);
+        path = std::format("{}{}.tex", catalog.assetsPath.c_str(), id.hash);
+        return catalog.Add(path, name, id);
     }
 
     // Generic "import this file (by name, resolved via FindInImportPath) as a texture asset"
@@ -894,12 +724,14 @@ public:
         return Components::Handle<Components::Texture>{ ent };
     }
 };
-TextureLoader textureLoader;
 
 #include "../../Third/meshoptimizer-master/src/meshoptimizer.h"
 class MeshLoader
 {
 public:
+    AssetCatalog& catalog;
+    explicit MeshLoader(AssetCatalog& catalog) : catalog(catalog) {}
+
 
     struct MeshOriginal
     {
@@ -966,7 +798,7 @@ public:
         String path;
         assetID id;
         id.hash = std::hash<std::string>{}(name);
-        path = std::format("{}{}.mesh", assetLibrary.assetsPath.c_str(), id.hash);
+        path = std::format("{}{}.mesh", catalog.assetsPath.c_str(), id.hash);
 
         // Import always rebuilds the cache entry. A previous {hash}.omm sidecar is indexed by the
         // old triangles: drop it, the import-time bake rewrites it if this mesh still needs one.
@@ -998,11 +830,11 @@ public:
             fout.close();
         }
 
-        String metaPath = std::format("{}{}.meta", assetLibrary.assetsPath.c_str(), id.hash);
+        String metaPath = std::format("{}{}.meta", catalog.assetsPath.c_str(), id.hash);
         std::ofstream meta(metaPath, std::ios::binary);
         if (meta.is_open())
         {
-            uint32_t type = (uint32_t)AssetLibrary::AssetType::mesh;
+            uint32_t type = (uint32_t)AssetCatalog::AssetType::mesh;
             uint32_t nameLen = (uint32_t)name.size();
             meta.write((char*)&type, sizeof(type));
             meta.write((char*)&nameLen, sizeof(nameLen));
@@ -1010,8 +842,8 @@ public:
             meta.close();
         }
 
-        assetLibrary.Add(path, name, id);
-        assetLibrary.DropResident(id); // already streamed in this session -> reload the new geometry
+        catalog.Add(path, name, id);
+        catalog.DropResident(id); // already streamed in this session -> reload the new geometry
         return id;
     }
 
@@ -1020,13 +852,13 @@ public:
     static constexpr uint32_t ommMagic = 0x4D4D4F53; // 'SOMM'
     static constexpr uint32_t ommVersion = 2; // 2: LOD0 only, no per-LOD sections
 
-    String OMMPath(String meshPath)
+    static String OMMPath(String meshPath)
     {
         std::string p = meshPath;
         return String(p.substr(0, p.find_last_of('.')) + ".omm");
     }
 
-    bool ReadOMM(String meshPath, OMMData& omm)
+    static bool ReadOMM(String meshPath, OMMData& omm)
     {
         ZoneScoped;
         std::ifstream fin((std::string)OMMPath(meshPath), std::ios::binary);
@@ -1051,7 +883,7 @@ public:
         return fin.good() && omm.IsValid();
     }
 
-    void WriteOMM(String meshPath, OMMData& omm)
+    static void WriteOMM(String meshPath, OMMData& omm)
     {
         ZoneScoped;
         std::ofstream fout((std::string)OMMPath(meshPath), std::ios::binary);
@@ -1240,7 +1072,6 @@ public:
         return Components::Handle<Components::Mesh>{ ent };
     }
 };
-MeshLoader meshLoader;
 
 #include "../../Third/assimp-master/include/assimp/Importer.hpp"
 #include "../../Third/assimp-master/include/assimp/Exporter.hpp"
@@ -1482,7 +1313,7 @@ namespace OMMBake
             omm::DestroyBaker(baker);
         }
 
-        meshLoader.WriteOMM(meshPath, ommData);
+        MeshLoader::WriteOMM(meshPath, ommData);
 
         // one greppable line per bake, to calibrate maxWorkloadSize on real imports
         IOs::Log("OMM bake: {} | tris={} tex={}x{} (src {}x{}) estWorkload={} budget={} prep={:.1f}ms bake={:.1f}ms micromaps={} arrayData={}KB -> {}",
@@ -1498,6 +1329,13 @@ namespace OMMBake
 #include <cstdarg>
 class SceneLoader
 {
+    AssetCatalog& catalog;
+    MeshLoader& meshLoader;
+    TextureLoader& textureLoader;
+public:
+    SceneLoader(AssetCatalog& catalog, MeshLoader& meshLoader, TextureLoader& textureLoader)
+        : catalog(catalog), meshLoader(meshLoader), textureLoader(textureLoader) {}
+private:
     std::vector<World::Entity> meshIndexToEntity;
     std::vector<World::Entity> matIndexToEntity;
     std::vector<World::Entity> animationIndexToEntity;
@@ -1590,7 +1428,7 @@ public:
         textureToEntity.clear();
         nodeToEntity.clear();
 
-        editorState.dirtyHierarchy = true;
+        world.StructureChanged();
     }
 
     // entity created for each mesh-less node of the scene being imported (cleared per import)
@@ -1806,7 +1644,7 @@ public:
         String exts[] = { "jpg", "jpeg", "tif", "png" };
         while (true)
         {
-            String originalPath = assetLibrary.FindInImportPath(texName);
+            String originalPath = catalog.FindInImportPath(texName);
             if (originalPath.size() > 0 && LoadImageFromDisk(originalPath, imageOut))
             {
                 texNameOut = texName;
@@ -1850,7 +1688,7 @@ public:
         if (!LoadAlbedoImageForOMM(mat, texName, image))
             return;
 
-        String meshPath = std::format("{}{}.mesh", assetLibrary.assetsPath.c_str(), meshId.hash);
+        String meshPath = std::format("{}{}.mesh", catalog.assetsPath.c_str(), meshId.hash);
         OMMBake::BakeAndWrite(std::move(image), std::hash<std::string>{}(texName), mesh, meshPath);
     }
 
@@ -1978,13 +1816,13 @@ public:
         World::Entity shader;
         shader.Make(Components::Shader::mask);
         auto& shaderCmp = shader.Get<Components::Shader>();
-        shaderCmp.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
+        shaderCmp.id = catalog.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
         strcpy_s(shaderCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
 
         World::Entity shaderCutout;
         shaderCutout.Make(Components::Shader::mask);
         auto& shaderCutoutCmp = shaderCutout.Get<Components::Shader>();
-        shaderCutoutCmp.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
+        shaderCutoutCmp.id = catalog.Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
         strcpy_s(shaderCutoutCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultGCutout");
 
         IOs::Log("  materials : {}", _scene->mNumMaterials);
@@ -2264,37 +2102,30 @@ public:
         }
     }
 };
-SceneLoader sceneLoader;
 
-// Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
-// (gltf / glb / fbx ...) goes through the importer.
-World::LoadResult LoadScene(String path)
-{
-    if (World::IsWorldFile(path))
-        return world.Load(path);
-    sceneLoader.Load(path);
-    World::LoadResult result;
-    result.imported = true;
-    return result;
-}
 
 #include <deque>
 #include <unordered_set>
 #include <atomic>
 
-// OMM baker behind the "bake OMM" button on the Instance component (for meshes whose alpha
-// texture is assigned in-engine, where the import-time bake can't see the pairing, or to force
-// a re-bake). Bakes on a worker thread and (re)writes the {hash}.omm sidecar, which
-// MeshStorage::LoadBLAS picks up on the NEXT run (no live BLAS reload).
+// Runtime OMM baker, for meshes whose alpha texture is paired with them in-engine, where the
+// import-time bake can't see the pairing. Bakes on a worker thread and (re)writes the {hash}.omm
+// sidecar, which MeshStorage::LoadBLAS picks up on the NEXT run (no live BLAS reload).
+// No caller yet: the "bake OMM" button is gone, the baker is meant to decide on its own when an
+// instance's mesh / alpha texture pairing needs a (re)bake.
 class OMMBaker
 {
 public:
+    AssetCatalog& catalog;
+    MeshLoader& meshLoader;
+    OMMBaker(AssetCatalog& catalog, MeshLoader& meshLoader) : catalog(catalog), meshLoader(meshLoader) {}
+
 
     void On()
     {
         // populate AssetLibrary's lazy import-file map now, on the main thread: afterwards
         // FindInImportPath is read-only and safe to call from the worker
-        assetLibrary.FindInImportPath("");
+        catalog.FindInImportPath("");
     }
 
     void Off()
@@ -2304,8 +2135,8 @@ public:
             worker.join();
     }
 
-    // called from the editor UI (main thread): resolve everything that touches the world
-    // here, so the worker never reads components
+    // main thread: resolve everything that touches the world here, so the worker never reads
+    // components
     void RequestBake(Components::Instance& instanceCmp)
     {
         if (!instanceCmp.mesh.IsValid() || !instanceCmp.material.IsValid())
@@ -2317,14 +2148,14 @@ public:
             return;
         }
         assetID meshId = instanceCmp.mesh.Get().id;
-        if (!assetLibrary.map.contains(meshId))
+        if (!catalog.map.contains(meshId))
         {
             IOs::Log("bake OMM: mesh is not in the asset library");
             return;
         }
 
         Request req;
-        req.meshPath = assetLibrary.GetPath(meshId);
+        req.meshPath = catalog.GetPath(meshId);
         req.texName = World::Entity(materialCmp.baseColorTexture).Get<Components::Name>().name;
         IOs::Log("bake OMM: queued {} <- {}", req.meshPath.c_str(), req.texName.c_str());
 
@@ -2362,7 +2193,7 @@ private:
                 continue;
             }
 
-            String srcPath = assetLibrary.FindInImportPath(req.texName);
+            String srcPath = catalog.FindInImportPath(req.texName);
             if (srcPath.size() == 0)
             {
                 IOs::Log("bake OMM: source image not found for {}", req.texName.c_str());
@@ -2386,22 +2217,7 @@ private:
     std::mutex lock;
     std::deque<Request> queue;
 };
-OMMBaker ommBakeQueue;
 
-namespace Components
-{
-    // Declared in World.h; defined here so the "bake OMM" button can call OMMBaker directly
-    // instead of going through a function pointer set up during OMMBaker::On().
-    static void InstancePropertyDraw(char* p)
-    {
-        DefaultPropertyDraw(Instance::mask, p);
-
-        Instance* instance = (Instance*)p;
-        ImGui::Spacing();
-        if (ImGui::Button("bake OMM"))
-            ommBakeQueue.RequestBake(*instance);
-    }
-}
 
 #pragma comment(lib, "dxcompiler.lib")
 #include "../../Third/DirectXShaderCompiler-main/inc/dxcapi.h"
@@ -2579,7 +2395,7 @@ struct ShaderStatsCollector
         MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING);
     }
 
-    void Update()
+    void Update(bool shadersReloaded)
     {
         // Live shader stats: when a shader hot-reloads, restart the GPU timing window so the
         // averages reflect the NEW shader, then periodically dump shaderStats.csv. The external
@@ -2587,7 +2403,7 @@ struct ShaderStatsCollector
         if (options.shaderStatsCsv)
         {
             float dt = engineTime.deltaSeconds;
-            if (assetLibrary.shaderLoaded > 0)
+            if (shadersReloaded)
             {
                 shaderStatsSecondsSinceReload = 0.0f;
                 profiler.ResetSamples();
@@ -3694,113 +3510,331 @@ public :
         return compiled;
     }
 };
-ShaderLoader shaderLoader;
 
 
-inline void AssetLibrary::LoadAssets()
+// The asset library: the catalog, the loaders that bring each asset type in, and the loaded objects
+// themselves. Assets are requested with Get<T> and streamed in a few per frame (LoadAssets).
+class AssetLibrary : public AssetCatalog
 {
-    //ZoneScoped;
-    meshLoaded = 0;
-    shaderLoaded = 0;
-    textureLoaded = 0;
+public:
+    // loaded objects, by Asset::storageIndex
+    MeshStorage meshStorage;            // GPU geometry pools + BLAS; Mesh entries by storageIndex
+    AssetStore<Resource> textureStore;
+    AssetStore<Shader> shaderStore;
 
-    for (auto& item : loadingRequest)
+    // loaders and importers
+    TextureLoader textureLoader{ *this };
+    MeshLoader meshLoader{ *this };
+    SceneLoader sceneLoader{ *this, meshLoader, textureLoader };
+    ShaderLoader shaderLoader;
+    OMMBaker ommBaker{ *this, meshLoader };
+
+    std::unordered_map<assetID, uint> loadingRequest;
+    int meshLoadingLimit = 5;
+    int shaderLoadingLimit = 5;
+    int textureLoadingLimit = 5;
+    int unloadFrameThreshold = 600;
+    int meshLoaded = 0;
+    int shaderLoaded = 0;
+    int textureLoaded = 0;
+
+    // Nothing queued for next frame and nothing streamed in during this one.
+    // LoadAssets() clears loadingRequest as it drains it, so anything still in
+    // there was requested by a Get() later in the frame -- i.e. still missing.
+    // Callers should require this to hold for several consecutive frames, since
+    // one quiet frame does not mean the scene finished streaming.
+    bool IsIdle() const
     {
-        assetID id = item.first;
-        
-        LoadAsset(id, false);
-
-        if (meshLoaded > meshLoadingLimit && shaderLoaded > shaderLoadingLimit && textureLoaded > textureLoadingLimit)
-            break;
+        return loadingRequest.empty() && meshLoaded == 0 && shaderLoaded == 0 && textureLoaded == 0;
     }
-    loadingRequest.clear();
-    CheckAssetsLifeTime();
-}
 
-inline void AssetLibrary::LoadAsset(assetID id, bool ignoreBudget)
-{
-    switch (map[id].type)
+    PerFrame<CommandBuffer> commandBuffer;
+    const char* name = "AssetLibraryUpload";
+
+    void On()
     {
-    case AssetLibrary::AssetType::mesh:
-    {
-        if (ignoreBudget || meshLoaded < meshLoadingLimit)
+        ZoneScoped;
+        for (uint i = 0; i < FRAMEBUFFERING; i++)
         {
-            MeshData meshData = meshLoader.Read(map[id].path);
-            if (meshData.vertices.size() > 0)
-            {
-                OMMData ommData;
-                bool hasOMM = meshLoader.ReadOMM(map[id].path, ommData);
-                Mesh& mesh = meshStorage.GetOrCreate(meshData, commandBuffer.Get(), hasOMM ? &ommData : nullptr);
-                lock.lock();
-                map[id].data = &mesh;
-                map[id].storageIndex = mesh.storageIndex;
-                map[id].lastGetFrameCount = 0;
-                assetsAlive.push_back(id);
-                meshLoaded++;
-                lock.unlock();
-            }
+            commandBuffer.Get(i).On(gpu.graphicQueue, name); // not copyQueue: BLAS builds need it. Not compute: the frame-start passes waiting on it are on graphics (see Renderer.h)
         }
-    }
-    break;
-    case AssetLibrary::AssetType::shader:
-    {
-        if (ignoreBudget || shaderLoaded < shaderLoadingLimit)
-        {
-            auto tokens = map[id].path.Split("|");
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::create_directories((std::string)assetsPath, ec);
+        fs::create_directories((std::string)importPath, ec);
 
-            Shader shader;
-            bool compiled = shaderLoader.Load(shader, tokens[0], tokens[1]);
-            if (compiled)
+        meshStorage.On();
+        meshLoader.On();
+        sceneLoader.On();
+        textureLoader.On();
+        shaderLoader.On();
+        ommBaker.On();
+    }
+
+    void Off()
+    {
+        ZoneScoped;
+        shaderLoader.Off();
+        ommBaker.Off();
+        textureLoader.Off();
+        meshLoader.Off();
+        sceneLoader.Off();
+        meshStorage.Off();
+        textureStore.Clear();
+        shaderStore.Clear();
+        for (uint i = 0; i < FRAMEBUFFERING; i++)
+        {
+            commandBuffer.Get(i).Off();
+        }
+
+        map.clear();
+        assetsAlive.clear();
+        loadingRequest.clear();
+    }
+
+    void Open()
+    {
+        ZoneScoped;
+
+        auto hr = commandBuffer->cmdAlloc->Reset();
+        commandBuffer->open = true;
+        if (FAILED(hr))
+        {
+            GPU::PrintDeviceRemovedReason(hr);
+        }
+        hr = commandBuffer->cmd->Reset(commandBuffer->cmdAlloc, nullptr);
+        if (FAILED(hr))
+        {
+            GPU::PrintDeviceRemovedReason(hr);
+        }
+
+#ifdef USE_PIX
+        PIXBeginEvent(commandBuffer->cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name), name);
+#endif
+        profiler.StartProfile(commandBuffer.Get(), name);
+    }
+
+    void Close()
+    {
+        ZoneScoped;
+
+        profiler.EndProfile(commandBuffer.Get());
+#ifdef USE_PIX
+        PIXEndEvent(commandBuffer->cmd);
+#endif
+        auto hr = commandBuffer->cmd->Close();
+        if (FAILED(hr))
+        {
+            GPU::PrintDeviceRemovedReason(hr);
+        }
+        commandBuffer->open = false;
+    }
+
+    void Execute()
+    {
+        if (commandBuffer->open)
+            IOs::Log("{} OPEN !!", name);
+
+        if (endOfLastFrame != nullptr && endOfLastFrame->GetPrevious().queue != commandBuffer->queue) // same queue: already ordered
+        {
+            commandBuffer->queue->Wait(endOfLastFrame->GetPrevious().passEnd.fence, endOfLastFrame->GetPrevious().passEnd.fenceValue);
+        }
+        commandBuffer->queue->ExecuteCommandLists(1, (ID3D12CommandList**)&commandBuffer->cmd);
+        commandBuffer->queue->Signal(commandBuffer->passEnd.fence, ++commandBuffer->passEnd.fenceValue);
+    }
+
+    void CheckAssetsLifeTime()
+    {
+        ZoneScoped;
+        for (uint i = 0; i < assetsAlive.size(); i++)
+        {
+            assetID ID = assetsAlive[i];
+            auto& item = map[ID];
+            if (item.type == AssetType::shader)
             {
-                lock.lock();
-                bool firstLoad = map[id].data == nullptr;
-                uint index;
-                Shader& slot = shaderStorage.GetOrCreate(firstLoad ? ~0u : map[id].storageIndex, index);
-                if (firstLoad)
+                if (Get<Shader>(ID)->NeedReload())
                 {
-                    map[id].data = &slot;
-                    map[id].storageIndex = index;
-                    assetsAlive.push_back(id);
+                    LoadAsset(ID, false);
                 }
-                *(Shader*)map[id].data = shader;
-                map[id].lastGetFrameCount = 0;
-                shaderLoaded++;
-                lock.unlock();
             }
-            else
+            else if (item.type == AssetType::mesh || item.type == AssetType::texture)
             {
-                // Failed compile: keep the last-good shader live, but copy the edited file's
-                // timestamps onto it so NeedReload() doesn't recompile every frame (reload storm)
-                // until the source actually changes again. Fixing the file bumps mtime -> reloads.
-                if (map[id].data != nullptr)
-                    ((Shader*)map[id].data)->creationTime = shader.creationTime;
-                shader.Release();
+                item.lastGetFrameCount++;
+                if (item.lastGetFrameCount > (uint)unloadFrameThreshold)
+                {
+                    if (item.type == AssetType::texture)
+                    {
+                        textureStore.Release(item.storageIndex);
+                        item.storageIndex = ~0u;
+                        assetsAlive[i] = assetsAlive.back();
+                        assetsAlive.pop_back();
+                        i--;
+                    }
+                    // Mesh eviction deferred: MeshStorage has no slot reclaim yet (only BLAS.Release).
+                    // Meshes stay resident until that exists -- see plan risks.
+                }
             }
         }
     }
-    break;
-    case AssetLibrary::AssetType::texture:
+
+    // The loaded object behind a storage index, in the store of its type.
+    template<typename T>
+    T* Loaded(uint storageIndex)
     {
-        if (ignoreBudget || textureLoaded < textureLoadingLimit)
+        if constexpr (std::is_same_v<T, Mesh>)
         {
-            Resource texture = textureLoader.Read(map[id].path, map[id].originalFilePath);
-            if (texture.allocation != nullptr)
+            auto it = meshStorage.allMeshes.find(storageIndex);
+            return it == meshStorage.allMeshes.end() ? nullptr : &it->second;
+        }
+        else if constexpr (std::is_same_v<T, Shader>)
+            return shaderStore.Find(storageIndex);
+        else
+        {
+            static_assert(std::is_same_v<T, Resource>, "assets are meshes, shaders or textures");
+            return textureStore.Find(storageIndex);
+        }
+    }
+
+    template<typename T>
+    T* Get(assetID id, bool immediate = false)
+    {
+        if (id == assetID::Invalid)
+            return nullptr;
+
+        if (!map.contains(id) && !ProbeCache(id))
+            return nullptr;
+
+        auto& asset = map[id];
+        if (!asset.Resident())
+        {
+            if (!immediate)
             {
                 lock.lock();
-                uint index;
-                Resource& slot = textureStorage.GetOrCreate(texture, index);
-                map[id].data = &slot;
-                map[id].storageIndex = index;
-                map[id].lastGetFrameCount = 0;
-                assetsAlive.push_back(id);
-                textureLoaded++;
+                loadingRequest[id]++;
                 lock.unlock();
+                return nullptr;
             }
+            LoadAsset(id, true);
+        }
+
+        if (asset.Resident())
+        {
+            asset.lastGetFrameCount = 0;
+            return Loaded<T>(asset.storageIndex);
+        }
+        return nullptr;
+    }
+
+    // Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
+    // (gltf / glb / fbx ...) goes through the importer.
+    World::LoadResult LoadScene(String path)
+    {
+        if (World::IsWorldFile(path))
+            return world.Load(path);
+        sceneLoader.Load(path);
+        World::LoadResult result;
+        result.imported = true;
+        return result;
+    }
+
+    void LoadAssets()
+    {
+        //ZoneScoped;
+        meshLoaded = 0;
+        shaderLoaded = 0;
+        textureLoaded = 0;
+
+        for (auto& item : loadingRequest)
+        {
+            assetID id = item.first;
+            
+            LoadAsset(id, false);
+
+            if (meshLoaded > meshLoadingLimit && shaderLoaded > shaderLoadingLimit && textureLoaded > textureLoadingLimit)
+                break;
+        }
+        loadingRequest.clear();
+        CheckAssetsLifeTime();
+    }
+
+    void LoadAsset(assetID id, bool ignoreBudget)
+    {
+        switch (map[id].type)
+        {
+        case AssetType::mesh:
+            if ((ignoreBudget || meshLoaded < meshLoadingLimit) && LoadMesh(id)) meshLoaded++;
+            break;
+        case AssetType::shader:
+            if ((ignoreBudget || shaderLoaded < shaderLoadingLimit) && LoadShader(id)) shaderLoaded++;
+            break;
+        case AssetType::texture:
+            if ((ignoreBudget || textureLoaded < textureLoadingLimit) && LoadTexture(id)) textureLoaded++;
+            break;
+        default:
+            seedAssert(false);
+            break;
         }
     }
-    break;
-    default:
-        seedAssert(false);
-        break;
+
+private:
+    // the asset is now in its store at `storageIndex` (caller holds the lock)
+    void MarkResident(assetID id, uint storageIndex)
+    {
+        Asset& asset = map[id];
+        if (!asset.Resident())
+            assetsAlive.push_back(id);
+        asset.storageIndex = storageIndex;
+        asset.lastGetFrameCount = 0;
     }
-}
+
+    bool LoadMesh(assetID id)
+    {
+        MeshData meshData = meshLoader.Read(map[id].path);
+        if (meshData.vertices.size() == 0)
+            return false;
+        OMMData ommData;
+        bool hasOMM = meshLoader.ReadOMM(map[id].path, ommData);
+        Mesh& mesh = meshStorage.GetOrCreate(meshData, commandBuffer.Get(), hasOMM ? &ommData : nullptr);
+        std::lock_guard<std::shared_mutex> lk(lock);
+        MarkResident(id, mesh.storageIndex);
+        return true;
+    }
+
+    // A shader reloads in place (hot reload): its slot, and every Shader& handed out, stay the same.
+    bool LoadShader(assetID id)
+    {
+        auto tokens = map[id].path.Split("|");
+        Shader shader;
+        if (!shaderLoader.Load(shader, tokens[0], tokens[1]))
+        {
+            // Failed compile: keep the last-good shader live, but copy the edited file's timestamps
+            // onto it so NeedReload() doesn't recompile every frame (reload storm) until the source
+            // actually changes again. Fixing the file bumps mtime -> reloads.
+            if (Shader* live = Loaded<Shader>(map[id].storageIndex))
+                live->creationTime = shader.creationTime;
+            shader.Release();
+            return false;
+        }
+        std::lock_guard<std::shared_mutex> lk(lock);
+        uint index = map[id].storageIndex;
+        Shader* slot = Loaded<Shader>(index);
+        if (slot == nullptr)
+            slot = &shaderStore.Claim(index);
+        *slot = shader;
+        MarkResident(id, index);
+        return true;
+    }
+
+    bool LoadTexture(assetID id)
+    {
+        Resource texture = textureLoader.Read(map[id].path, map[id].originalFilePath);
+        if (texture.allocation == nullptr)
+            return false;
+        std::lock_guard<std::shared_mutex> lk(lock);
+        uint index;
+        textureStore.Claim(index) = texture;
+        MarkResident(id, index);
+        return true;
+    }
+};
+AssetLibrary assetLibrary;

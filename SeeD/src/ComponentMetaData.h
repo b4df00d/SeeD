@@ -120,7 +120,7 @@ knownComponents.push_back(
  	}); 
 // World.h
 knownComponents.push_back(
- 	{ "Instance", Components::Instance::mask, Components::InstancePropertyDraw, alignof(Components::Instance), 
+ 	{ "Instance", Components::Instance::mask, nullptr, alignof(Components::Instance), 
  		{
 			{ "mesh", PropertyTypes::_Handle, Components::Mesh::mask, 1, offsetof(Components::Instance, mesh), sizeof(Components::Instance::mesh) },
 			{ "meshRT", PropertyTypes::_Handle, Components::Mesh::mask, 1, offsetof(Components::Instance, meshRT), sizeof(Components::Instance::meshRT) },

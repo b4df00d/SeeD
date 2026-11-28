@@ -1092,6 +1092,38 @@ public:
         }
     }
 
+    // Blocks until everything submitted to `queue` so far has run.
+    void WaitQueueIdle(ID3D12CommandQueue* queue)
+    {
+        ID3D12Fence* fence = nullptr;
+        HRESULT hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+        if (FAILED(hr))
+        {
+            PrintDeviceRemovedReason(hr);
+            return;
+        }
+        queue->Signal(fence, 1);
+        HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        if (event)
+        {
+            fence->SetEventOnCompletion(1, event);
+            WaitForSingleObject(event, INFINITE);
+            CloseHandle(event);
+        }
+        fence->Release();
+    }
+
+    // Runs a command list now and waits for it. The graphics queue is drained first: the list may
+    // touch resources that frames in flight still use (an editor texture preview copy, for instance).
+    void ExecuteImmediate(ID3D12GraphicsCommandList* cmd, ID3D12CommandQueue* queue)
+    {
+        ZoneScoped;
+        WaitQueueIdle(graphicQueue);
+        ID3D12CommandList* lists[] = { cmd };
+        queue->ExecuteCommandLists(1, lists);
+        WaitQueueIdle(queue);
+    }
+
     void FrameStart()
     {
         frameNumber++;
@@ -3052,8 +3084,8 @@ struct MeshStorage
     // The CPU-side owner of every Mesh (BLAS Resources included), both regular AND override : keyed by the
     // SAME index namespace as HLSL::Mesh.storageIndex (both come from nextMeshOffset, into the
     // same `meshes` GPU buffer), so `meshes[instance.meshIndex]` resolves identically either way.
-    // unordered_map (not vector): element addresses stay stable across insertions, which is what
-    // lets AssetLibrary::Asset::data hold a raw pointer directly into this container.
+    // unordered_map (not vector): element addresses stay stable across insertions, so a Mesh& handed
+    // out by AssetLibrary::Get stays valid.
     std::unordered_map<uint, Mesh> allMeshes;
     // Free list of override slots PER SOURCE mesh storageIndex: a freed slot is only safe to
     // reuse for ANOTHER override of the SAME source (identical vertexCount -> its vertex range,
@@ -3670,61 +3702,38 @@ struct MeshStorage
 
     // TODO : a real release in meshStorage
 };
-MeshStorage meshStorage;
 
-struct TextureStorage
+// The loaded objects of one asset type, by storage index (AssetCatalog::Asset::storageIndex). An
+// unordered_map: an element never moves, so a T& handed out stays valid until Release.
+template <class T>
+struct AssetStore
 {
-    std::unordered_map<uint, Resource> textures;
+    std::unordered_map<uint, T> items;
     uint nextIndex = 0;
 
-    void On() {}
-    void Off()
-    {
-        for (auto& kv : textures)
-            kv.second.Release();
-        textures.clear();
-    }
-
-    void Release(uint index)
-    {
-        auto it = textures.find(index);
-        if (it == textures.end())
-            return;
-        it->second.Release();
-        textures.erase(it);
-    }
-
-    // Textures never reload in place (unlike shaders) -- always claims a fresh slot.
-    Resource& GetOrCreate(Resource& texture, uint& outIndex)
+    // A fresh slot (a texture, a first shader load).
+    T& Claim(uint& outIndex)
     {
         outIndex = nextIndex++;
-        Resource& slot = textures[outIndex];
-        slot = texture;
-        return slot;
+        return items[outIndex];
     }
-};
-TextureStorage textureStorage;
-
-struct ShaderStorage
-{
-    std::unordered_map<uint, Shader> shaders;
-    uint nextIndex = 0;
-
-    void On() {}
-    void Off()
+    T* Find(uint index)
     {
-        for (auto& kv : shaders)
+        auto it = items.find(index);
+        return it == items.end() ? nullptr : &it->second;
+    }
+    void Release(uint index)
+    {
+        auto it = items.find(index);
+        if (it == items.end())
+            return;
+        it->second.Release();
+        items.erase(it);
+    }
+    void Clear()
+    {
+        for (auto& kv : items)
             kv.second.Release();
-        shaders.clear();
-    }
-
-    // existingIndex == ~0u -> claim a fresh slot (first load); otherwise reuse that slot in place
-    // (hot-reload) -- unordered_map element addresses are stable across insertion, so the returned
-    // reference stays valid and pointed at the same slot for the shader's entire lifetime.
-    Shader& GetOrCreate(uint existingIndex, uint& outIndex)
-    {
-        outIndex = existingIndex == ~0u ? nextIndex++ : existingIndex;
-        return shaders[outIndex];
+        items.clear();
     }
 };
-ShaderStorage shaderStorage;

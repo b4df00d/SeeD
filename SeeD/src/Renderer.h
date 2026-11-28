@@ -7,6 +7,38 @@
 #include "ffx_api/dx12/ffx_api_dx12.hpp"
 #include "FidelityFX/host/backends/dx12/ffx_dx12.h"
 #include "FidelityFX/host/ffx_spd.h"
+#include "nvsdk_ngx.h"
+#include "nvsdk_ngx_helpers.h"
+#include "nvsdk_ngx_helpers_dlssd.h"
+
+// What the user tunes about rendering: written by the Rendering window and the project file, read
+// by the renderer every frame. The renderer applies a change on its own: a new technique or DLSS
+// preset recreates the NGX feature (DLSS::Render), a new DLSS quality rebuilds the views
+// (Renderer::ApplyPendingQualityChange).
+struct RenderSettings
+{
+    // falls back to dlss, then taa, when the GPU lacks it (MainView::Reset)
+    HLSL::Upscaling upscaling = HLSL::Upscaling::dlssd;
+    NVSDK_NGX_PerfQuality_Value dlssQuality = NVSDK_NGX_PerfQuality_Value_Balanced;
+    // the presets the live NGX feature was created with (renderSettings holds the wanted ones)
+    NVSDK_NGX_DLSS_Hint_Render_Preset dlssPreset = NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
+    NVSDK_NGX_RayReconstruction_Hint_Render_Preset dlssdPreset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
+
+    // ray tracing, copied into HLSL::RTParameters every frame (View::SetupRayTracingContextParams)
+    uint maxFrameFilteringCount = 1;
+    float spacialRadius = 64.0f;
+    uint spacialSampleCount = 16;
+    float reservoirRandBias = 0.0f;
+    float reservoirSpacialRandBias = 0.2f;
+    float SHARCSceneScale = 20.0f;
+    float SHARCRadianceScale = 1000.0f;     // SHARC's fixed-point accumulation factor (NVIDIA's suggested start): at 1, cached radiance below 1 truncates to 0
+    float SHARCRoughnessThreshold = 0.33f;
+    uint SHARCSamplesPerPixel = 1;
+    uint SHARCAccumulationFrameNum = 128;
+    float specularHitTRayRoughnessMax = 0.7f;
+    bool specularHitTRayOpaque = true;      // RAY_FLAG_FORCE_OPAQUE on that ray: skip alpha-test any-hit
+};
+RenderSettings renderSettings;
 
 class UI
 {
@@ -573,8 +605,6 @@ struct RayTracingContext
         rtParameters.enableRussianRoulette = true;
         rtParameters.enableSoftShadows = true;
         rtParameters.directOnly = false;
-        rtParameters.specularHitTRayRoughnessMax = 0.7f;
-        rtParameters.specularHitTRayOpaque = true;
         rtParameters.throughputThreshold = 0.0001f;
         rtParameters.probeDownsampling = 6.0f;
     }
@@ -693,18 +723,18 @@ public:
     {
         HLSL::CommonResourcesIndices commonResourcesIndices;
 
-        commonResourcesIndices.meshesHeapIndex = meshStorage.meshes.srv.offset;
-        commonResourcesIndices.meshCount = meshStorage.nextMeshOffset;
-        commonResourcesIndices.meshletsHeapIndex = meshStorage.meshlets.srv.offset;
-        commonResourcesIndices.meshletCount = meshStorage.nextMeshletOffset;
-        commonResourcesIndices.meshletVerticesHeapIndex = meshStorage.meshletVertices.srv.offset;
-        commonResourcesIndices.meshletVertexCount = meshStorage.nextMeshletVertexOffset;
-        commonResourcesIndices.meshletTrianglesHeapIndex = meshStorage.meshletTriangles.srv.offset;
-        commonResourcesIndices.meshletTriangleCount = meshStorage.nextMeshletTriangleOffset;
-        commonResourcesIndices.verticesHeapIndex = meshStorage.vertices.srv.offset;
-        commonResourcesIndices.vertexCount = meshStorage.nextVertexOffset;
-        commonResourcesIndices.indicesHeapIndex = meshStorage.indices.srv.offset;
-        commonResourcesIndices.indexCount = meshStorage.nextIndexOffset;
+        commonResourcesIndices.meshesHeapIndex = assetLibrary.meshStorage.meshes.srv.offset;
+        commonResourcesIndices.meshCount = assetLibrary.meshStorage.nextMeshOffset;
+        commonResourcesIndices.meshletsHeapIndex = assetLibrary.meshStorage.meshlets.srv.offset;
+        commonResourcesIndices.meshletCount = assetLibrary.meshStorage.nextMeshletOffset;
+        commonResourcesIndices.meshletVerticesHeapIndex = assetLibrary.meshStorage.meshletVertices.srv.offset;
+        commonResourcesIndices.meshletVertexCount = assetLibrary.meshStorage.nextMeshletVertexOffset;
+        commonResourcesIndices.meshletTrianglesHeapIndex = assetLibrary.meshStorage.meshletTriangles.srv.offset;
+        commonResourcesIndices.meshletTriangleCount = assetLibrary.meshStorage.nextMeshletTriangleOffset;
+        commonResourcesIndices.verticesHeapIndex = assetLibrary.meshStorage.vertices.srv.offset;
+        commonResourcesIndices.vertexCount = assetLibrary.meshStorage.nextVertexOffset;
+        commonResourcesIndices.indicesHeapIndex = assetLibrary.meshStorage.indices.srv.offset;
+        commonResourcesIndices.indexCount = assetLibrary.meshStorage.nextIndexOffset;
         commonResourcesIndices.camerasHeapIndex = viewWorld.cameras->gpuData.srv.offset;
         commonResourcesIndices.cameraCount = viewWorld.cameras->Size();
         commonResourcesIndices.lightsHeapIndex = viewWorld.lights->gpuData.srv.offset;
@@ -786,6 +816,20 @@ public:
     HLSL::RTParameters SetupRayTracingContextParams()
     {
         HLSL::RTParameters rayTracingContextParams = raytracingContext.rtParameters;
+
+        const RenderSettings& s = renderSettings;
+        rayTracingContextParams.maxFrameFilteringCount = s.maxFrameFilteringCount;
+        rayTracingContextParams.spacialRadius = s.spacialRadius;
+        rayTracingContextParams.spacialSampleCount = s.spacialSampleCount;
+        rayTracingContextParams.reservoirRandBias = s.reservoirRandBias;
+        rayTracingContextParams.reservoirSpacialRandBias = s.reservoirSpacialRandBias;
+        rayTracingContextParams.SHARCSceneScale = s.SHARCSceneScale;
+        rayTracingContextParams.SHARCRadianceScale = s.SHARCRadianceScale;
+        rayTracingContextParams.SHARCRoughnessThreshold = s.SHARCRoughnessThreshold;
+        rayTracingContextParams.SHARCSamplesPerPixel = s.SHARCSamplesPerPixel;
+        rayTracingContextParams.SHARCAccumulationFrameNum = s.SHARCAccumulationFrameNum;
+        rayTracingContextParams.specularHitTRayRoughnessMax = s.specularHitTRayRoughnessMax;
+        rayTracingContextParams.specularHitTRayOpaque = s.specularHitTRayOpaque ? 1u : 0u;
 
         rayTracingContextParams.BVH = raytracingContext.TLAS.srv.offset;
         rayTracingContextParams.giReservoirIndex = raytracingContext.giReservoir.Get().uav.offset;
@@ -1217,8 +1261,8 @@ public:
         uint resultSizeInBytes = ROUND_UP(info.ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         // this build borrows MeshStorage's scratchBLAS at offset 0, like the BLAS ones
         if (tlasSlot == UINT32_MAX)
-            tlasSlot = meshStorage.NextTLASSlot();
-        meshStorage.RecordASBuild(MeshStorage::AS_TLAS, tlasSlot, scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes, instanceCount);
+            tlasSlot = assetLibrary.meshStorage.NextTLASSlot();
+        assetLibrary.meshStorage.RecordASBuild(MeshStorage::AS_TLAS, tlasSlot, scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes, instanceCount);
         // The instance descriptors are stored as-is in GPU memory, so we can deduce
         // the required size from the instance count
         uint descriptorsSizeInBytes = ROUND_UP(sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * instanceCount, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
@@ -1249,7 +1293,7 @@ public:
         buildDesc.Inputs.InstanceDescs = view->raytracingContext.instancesRayTracing.GetResourcePtr()->GetGPUVirtualAddress();
         buildDesc.Inputs.NumDescs = instanceCount;
         buildDesc.DestAccelerationStructureData = view->raytracingContext.TLAS.GetResource()->GetGPUVirtualAddress();
-        buildDesc.ScratchAccelerationStructureData = meshStorage.scratchBLAS.GetResource()->GetGPUVirtualAddress();
+        buildDesc.ScratchAccelerationStructureData = assetLibrary.meshStorage.scratchBLAS.GetResource()->GetGPUVirtualAddress();
         buildDesc.SourceAccelerationStructureData = pSourceAS;
         buildDesc.Inputs.Flags = flags;
 
@@ -2160,7 +2204,8 @@ public:
         {
             uint* selectionResult = nullptr;
             view->editorContext.selectionResult.ReadBackMap((void**)&selectionResult);
-            editorState.selectedObject.FromUInt(selectionResult[0]);
+            mousePick.entity.FromUInt(selectionResult[0]);
+            mousePick.count++;
             view->editorContext.selectionResult.ReadBackUnMap();
         }
 
@@ -2541,8 +2586,8 @@ public:
                 Mesh* sourceMesh = assetLibrary.Get<Mesh>(sourceMeshCmp.id);
                 if (sourceMesh == nullptr)
                     continue;
-                auto overrideIt = meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
-                if (overrideIt == meshStorage.allMeshes.end())
+                auto overrideIt = assetLibrary.meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
+                if (overrideIt == assetLibrary.meshStorage.allMeshes.end())
                     continue;
                 Mesh& overrideMesh = overrideIt->second;
 
@@ -2553,7 +2598,7 @@ public:
                     bake = assetLibrary.Get<Shader>(bakeShader.Get().id, true);
 
                 HLSL::TerrainBakeParameters params;
-                params.verticesUAVIndex = meshStorage.vertices.uav.offset;
+                params.verticesUAVIndex = assetLibrary.meshStorage.vertices.uav.offset;
                 params.heightmapIndex = ctxIt->second.heightmapSRV;
                 params.sourceVertexOffset = sourceMesh->vertexOffset;
                 params.outputVertexOffset = overrideMesh.vertexOffset;
@@ -2575,13 +2620,13 @@ public:
                 params.nodeWorldPosScaleXZ = float4(tr.position, nodeScaleXZ);
                 params.heightmapBlurRadius = terrainCmp.heightmapBlurRadius;
 
-                meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 commandBuffer->SetCompute(*bake);
                 commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
                 commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
                 commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&params));
                 commandBuffer->cmd->Dispatch(bake->DispatchX(sourceMesh->vertexCount), 1, 1);
-                meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+                assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
                 overrideCmp.dirty = 0;
                 justBaked.push_back(&overrideMesh);
@@ -2595,19 +2640,19 @@ public:
         // raster side gets there through culling, which waits on the last compute pass of the frame.
         if (!justBaked.empty())
         {
-            meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            assetLibrary.meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             // One batch as long as the scratch buffer holds : BuildBLAS splits it into several
             // GPU-serialized batches by itself when it runs out of room.
             UINT64 scratchOffset = 0;
             for (Mesh* m : justBaked)
             {
-                meshStorage.BuildBLAS(*m, m->rtHighLod, m->BLAS, scratchOffset, commandBuffer.Get(), true);
+                assetLibrary.meshStorage.BuildBLAS(*m, m->rtHighLod, m->BLAS, scratchOffset, commandBuffer.Get(), true);
                 if (m->lodCount > 1) // terrain grids are single-LOD today, but stay correct if that changes
-                    meshStorage.BuildBLAS(*m, m->lodCount - 1, m->BLASLow, scratchOffset, commandBuffer.Get(), true);
+                    assetLibrary.meshStorage.BuildBLAS(*m, m->lodCount - 1, m->BLASLow, scratchOffset, commandBuffer.Get(), true);
             }
-            meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-            meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            assetLibrary.meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         }
 
         Close();
@@ -3074,9 +3119,6 @@ public:
 };
 
 // https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf
-#include "nvsdk_ngx.h"
-#include "nvsdk_ngx_helpers.h"
-#include "nvsdk_ngx_helpers_dlssd.h"
 class DLSS : public Pass
 {
     ViewResource albedo;
@@ -3098,12 +3140,11 @@ public:
     bool created = false;
     HLSL::Upscaling upscalingPreviousSetting;
 
-    NVSDK_NGX_PerfQuality_Value requestedQuality = NVSDK_NGX_PerfQuality_Value_Balanced;
-    bool qualityChangePending = false;
 
+    // the presets the live NGX feature was created with (renderSettings holds the wanted ones)
     NVSDK_NGX_DLSS_Hint_Render_Preset dlssPreset = NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
-    NVSDK_NGX_RayReconstruction_Hint_Render_Preset dlssdPreset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F; // DLSS-RR 4.5 (RR2 model)
-    bool featureDirty = false;
+    NVSDK_NGX_RayReconstruction_Hint_Render_Preset dlssdPreset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
+    bool dlssdAvailable = false;     // CreateDLSS: this GPU / driver can run ray reconstruction
 
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
@@ -3184,8 +3225,8 @@ public:
             return;
 
         ZoneScoped;
-        view->upscaling = HLSL::Upscaling::taa;
-        //return;
+        perf_quality = renderSettings.dlssQuality;
+        dlssdAvailable = false;
 
         // cant find _nvngx.dll or nvmgx.dll ... copied from some driver repo in the OS (do a global search)
         // in faact its not needed it is working fine on the laptop .... why not on the descktop ?
@@ -3272,9 +3313,7 @@ public:
 
         initialized = true;
         created = false;
-        view->upscaling = HLSL::Upscaling::dlss;
-        if(dlssdSupported.FeatureSupported == NVSDK_NGX_FeatureSupportResult_Supported)
-            view->upscaling = HLSL::Upscaling::dlssd;
+        dlssdAvailable = dlssdSupported.FeatureSupported == NVSDK_NGX_FeatureSupportResult_Supported;
 
         upscalingPreviousSetting = HLSL::Upscaling::none;
     }
@@ -3305,8 +3344,11 @@ public:
                 specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             }
 
-            if (upscalingPreviousSetting != view->upscaling || featureDirty)
+            if (upscalingPreviousSetting != view->upscaling
+                || dlssPreset != renderSettings.dlssPreset || dlssdPreset != renderSettings.dlssdPreset)
             {
+                dlssPreset = renderSettings.dlssPreset;
+                dlssdPreset = renderSettings.dlssdPreset;
                 if (dlss_feature)
                 {
                     NVSDK_NGX_D3D12_ReleaseFeature(dlss_feature);
@@ -3357,7 +3399,6 @@ public:
                 }
 
                 created = true;
-                featureDirty = false;
                 upscalingPreviousSetting = view->upscaling;
             }
 
@@ -3670,6 +3711,12 @@ public:
             [this]()
             {
                 ZoneScoped;
+                // the technique the user picked, as far as this GPU allows (DLSS::CreateDLSS found out)
+                upscaling = renderSettings.upscaling;
+                if (upscaling == HLSL::Upscaling::dlssd && !dlss.dlssdAvailable)
+                    upscaling = HLSL::Upscaling::dlss;
+                if (upscaling == HLSL::Upscaling::dlss && !dlss.initialized)
+                    upscaling = HLSL::Upscaling::taa;
                 // should call a view method with all that ?
                 //viewWorld.meshletsCount = 0;
                 //viewWorld.instances->Clear();
@@ -3768,8 +3815,8 @@ public:
                     if (ent.Has<Components::MeshOverride>())
                     {
                         auto& overrideCmp = ent.Get<Components::MeshOverride>();
-                        auto overrideIt = meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
-                        if (overrideIt != meshStorage.allMeshes.end())
+                        auto overrideIt = assetLibrary.meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
+                        if (overrideIt != assetLibrary.meshStorage.allMeshes.end())
                             effectiveMesh = &overrideIt->second;
                     }
 
@@ -4173,17 +4220,10 @@ public:
 
                     this->viewWorld.cameras.Get().Add(hlslcam);
 
-                    // The editor gizmo must use the camera we actually render with,
-                    // which is cameras.Get()[0] (the first/main camera). Loaded scenes
-                    // can now contain extra static camera entities, so guard against
-                    // overwriting this with the last camera in the query.
+                    // The gizmos must use the camera we actually render with, cameras.Get()[0]:
+                    // loaded scenes can contain extra camera entities, so only the first one counts.
                     if (i == 0)
-                    {
-                        editorState.cameraView = mat.matrix;
-                        editorState.cameraProj = hlslcam.proj;
-
                         mainViewCamera = hlslcam;
-                    }
                 }
                 this->viewWorld.cameras.Get().Add(hlslcamPrevious);
 
@@ -4352,7 +4392,7 @@ public:
     tf::Task UploadAndSetup(World& world, tf::FlowBuilder& flow)
     {
         tf::Task task = flow.emplace(
-            [this]()
+            [this, &world]()
             {
                 ZoneScoped;
                 this->viewWorld.cameras.Get().Upload();
@@ -4375,10 +4415,9 @@ public:
                 this->viewContext.meshDispatchArgs.Resize((uint)this->viewWorld.shaderBuckets.size());
                 this->raytracingContext.instancesRayTracing.Resize(this->viewWorld.instances.Size());
 
-                // TODO : when physics will be a system, we can do a world.GetSystem<Physics>()->GetDebugLines() instead of accessing the singleton
+                Physics& physics = world.GetSystem<Physics>();
                 this->editorContext.cpuDebugVertices.Clear();
-                if (physics.debugRenderer != nullptr
-                    && !physics.debugRenderer->lines.empty())
+                if (physics.debugRenderer != nullptr && !physics.debugRenderer->lines.empty())
                 {
                     auto& lines = physics.debugRenderer->lines;
                     this->editorContext.cpuDebugVertices.AddRange(lines.data(), (uint)lines.size());
@@ -4485,9 +4524,6 @@ public:
         ZoneScoped;
 
         constantBuffer.On();
-        meshStorage.On();
-        textureStorage.On();
-        shaderStorage.On();
         BuildSubmissions();
         mainView.On(_displayResolution, float2(_displayResolution) * 1.f);
         editorView.On(_displayResolution, _displayResolution);
@@ -4500,9 +4536,6 @@ public:
         ZoneScoped;
         editorView.Off();
         mainView.Off();
-        meshStorage.Off();
-        textureStorage.Off();
-        shaderStorage.Off();
         constantBuffer.Off();
     }
 
@@ -4564,38 +4597,7 @@ public:
         Resource::ReleaseResources();
         // Recycle pooled upload buffers on the same schedule as the deferred frees above.
         gpu.uploadBufferPool.Recycle(gpu.frameNumber);
-        meshStorage.EndFrameScratchStats();
-    }
-
-    void ExecuteImmediate(ID3D12GraphicsCommandList* cmd, ID3D12CommandQueue* queue)
-    {
-        ZoneScoped;
-
-        WaitFrame();
-
-        ID3D12CommandList* lists[] = { cmd };
-        queue->ExecuteCommandLists(1, lists);
-
-        // Wait for completion
-        ID3D12Fence* fence = nullptr;
-        UINT64 fenceValue = 0;
-        HRESULT hr = gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-            cmd->Release();
-            return;
-        }
-        fenceValue = 1;
-        queue->Signal(fence, fenceValue);
-        HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-        if (event)
-        {
-            fence->SetEventOnCompletion(fenceValue, event);
-            WaitForSingleObject(event, INFINITE);
-            CloseHandle(event);
-        }
-        fence->Release();
+        assetLibrary.meshStorage.EndFrameScratchStats();
     }
 
     void WaitFrame()
@@ -4665,7 +4667,7 @@ public:
     void ApplyPendingQualityChange()
     {
         DLSS& dlss = mainView.dlss;
-        if (!dlss.qualityChangePending)
+        if (!dlss.initialized || renderSettings.dlssQuality == dlss.perf_quality)
             return;
 
         Flush();
@@ -4676,13 +4678,11 @@ public:
             dlss.dlss_feature = nullptr;
         }
 
-        HLSL::Upscaling savedUpscaling = mainView.upscaling;
         uint2 disp = mainView.displayResolution;
 
         editorView.Off();
         mainView.Off();
-        dlss.perf_quality = dlss.requestedQuality;
-        dlss.initialized = false;
+        dlss.initialized = false;     // CreateDLSS (mainView.On below) picks up renderSettings.dlssQuality
 
         Resource::ReleaseResources(true);
         gpu.uploadBufferPool.Recycle(gpu.frameNumber);
@@ -4690,13 +4690,157 @@ public:
         BuildSubmissions(); // rebuild from scratch: the views' Off()/On() below re-register the passes
         mainView.On(disp, disp);
         editorView.On(disp, disp);
-        mainView.upscaling = savedUpscaling;
         endOfLastFrame = &editorView.editor.commandBuffer;
 
         gpu.descriptorHeap.CheckSlotsValidity();
 
-        dlss.qualityChangePending = false;
     }
 };
 Renderer renderer;
 
+// The renderer's debug views, hosted by the editor like any window.
+class InstancesWindow : public EditorWindow
+{
+public:
+    InstancesWindow() : EditorWindow("Instances") {}
+    void Update() override final
+    {
+        ZoneScoped;
+        if (!ImGui::Begin("InstancesWindow", &isOpen, ImGuiWindowFlags_None))
+        {
+            ImGui::End();
+            return;
+        }
+
+        float width = ImGui::GetContentRegionAvail().x * 0.5f - ImGui::GetStyle().ItemSpacing.x * 0.5f;
+
+        if (ImGui::BeginTable("cpuTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_HighlightHoveredColumn, ImVec2(width, 0)))
+        {
+            ImGui::TableHeader("CPU Data");
+            ImGui::TableSetupColumn("meshIndex");
+            ImGui::TableSetupColumn("materialIndex");
+            ImGui::TableSetupColumn("objectID");
+            ImGui::TableSetupColumn("rayTracingBLAS");
+            ImGui::TableSetupColumn("current");
+            ImGui::TableSetupColumn("previous");
+            ImGui::TableHeadersRow();
+            for (auto& item : renderer.mainView.viewWorld.instances.cpuData)
+            {
+                ImGui::TableNextRow();
+                uint col = 0;
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.meshIndex);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.materialIndex);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.objectID);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.rayTracingBLAS);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%4.1f %4.1f %4.1f", item.previous[3][0], item.previous[3][1], item.previous[3][2]);
+            }
+            ImGui::EndTable();
+        }
+        ImGui::SameLine();
+        if (ImGui::BeginTable("readbackTable", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_HighlightHoveredColumn, ImVec2(width, 0)))
+        {
+            ImGui::TableHeader("GPU Readback");
+            ImGui::TableSetupColumn("meshIndex");
+            ImGui::TableSetupColumn("materialIndex");
+            ImGui::TableSetupColumn("objectID");
+            ImGui::TableSetupColumn("rayTracingBLAS");
+            ImGui::TableSetupColumn("current");
+            ImGui::TableSetupColumn("previous");
+            ImGui::TableHeadersRow();
+            for (auto& item : renderer.mainView.viewWorld.instancesReadBackDebug)
+            {
+                ImGui::TableNextRow();
+                uint col = 0;
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.meshIndex);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.materialIndex);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.objectID);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%u", item.rayTracingBLAS);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
+                ImGui::TableSetColumnIndex(col++);
+                ImGui::Text("%4.1f %4.1f %4.1f", item.previous[3][0], item.previous[3][1], item.previous[3][2]);
+            }
+            ImGui::EndTable();
+        }
+
+        ImGui::End();
+    }
+};
+InstancesWindow instancesWindow;
+
+class ShaderBucketsWindow : public EditorWindow
+{
+public:
+    ShaderBucketsWindow() : EditorWindow("ShaderBuckets") {}
+    void Update() override final
+    {
+        ZoneScoped;
+        if (!ImGui::Begin("ShaderBucketsWindow", &isOpen, ImGuiWindowFlags_None))
+        {
+            ImGui::End();
+            return;
+        }
+
+
+        // Snapshot under the registry's own lock (see ShaderBucketRegistry::GetDebugStats) --
+        // separate from BuildFrameSnapshot, which the render loop uses every frame and must
+        // stay minimal, so this window carries its own (slightly heavier) per-bucket walk.
+        std::vector<ShaderBucketDebugEntry> stats = renderer.mainView.viewWorld.shaderBucketRegistry.GetDebugStats();
+
+        uint totalMeshlets = 0;
+        uint totalInstances = 0;
+        for (auto& s : stats)
+        {
+            totalMeshlets += s.meshletCount;
+            totalInstances += s.instanceCount;
+        }
+        ImGui::Text("%zu buckets, %u meshlets, %u instances", stats.size(), totalMeshlets, totalInstances);
+        ImGui::Separator();
+
+        if (ImGui::BeginTable("##ShaderBuckets", 4,
+            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("Bucket", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+            ImGui::TableSetupColumn("Shader");
+            ImGui::TableSetupColumn("Meshlets", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+            ImGui::TableSetupColumn("Instances", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+            ImGui::TableHeadersRow();
+
+            for (auto& s : stats)
+            {
+                ImGui::TableNextRow();
+
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", s.bucketIndex);
+
+                ImGui::TableNextColumn();
+                if (assetLibrary.map.contains(s.shaderAssetId))
+                    ImGui::TextUnformatted(assetLibrary.map[s.shaderAssetId].path.c_str());
+                else
+                    ImGui::TextDisabled("<unknown %llu>", (unsigned long long)s.shaderAssetId.hash);
+
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", s.meshletCount);
+
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", s.instanceCount);
+            }
+
+            ImGui::EndTable();
+        }
+
+        ImGui::End();
+    }
+};
+ShaderBucketsWindow shaderBucketsWindow;

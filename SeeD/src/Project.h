@@ -26,25 +26,6 @@ public:
     float distanceCullingValue = 6.0f;
     float distanceCullingValueRT = 6.0f;
 
-    // Rendering window -> "Ray Tracing" section
-    uint maxFrameFilteringCount = 1;
-    float spacialRadius = 64.0f;
-    uint spacialSampleCount = 16;
-    float reservoirRandBias = 0.0f;
-    float reservoirSpacialRandBias = 0.2f;
-    float SHARCSceneScale = 20.0f;
-    float SHARCRadianceScale = 1000.0f; // SHARC's fixed-point accumulation factor (NVIDIA's suggested start): at 1, cached radiance below 1 truncated to 0
-    float SHARCRoughnessThreshold = 0.33f;
-    uint SHARCSamplesPerPixel = 1;
-    uint SHARCAccumulationFrameNum = 128;
-
-    // Rendering window -> "Upscaling" section; raw ints here so Project.h stays decoupled from
-    // the HLSL/NGX headers. upscalingTechnique matches HLSL::Upscaling (none=0 taa=1 dlss=2 dlssd=3),
-    // dlssQuality matches NVSDK_NGX_PerfQuality_Value, dlssPreset/dlssdPreset match the SR/RR preset enums.
-    uint upscalingTechnique = 1;
-    int dlssQuality = 1;
-    int dlssPreset = 0;
-    int dlssdPreset = 6; // NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F (RR 4.5 / RR2 model)
     bool shaderStatsCsv = false;
     bool playerSystem = true;
 
@@ -179,7 +160,7 @@ public:
         f << "distanceCullingValue " << options.distanceCullingValue << "\n";
         f << "distanceCullingValueRT " << options.distanceCullingValueRT << "\n";
 
-        auto& rt = renderer.mainView.raytracingContext.rtParameters;
+        const RenderSettings& rt = renderSettings;
         f << "maxFrameFilteringCount " << rt.maxFrameFilteringCount << "\n";
         f << "spacialRadius " << rt.spacialRadius << "\n";
         f << "spacialSampleCount " << rt.spacialSampleCount << "\n";
@@ -191,13 +172,13 @@ public:
         f << "SHARCSamplesPerPixel " << rt.SHARCSamplesPerPixel << "\n";
         f << "SHARCAccumulationFrameNum " << rt.SHARCAccumulationFrameNum << "\n";
 
-        auto& dlss = renderer.mainView.dlss;
-        f << "upscalingTechnique " << (uint)renderer.mainView.upscaling << "\n";
-        f << "dlssQuality " << (int)dlss.requestedQuality << "\n";
-        f << "dlssPreset " << (int)dlss.dlssPreset << "\n";
-        f << "dlssdPreset " << (int)dlss.dlssdPreset << "\n";
+        f << "upscalingTechnique " << (uint)rt.upscaling << "\n";
+        f << "dlssQuality " << (int)rt.dlssQuality << "\n";
+        f << "dlssPreset " << (int)rt.dlssPreset << "\n";
+        f << "dlssdPreset " << (int)rt.dlssdPreset << "\n";
 
-        World::Entity& cam = player.camera;
+        // no player system (playerSystem 0): the camera saved last time stays as it was
+        World::Entity cam = world.HasSystem<Systems::Player>() ? world.GetSystem<Systems::Player>().camera : World::Entity();
         if (cam.IsValid() && cam.Has<Components::Transform>())
         {
             auto& trans = cam.Get<Components::Transform>();
@@ -256,6 +237,15 @@ public:
     {
     }
 
+    // The camera the player system starts with (Engine::On, before it registers the system).
+    void SetupPlayer(Systems::Player& player)
+    {
+        player.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
+        player.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
+        player.hasFollowCamera = hasFollowCamera;
+        player.followCamera = followCamera;
+    }
+
     void Setup()
     {
 
@@ -274,24 +264,6 @@ public:
 
         ios.controllerSettings = controller;
 
-        auto& rt = renderer.mainView.raytracingContext.rtParameters;
-        rt.maxFrameFilteringCount = maxFrameFilteringCount;
-        rt.spacialRadius = spacialRadius;
-        rt.spacialSampleCount = spacialSampleCount;
-        rt.reservoirRandBias = reservoirRandBias;
-        rt.reservoirSpacialRandBias = reservoirSpacialRandBias;
-        rt.SHARCSceneScale = SHARCSceneScale;
-        rt.SHARCRadianceScale = SHARCRadianceScale;
-        rt.SHARCRoughnessThreshold = SHARCRoughnessThreshold;
-        rt.SHARCSamplesPerPixel = SHARCSamplesPerPixel;
-        rt.SHARCAccumulationFrameNum = SHARCAccumulationFrameNum;
-
-        DLSS& dlss = renderer.mainView.dlss;
-        renderer.mainView.upscaling = (HLSL::Upscaling)upscalingTechnique;
-        dlss.dlssPreset = (NVSDK_NGX_DLSS_Hint_Render_Preset)dlssPreset;
-        dlss.dlssdPreset = (NVSDK_NGX_RayReconstruction_Hint_Render_Preset)dlssdPreset;
-        dlss.requestedQuality = (NVSDK_NGX_PerfQuality_Value)dlssQuality;
-        dlss.qualityChangePending = (dlss.requestedQuality != dlss.perf_quality);
 
         AssetLibrary& al = assetLibrary;
         al.assetsPath = CacheDirAbs();
@@ -310,11 +282,6 @@ public:
         calibration.expectedWidth = windowWidth;
         calibration.expectedHeight = windowHeight;
         calibration.logPath = SceneAbs(String("calibration.log"));
-
-        player.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
-        player.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
-        player.hasFollowCamera = hasFollowCamera;
-        player.followCamera = followCamera;
 
         ui.imguiIniPath = imguiIniPath;
         for (EditorWindow* ew : EditorWindow::guiWindows)
@@ -368,20 +335,20 @@ private:
                 else if (key == "lodDistanceMultiplier") lodDistanceMultiplier = std::stof(val);
                 else if (key == "distanceCullingValue") distanceCullingValue = std::stof(val);
                 else if (key == "distanceCullingValueRT") distanceCullingValueRT = std::stof(val);
-                else if (key == "maxFrameFilteringCount") maxFrameFilteringCount = (uint)std::stoul(val);
-                else if (key == "spacialRadius") spacialRadius = std::stof(val);
-                else if (key == "spacialSampleCount") spacialSampleCount = (uint)std::stoul(val);
-                else if (key == "reservoirRandBias") reservoirRandBias = std::stof(val);
-                else if (key == "reservoirSpacialRandBias") reservoirSpacialRandBias = std::stof(val);
-                else if (key == "SHARCSceneScale") SHARCSceneScale = std::stof(val);
-                else if (key == "SHARCRadianceScale") SHARCRadianceScale = std::stof(val);
-                else if (key == "SHARCRoughnessThreshold") SHARCRoughnessThreshold = std::stof(val);
-                else if (key == "SHARCSamplesPerPixel") SHARCSamplesPerPixel = (uint)std::stoul(val);
-                else if (key == "SHARCAccumulationFrameNum") SHARCAccumulationFrameNum = (uint)std::stoul(val);
-                else if (key == "upscalingTechnique") upscalingTechnique = (uint)std::stoul(val);
-                else if (key == "dlssQuality") dlssQuality = std::stoi(val);
-                else if (key == "dlssPreset") dlssPreset = std::stoi(val);
-                else if (key == "dlssdPreset") dlssdPreset = std::stoi(val);
+                else if (key == "maxFrameFilteringCount") renderSettings.maxFrameFilteringCount = (uint)std::stoul(val);
+                else if (key == "spacialRadius") renderSettings.spacialRadius = std::stof(val);
+                else if (key == "spacialSampleCount") renderSettings.spacialSampleCount = (uint)std::stoul(val);
+                else if (key == "reservoirRandBias") renderSettings.reservoirRandBias = std::stof(val);
+                else if (key == "reservoirSpacialRandBias") renderSettings.reservoirSpacialRandBias = std::stof(val);
+                else if (key == "SHARCSceneScale") renderSettings.SHARCSceneScale = std::stof(val);
+                else if (key == "SHARCRadianceScale") renderSettings.SHARCRadianceScale = std::stof(val);
+                else if (key == "SHARCRoughnessThreshold") renderSettings.SHARCRoughnessThreshold = std::stof(val);
+                else if (key == "SHARCSamplesPerPixel") renderSettings.SHARCSamplesPerPixel = (uint)std::stoul(val);
+                else if (key == "SHARCAccumulationFrameNum") renderSettings.SHARCAccumulationFrameNum = (uint)std::stoul(val);
+                else if (key == "upscalingTechnique") renderSettings.upscaling = (HLSL::Upscaling)std::stoul(val);
+                else if (key == "dlssQuality") renderSettings.dlssQuality = (NVSDK_NGX_PerfQuality_Value)std::stoi(val);
+                else if (key == "dlssPreset") renderSettings.dlssPreset = (NVSDK_NGX_DLSS_Hint_Render_Preset)std::stoi(val);
+                else if (key == "dlssdPreset") renderSettings.dlssdPreset = (NVSDK_NGX_RayReconstruction_Hint_Render_Preset)std::stoi(val);
                 else if (key == "shaderStatsCsv") shaderStatsCsv = std::stoi(val) != 0;
                 else if (key == "playerSystem") playerSystem = std::stoi(val) != 0;
                 else if (key == "controller")

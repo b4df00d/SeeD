@@ -54,7 +54,7 @@ namespace Components
 
         Terrain* t = (Terrain*)p;
         if (ImGui::Button("Build Grid Mesh"))
-            t->gridMesh = meshLoader.BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
+            t->gridMesh = assetLibrary.meshLoader.BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
     }
 
     struct TerrainBaking : ComponentBase<TerrainBaking>
@@ -364,7 +364,7 @@ namespace Systems
             {
                 auto& ov = ent.Get<Components::MeshOverride>();
                 if (ov.overrideMeshIndex != ~0u)
-                    meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                    assetLibrary.meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
             }
             ent.ReleaseImmediately();
             churn.released++;
@@ -398,7 +398,7 @@ namespace Systems
             ComputeOverrideHeightRange(terrain, aabbMinY, aabbExtentY);
             float3 overrideAabbMin((float)sourceMesh->aabbMin.x * scaleXZ, aabbMinY, (float)sourceMesh->aabbMin.z * scaleXZ);
             float3 overrideAabbExtent((float)sourceMesh->aabbExtent.x * scaleXZ, aabbExtentY, (float)sourceMesh->aabbExtent.z * scaleXZ);
-            ov.overrideMeshIndex = meshStorage.CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, assetLibrary.commandBuffer.Get());
+            ov.overrideMeshIndex = assetLibrary.meshStorage.CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, assetLibrary.commandBuffer.Get());
             ov.sourceMeshIndex = sourceMesh->storageIndex;
             baking.terrain.Set(terrainEntity);
             ov.dirty = 1; // always bake at least once before this node is ever rendered
@@ -494,7 +494,7 @@ namespace Systems
                                 auto& ov = ent.Get<Components::MeshOverride>();
                                 if (ov.overrideMeshIndex != ~0u)
                                 {
-                                    meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                                    assetLibrary.meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
                                     ov.overrideMeshIndex = ~0u;
                                 }
                             }
@@ -670,8 +670,7 @@ namespace Systems
 
             PublishChurn();
 
-            //world->structureChanged = true;
+            //world->StructureChanged();
         }
     };
 }
-Systems::TerrainStreaming terrainStreaming;
