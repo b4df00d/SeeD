@@ -197,11 +197,8 @@ knownComponents.push_back(
 			{ "blendDistance", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, blendDistance), sizeof(Components::RenderSettingsVolume::blendDistance) },
 			{ "priority", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, priority), sizeof(Components::RenderSettingsVolume::priority) },
 			{ "overrides", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, overrides), sizeof(Components::RenderSettingsVolume::overrides) },
-			{ "fogDensity", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogDensity), sizeof(Components::RenderSettingsVolume::fogDensity) },
 			{ "fogScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogScattering), sizeof(Components::RenderSettingsVolume::fogScattering) },
 			{ "fogAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAbsorption), sizeof(Components::RenderSettingsVolume::fogAbsorption) },
-			{ "fogAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAnisotropy), sizeof(Components::RenderSettingsVolume::fogAnisotropy) },
-			{ "fogHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogHeight), sizeof(Components::RenderSettingsVolume::fogHeight) },
 			{ "specialNear", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, specialNear), sizeof(Components::RenderSettingsVolume::specialNear) },
 			{ "heightFalloff", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, heightFalloff), sizeof(Components::RenderSettingsVolume::heightFalloff) },
 			{ "noiseFrequency", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseFrequency), sizeof(Components::RenderSettingsVolume::noiseFrequency) },
@@ -227,6 +224,9 @@ knownComponents.push_back(
 			{ "mieAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, mieAnisotropy), sizeof(Components::RenderSettingsVolume::mieAnisotropy) },
 			{ "ozoneAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, ozoneAbsorption), sizeof(Components::RenderSettingsVolume::ozoneAbsorption) },
 			{ "groundAlbedo", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, groundAlbedo), sizeof(Components::RenderSettingsVolume::groundAlbedo) },
+			{ "fogAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAnisotropy), sizeof(Components::RenderSettingsVolume::fogAnisotropy) },
+			{ "fogHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogHeight), sizeof(Components::RenderSettingsVolume::fogHeight) },
+			{ "fogDensity", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogDensity), sizeof(Components::RenderSettingsVolume::fogDensity) },
 			{ "skyLuminanceFactor", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, skyLuminanceFactor), sizeof(Components::RenderSettingsVolume::skyLuminanceFactor) },
 		}
  	}); 

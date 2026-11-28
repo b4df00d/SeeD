@@ -464,6 +464,42 @@ struct CommandBuffer
 
     void SetCompute(Shader& shader);
     void SetRaytracing(Shader& shader);
+    // Shader + its root constant buffers in register order: b0 CommonResourcesIndices, b1 ViewContext,
+    // b2 EditorContext, b3 Custom1, b4 Custom2 (SeeDRootSignature, shared by every shader). 0 = leave unbound.
+    template<typename... Cbv>
+    void SetCompute(Shader& shader, Cbv... cbvs)
+    {
+        SetCompute(shader);
+        SetComputeCbvs({ D3D12_GPU_VIRTUAL_ADDRESS(cbvs)... });
+    }
+    template<typename... Cbv>
+    void SetRaytracing(Shader& shader, Cbv... cbvs)
+    {
+        SetRaytracing(shader);
+        SetComputeCbvs({ D3D12_GPU_VIRTUAL_ADDRESS(cbvs)... });
+    }
+    template<typename... Cbv>
+    void SetGraphic(Shader& shader, Cbv... cbvs)
+    {
+        SetGraphic(shader);
+        uint slot = 0;
+        for (D3D12_GPU_VIRTUAL_ADDRESS address : { D3D12_GPU_VIRTUAL_ADDRESS(cbvs)... })
+        {
+            if (address != 0)
+                cmd->SetGraphicsRootConstantBufferView(slot, address);
+            slot++;
+        }
+    }
+    void SetComputeCbvs(std::initializer_list<D3D12_GPU_VIRTUAL_ADDRESS> cbvs)
+    {
+        uint slot = 0;
+        for (D3D12_GPU_VIRTUAL_ADDRESS address : cbvs)
+        {
+            if (address != 0)
+                cmd->SetComputeRootConstantBufferView(slot, address);
+            slot++;
+        }
+    }
     void SetGraphic(Shader& shader);
     void On(ID3D12CommandQueue* queue, String name);
     void Off();

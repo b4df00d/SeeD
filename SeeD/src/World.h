@@ -597,54 +597,20 @@ namespace Components
         ImGui::DragFloat("loadDistance", &prefab->loadDistance, 0.5f, 0.0f, 100000.0f);
     }
 
-    enum RenderSettingsOverride : uint
-    {
-        RSO_fogScattering      = 1u << 0,
-        RSO_fogAbsorption      = 1u << 1,
-        RSO_specialNear        = 1u << 2,
-        RSO_heightFalloff      = 1u << 3,
-        RSO_noiseFrequency     = 1u << 4,
-        RSO_noiseThresholdLow  = 1u << 5,
-        RSO_noiseThresholdHigh = 1u << 6,
-        RSO_animationSpeed     = 1u << 7,
-        RSO_expoMul            = 1u << 8,
-        RSO_expoAdd            = 1u << 9,
-        RSO_P                  = 1u << 10,
-        RSO_a                  = 1u << 11,
-        RSO_m                  = 1u << 12,
-        RSO_l                  = 1u << 13,
-        RSO_c                  = 1u << 14,
-        RSO_b                  = 1u << 15,
-        RSO_tonemapper         = 1u << 16,
-        RSO_planetRadius        = 1u << 17,
-        RSO_atmosphereHeight    = 1u << 18,
-        RSO_rayleighScattering  = 1u << 19,
-        RSO_rayleighScaleHeight = 1u << 20,
-        RSO_mieScattering       = 1u << 21,
-        RSO_mieAbsorption       = 1u << 22,
-        RSO_mieScaleHeight      = 1u << 23,
-        RSO_mieAnisotropy       = 1u << 24,
-        RSO_ozoneAbsorption     = 1u << 25,
-        RSO_groundAlbedo        = 1u << 26,
-        RSO_fogAnisotropy       = 1u << 27,
-        RSO_fogHeight           = 1u << 28,
-        RSO_fogDensity          = 1u << 29,
-        RSO_skyLuminanceFactor  = 1u << 30,
-    };
-
     struct RenderSettingsVolume : ComponentBase<RenderSettingsVolume>
     {
         uint  shape = 2;             // 0=Box (OBB from Transform), 1=Sphere, 2=Global/unbound
         float radius = 10.0f;        // sphere radius (shape==Sphere)
         float blendDistance = 5.0f;  // outward falloff band in world units (Box/Sphere)
         float priority = 0.0f;       // higher = applied last = wins on overlap
-        uint  overrides = 0;         // RenderSettingsOverride bitmask
-        // local fog (froxels), coefficients in 1/m at density 1
-        float fogDensity = 0.0f;     // multiplies the height/noise density; 0: no local fog unless a volume asks for it
+        // Every member after `overrides` can be overridden: its bit in `overrides` is its index after
+        // `overrides` in the reflected member list (declaration order, see RenderSettingsOverrideBit).
+        // The order below keeps the bits of files saved with the old hand-written enum: add new
+        // settings at the END. 31 of the 32 bits are used.
+        uint  overrides = 0;
+        // local fog (froxels), coefficients in 1/m at density 1 (fogAnisotropy/fogHeight/fogDensity are further down)
         float3 fogScattering = float3(0.002f, 0.002f, 0.002f);
         float3 fogAbsorption = float3(0.0f, 0.0f, 0.0f);
-        float fogAnisotropy = 0.6f;  // Henyey-Greenstein g
-        float fogHeight = 0.0f;      // world y (m) below which the density is full
         float specialNear = 0.25f;   // view distance (m) of the first froxel slice
         float heightFalloff = 0.02f; // 1/m above fogHeight
         float noiseFrequency = 0.2f;
@@ -674,8 +640,36 @@ namespace Components
         float  mieAnisotropy = 0.8f;
         float3 ozoneAbsorption = float3(0.00179f, 0.00117f, 0.000085f);
         float3 groundAlbedo = float3(0.3f, 0.3f, 0.3f);
+        // more local fog, added after the sky settings
+        float fogAnisotropy = 0.6f;  // Henyey-Greenstein g
+        float fogHeight = 0.0f;      // world y (m) below which the density is full
+        float fogDensity = 0.0f;     // multiplies the height/noise density; 0: no local fog unless a volume asks for it
         float3 skyLuminanceFactor = float3(1.08f, 1.09f, 1.14f); // sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky
     };
+    // The overridable members of RenderSettingsVolume: every reflected member after `overrides`.
+    // Member i of the returned range owns bit (1u << i) of `overrides`.
+    static std::pair<const MemberInfo*, uint> RenderSettingsOverridables()
+    {
+        for (auto& kc : knownComponents)
+        {
+            if (kc.name != "RenderSettingsVolume")
+                continue;
+            for (uint i = 0; i < kc.members.size(); i++)
+                if (kc.members[i].name == "overrides")
+                    return { kc.members.data() + i + 1, (uint)kc.members.size() - i - 1 };
+        }
+        return { nullptr, 0 };
+    }
+    static uint RenderSettingsOverrideBit(const RenderSettingsVolume* v, const void* field)
+    {
+        int offset = int((const char*)field - (const char*)v);
+        auto [members, count] = RenderSettingsOverridables();
+        for (uint i = 0; i < count; i++)
+            if (members[i].offset == offset)
+                return 1u << i;
+        seedAssert(false); // not an overridable member
+        return 0;
+    }
     static void RenderSettingsVolumePropertyDraw(char* p)
     {
         RenderSettingsVolume* v = (RenderSettingsVolume*)p;
@@ -687,8 +681,9 @@ namespace Components
         ImGui::DragFloat("priority", &v->priority, 0.1f);
 
         // checkbox toggles the override bit; slider is only editable while overridden.
-        auto row = [&](uint bit, const char* label, float* val, float lo, float hi, ImGuiSliderFlags flags)
+        auto row = [&](const char* label, float* val, float lo, float hi, ImGuiSliderFlags flags)
         {
+            uint bit = RenderSettingsOverrideBit(v, val);
             bool on = (v->overrides & bit) != 0;
             ImGui::PushID(label);
             if (ImGui::Checkbox("##override", &on))
@@ -699,8 +694,9 @@ namespace Components
             ImGui::EndDisabled();
             ImGui::PopID();
         };
-        auto row3 = [&](uint bit, const char* label, float3* val, float speed, float lo, float hi)
+        auto row3 = [&](const char* label, float3* val, float speed, float lo, float hi)
         {
+            uint bit = RenderSettingsOverrideBit(v, val);
             bool on = (v->overrides & bit) != 0;
             ImGui::PushID(label);
             if (ImGui::Checkbox("##override", &on))
@@ -717,44 +713,45 @@ namespace Components
 
         if (ImGui::CollapsingHeader("Sky Atmosphere", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            row(RSO_planetRadius,         "planetRadius (km)",         &v->planetRadius,        100,    100000, ImGuiSliderFlags_Logarithmic);
-            row(RSO_atmosphereHeight,     "atmosphereHeight (km)",     &v->atmosphereHeight,    1,      1000,   ImGuiSliderFlags_Logarithmic);
-            row3(RSO_rayleighScattering,  "rayleighScattering (1/km)", &v->rayleighScattering,  0.0001f, 0,     1);
-            row(RSO_rayleighScaleHeight,  "rayleighScaleHeight (km)",  &v->rayleighScaleHeight, 0.1f,   100,    ImGuiSliderFlags_Logarithmic);
-            row3(RSO_mieScattering,       "mieScattering (1/km)",      &v->mieScattering,       0.0001f, 0,     1);
-            row3(RSO_mieAbsorption,       "mieAbsorption (1/km)",      &v->mieAbsorption,       0.0001f, 0,     1);
-            row(RSO_mieScaleHeight,       "mieScaleHeight (km)",       &v->mieScaleHeight,      0.1f,   100,    ImGuiSliderFlags_Logarithmic);
-            row(RSO_mieAnisotropy,        "mieAnisotropy",             &v->mieAnisotropy,       -0.99f, 0.99f,  0);
-            row3(RSO_ozoneAbsorption,     "ozoneAbsorption (1/km)",    &v->ozoneAbsorption,     0.0001f, 0,     1);
-            row3(RSO_groundAlbedo,        "groundAlbedo",              &v->groundAlbedo,        0.01f,  0,      1);
-            row3(RSO_skyLuminanceFactor,  "skyLuminanceFactor",        &v->skyLuminanceFactor,  0.01f,  0,      10);
+            row("planetRadius (km)",         &v->planetRadius,        100,    100000, ImGuiSliderFlags_Logarithmic);
+            row("atmosphereHeight (km)",     &v->atmosphereHeight,    1,      1000,   ImGuiSliderFlags_Logarithmic);
+            row3("rayleighScattering (1/km)", &v->rayleighScattering,  0.0001f, 0,     1);
+            row("rayleighScaleHeight (km)",  &v->rayleighScaleHeight, 0.1f,   100,    ImGuiSliderFlags_Logarithmic);
+            row3("mieScattering (1/km)",      &v->mieScattering,       0.0001f, 0,     1);
+            row3("mieAbsorption (1/km)",      &v->mieAbsorption,       0.0001f, 0,     1);
+            row("mieScaleHeight (km)",       &v->mieScaleHeight,      0.1f,   100,    ImGuiSliderFlags_Logarithmic);
+            row("mieAnisotropy",             &v->mieAnisotropy,       -0.99f, 0.99f,  0);
+            row3("ozoneAbsorption (1/km)",    &v->ozoneAbsorption,     0.0001f, 0,     1);
+            row3("groundAlbedo",              &v->groundAlbedo,        0.01f,  0,      1);
+            row3("skyLuminanceFactor",        &v->skyLuminanceFactor,  0.01f,  0,      10);
         }
         if (ImGui::CollapsingHeader("Fog", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            row(RSO_fogDensity,         "fogDensity",         &v->fogDensity,         0.0f,  100.0f, ImGuiSliderFlags_Logarithmic);
-            row3(RSO_fogScattering,     "fogScattering (1/m)", &v->fogScattering,     0.0001f, 0,     1);
-            row3(RSO_fogAbsorption,     "fogAbsorption (1/m)", &v->fogAbsorption,     0.0001f, 0,     1);
-            row(RSO_fogAnisotropy,      "fogAnisotropy",      &v->fogAnisotropy,      -0.99f, 0.99f,  0);
-            row(RSO_fogHeight,          "fogHeight (m)",      &v->fogHeight,          -1000,  10000,  0);
-            row(RSO_specialNear,        "specialNear",        &v->specialNear,        0.1f,   1,      ImGuiSliderFlags_Logarithmic);
-            row(RSO_heightFalloff,      "heightFalloff",      &v->heightFalloff,      0,      0.2f,   ImGuiSliderFlags_Logarithmic);
-            row(RSO_noiseFrequency,     "noiseFrequency",     &v->noiseFrequency,     0.001f, 2,      ImGuiSliderFlags_Logarithmic);
-            row(RSO_noiseThresholdLow,  "noiseThresholdLow",  &v->noiseThresholdLow,  0,      1,      0);
-            row(RSO_noiseThresholdHigh, "noiseThresholdHigh", &v->noiseThresholdHigh, 0,      1,      0);
-            row(RSO_animationSpeed,     "animationSpeed",     &v->animationSpeed,     0,      0.0001f, ImGuiSliderFlags_Logarithmic);
+            row("fogDensity",         &v->fogDensity,         0.0f,  100.0f, ImGuiSliderFlags_Logarithmic);
+            row3("fogScattering (1/m)", &v->fogScattering,     0.0001f, 0,     1);
+            row3("fogAbsorption (1/m)", &v->fogAbsorption,     0.0001f, 0,     1);
+            row("fogAnisotropy",      &v->fogAnisotropy,      -0.99f, 0.99f,  0);
+            row("fogHeight (m)",      &v->fogHeight,          -1000,  10000,  0);
+            row("specialNear",        &v->specialNear,        0.1f,   1,      ImGuiSliderFlags_Logarithmic);
+            row("heightFalloff",      &v->heightFalloff,      0,      0.2f,   ImGuiSliderFlags_Logarithmic);
+            row("noiseFrequency",     &v->noiseFrequency,     0.001f, 2,      ImGuiSliderFlags_Logarithmic);
+            row("noiseThresholdLow",  &v->noiseThresholdLow,  0,      1,      0);
+            row("noiseThresholdHigh", &v->noiseThresholdHigh, 0,      1,      0);
+            row("animationSpeed",     &v->animationSpeed,     0,      0.0001f, ImGuiSliderFlags_Logarithmic);
         }
         if (ImGui::CollapsingHeader("Exposition", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            row(RSO_expoMul, "expoMul", &v->expoMul, 0,  16, 0);
-            row(RSO_expoAdd, "expoAdd", &v->expoAdd, -1, 1, 0);
+            row("expoMul", &v->expoMul, 0,  16, 0);
+            row("expoAdd", &v->expoAdd, -1, 1, 0);
 
             // same checkbox + disabled-widget pattern as row(), with a combo instead of a slider
             {
                 const char* tonemappers[] = { "None (clamp)", "Gran Turismo", "ACES (Narkowicz)", "AgX", "AgX Punchy", "Khronos PBR Neutral" };
-                bool on = (v->overrides & RSO_tonemapper) != 0;
+                uint bit = RenderSettingsOverrideBit(v, &v->tonemapper);
+                bool on = (v->overrides & bit) != 0;
                 ImGui::PushID("tonemapper");
                 if (ImGui::Checkbox("##override", &on))
-                    v->overrides = on ? (v->overrides | RSO_tonemapper) : (v->overrides & ~RSO_tonemapper);
+                    v->overrides = on ? (v->overrides | bit) : (v->overrides & ~bit);
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!on);
                 ImGui::Combo("tonemapper", (int*)&v->tonemapper, tonemappers, IM_ARRAYSIZE(tonemappers));
@@ -765,12 +762,12 @@ namespace Components
             // Gran Turismo curve parameters, only meaningful for that tonemapper
             if (v->tonemapper == 1)
             {
-                row(RSO_P,       "P",       &v->P,       0,  2, 0);
-                row(RSO_a,       "a",       &v->a,       0,  2, 0);
-                row(RSO_m,       "m",       &v->m,       0,  2, 0);
-                row(RSO_l,       "l",       &v->l,       0,  2, 0);
-                row(RSO_c,       "c",       &v->c,       0,  3, 0);
-                row(RSO_b,       "b",       &v->b,       0,  1, 0);
+                row("P",       &v->P,       0,  2, 0);
+                row("a",       &v->a,       0,  2, 0);
+                row("m",       &v->m,       0,  2, 0);
+                row("l",       &v->l,       0,  2, 0);
+                row("c",       &v->c,       0,  3, 0);
+                row("b",       &v->b,       0,  1, 0);
             }
         }
     }

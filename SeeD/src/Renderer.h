@@ -678,7 +678,14 @@ public:
     RayTracingContext raytracingContext;
     ViewContext viewContext;
     EditorContext editorContext;
-    std::map<UINT64, Resource> resources;
+    // Per-view resources shared by name between the passes that declare them (see ViewResource).
+    // std::map: entries never move, so ViewResource keeps a plain pointer to its entry.
+    struct SharedResource
+    {
+        Resource resource;
+        uint users = 0;
+    };
+    std::map<UINT64, SharedResource> resources;
     SubmissionList* submissions = nullptr; // owned by Renderer, shared by every view so passes on the same queue stay strictly ordered
     // Copied into ViewContext every frame. Planet/medium from MainView::UpdateRenderSettings, sun from
     // MainView::UpdateLights, LUT slots from SkyAtmosphere::On (invalid in views without that pass).
@@ -712,8 +719,7 @@ public:
     Resource& GetRegisteredResource(String name)
     {
         UINT64 hash = std::hash<std::string>{}(name);
-        Resource& res = resources[hash];
-        return res;
+        return resources[hash].resource;
     }
     
     HLSL::CommonResourcesIndices SetupCommonResourcesParams()
@@ -881,43 +887,78 @@ public:
 
 };
 
+// How the declaring pass wants a view resource created (at the view's resolution, in Pass::On).
+// Passes that only use a resource declare it without one.
+struct ViewTexture
+{
+    enum class Kind { None, RenderTarget, Texture, Depth } kind = Kind::None;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool mips = false;
+    bool displayResolution = false; // otherwise render resolution
+
+    static ViewTexture RenderTarget(DXGI_FORMAT format) { return { Kind::RenderTarget, format }; }
+    static ViewTexture DisplayRenderTarget(DXGI_FORMAT format) { return { Kind::RenderTarget, format, false, true }; }
+    static ViewTexture Texture(DXGI_FORMAT format, bool mips = false) { return { Kind::Texture, format, mips }; }
+    static ViewTexture Depth() { return { Kind::Depth, DXGI_FORMAT_D32_FLOAT }; }
+};
+
+class Pass;
+
+// A resource of the view, shared by name between every pass that declares it as a member:
+//     ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
+//     ViewResource depth{ this, "depth" };
+// Pass::On registers every declared one (the pass giving a ViewTexture also creates it) and Pass::Off
+// unregisters them; the resource is freed when its last pass unregisters. A pass can still create
+// a resource itself in On (custom size, buffers): declare it without a ViewTexture and Get().Create...
 class ViewResource
 {
     static std::mutex lock;
     View* view = nullptr;
+    Resource* resource = nullptr;
     UINT64 hash = 0;
 public:
-    void Register(std::string _name, View* _view)
+    const char* name;
+    ViewTexture desc;
+
+    ViewResource(Pass* owner, const char* name, ViewTexture desc = {});
+    ViewResource(const ViewResource&) = delete;
+    ViewResource& operator=(const ViewResource&) = delete;
+
+    void Register(View* _view)
     {
         view = _view;
-        hash = std::hash<std::string>{}(_name);
+        hash = std::hash<std::string>{}(name);
         lock.lock();
-        if(!view->resources.contains(hash))
-            view->resources[hash] = Resource();
+        View::SharedResource& entry = view->resources[hash];
+        entry.users++;
+        resource = &entry.resource;
         lock.unlock();
-    };
+
+        uint2 resolution = desc.displayResolution ? view->displayResolution : view->renderResolution;
+        switch (desc.kind)
+        {
+        case ViewTexture::Kind::RenderTarget: resource->CreateRenderTarget(resolution, desc.format, name); break;
+        case ViewTexture::Kind::Texture: resource->CreateTexture(resolution, desc.format, desc.mips, name); break;
+        case ViewTexture::Kind::Depth: resource->CreateDepthTarget(resolution, name); break;
+        default: break;
+        }
+    }
     void Unregister()
     {
         if (view == nullptr)
             return;
         lock.lock();
-        auto it = view->resources.find(hash);
-        if (it != view->resources.end())
-        {
+        auto it = view->resources.find(hash); // the view may already have dropped everything (View::Off)
+        if (it != view->resources.end() && --it->second.users == 0)
             view->resources.erase(it);
-        }
         lock.unlock();
+        view = nullptr;
+        resource = nullptr;
     }
     Resource& Get()
     {
-        lock.lock();
-        auto it = view->resources.find(hash);
-        // The hash must still be registered (created, and not yet Unregister'd). seedAssert is a
-        // no-op in release, so fall back to operator[] there to avoid dereferencing end().
-        seedAssert(it != view->resources.end());
-        Resource& res = (it != view->resources.end()) ? it->second : view->resources[hash];
-        lock.unlock();
-        return res;
+        seedAssert(resource != nullptr); // declared, and its pass is On
+        return *resource;
     }
 };
 std::mutex ViewResource::lock;
@@ -956,6 +997,9 @@ public:
     // debug only ?
     String name;
 
+    // filled by the ViewResource members' constructors
+    std::vector<ViewResource*> viewResources;
+
     virtual void On(View* _view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2)
     {
         ZoneScoped;
@@ -970,6 +1014,9 @@ public:
             commandBuffer.Get(i).On(queue, name);
         }
 
+        for (ViewResource* resource : viewResources)
+            resource->Register(view);
+
         submitIndex = view->submissions->Register([this] { this->Execute(); });
     }
 
@@ -979,6 +1026,8 @@ public:
         {
             commandBuffer.Get(i).Off();
         }
+        for (ViewResource* resource : viewResources)
+            resource->Unregister();
     }
 
     void Open() { commandBuffer->Open(name.c_str()); }
@@ -1063,9 +1112,13 @@ public:
         }
     }
 
-    virtual void Setup(View* view) = 0;
     virtual void Render(View* view) = 0;
 };
+
+ViewResource::ViewResource(Pass* owner, const char* _name, ViewTexture _desc) : name(_name), desc(_desc)
+{
+    owner->viewResources.push_back(this);
+}
 
 class StructuredCommandBufferUpdate : public Pass
 {
@@ -1074,10 +1127,6 @@ public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
-        ZoneScoped;
-    }
-    void Setup(View* view) override
-    {
         ZoneScoped;
     }
     void Render(View* view) override
@@ -1105,10 +1154,6 @@ public:
 class Skinning : public Pass
 {
 public:
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -1122,10 +1167,6 @@ public:
 class Particles : public Pass
 {
 public:
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -1138,10 +1179,6 @@ public:
 class Spawning : public Pass
 {
 public:
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -1156,10 +1193,6 @@ class AccelerationStructure : public Pass
 public:
     uint tlasSlot = UINT32_MAX; // row this view's TLAS owns in the AS table, claimed on first build
 
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -1261,10 +1294,6 @@ public:
 class ProfileReadback : public Pass
 {
 public:
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -1278,8 +1307,8 @@ public:
 
 class HZB : public Pass
 {
-    ViewResource depth;
-    ViewResource depthDownSample;
+    ViewResource depth{ this, "depth" };
+    ViewResource depthDownSample{ this, "depthDownSample", ViewTexture::Texture(DXGI_FORMAT_R32_FLOAT, true) };
     FfxSpdContextDescription initializationParameters = { 0 };
     FfxSpdContext            context;
 public:
@@ -1288,9 +1317,6 @@ public:
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
 
-        depth.Register("depth", view);
-        depthDownSample.Register("depthDownSample", view);
-        depthDownSample.Get().CreateTexture(view->renderResolution, DXGI_FORMAT_R32_FLOAT, true, "depthDownSample");
 
         // create backend interface (DX12)
         size_t scratchBufferSize = ffxGetScratchMemorySizeDX12(1);
@@ -1312,12 +1338,7 @@ public:
     {
         Pass::Off();
         ZoneScoped;
-        depthDownSample.Unregister();
         ffxSpdContextDestroy(&context);
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -1359,7 +1380,7 @@ public:
 
 class Culling : public Pass
 {
-    ViewResource depth;
+    ViewResource depth{ this, "depth" };
     Components::Handle<Components::Shader> cullingResetShader;
     Components::Handle<Components::Shader> cullingInstancesShader;
     Components::Handle<Components::Shader> cullingCountMeshletsDispatchShader;
@@ -1373,7 +1394,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        depth.Register("depth", view);
         cullingResetShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|Reset");
         cullingInstancesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|Instances");
         cullingCountMeshletsDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|Count");
@@ -1382,10 +1402,6 @@ public:
         sortScatterShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|SortScatter");
         buildMeshDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|BuildMeshDispatch");
         instancePrefixShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|InstancePrefix");
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -1406,10 +1422,7 @@ public:
 
         { GPUMarker marker(commandBuffer.Get(), "cullingReset");
             Shader& reset = *assetLibrary.Get<Shader>(cullingResetShader.Get().id, true);
-            commandBuffer->SetCompute(reset);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+            commandBuffer->SetCompute(reset, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
 
@@ -1417,10 +1430,7 @@ public:
 
         { GPUMarker marker(commandBuffer.Get(), "cullingInstances");
             Shader& cullingInstances = *assetLibrary.Get<Shader>(cullingInstancesShader.Get().id, true);
-            commandBuffer->SetCompute(cullingInstances);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+            commandBuffer->SetCompute(cullingInstances, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(cullingInstances.DispatchX(view->viewWorld.commonResourcesIndices.instanceCount), 1, 1);
         }
 
@@ -1429,10 +1439,7 @@ public:
         // per-instance meshlet counts -> exclusive prefix (read by CullingMeshlets) + total in counter[1]
         { GPUMarker marker(commandBuffer.Get(), "instancePrefix");
             Shader& instancePrefix = *assetLibrary.Get<Shader>(instancePrefixShader.Get().id, true);
-            commandBuffer->SetCompute(instancePrefix);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+            commandBuffer->SetCompute(instancePrefix, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
 
@@ -1443,10 +1450,7 @@ public:
 
         { GPUMarker marker(commandBuffer.Get(), "cullingCount");
             Shader& cullingCountMeshletsDispatch = *assetLibrary.Get<Shader>(cullingCountMeshletsDispatchShader.Get().id, true);
-            commandBuffer->SetCompute(cullingCountMeshletsDispatch);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+            commandBuffer->SetCompute(cullingCountMeshletsDispatch, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
 
@@ -1454,10 +1458,7 @@ public:
 
         { GPUMarker marker(commandBuffer.Get(), "cullingMeshlets");
             Shader& cullingMeshlets = *assetLibrary.Get<Shader>(cullingMeshletsShader.Get().id, true);
-            commandBuffer->SetCompute(cullingMeshlets);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+            commandBuffer->SetCompute(cullingMeshlets, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->ExecuteIndirect(cullingMeshlets.commandSignature, view->viewWorld.commonResourcesIndices.instanceCount, view->viewContext.instancesCulledArgs.GetResourcePtr(), 0, view->viewContext.instancesCounter.GetResourcePtr(), 0);
         }
 
@@ -1472,9 +1473,7 @@ public:
 
             { GPUMarker marker(commandBuffer.Get(), "sortPrefix");
                 Shader& sortPrefix = *assetLibrary.Get<Shader>(sortPrefixShader.Get().id, true);
-                commandBuffer->SetCompute(sortPrefix);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
+                commandBuffer->SetCompute(sortPrefix, commonResourcesIndicesAddress, viewContextAddress);
                 commandBuffer->cmd->Dispatch(1, 1, 1);
             }
 
@@ -1482,9 +1481,7 @@ public:
 
             { GPUMarker marker(commandBuffer.Get(), "sortScatter");
                 Shader& sortScatter = *assetLibrary.Get<Shader>(sortScatterShader.Get().id, true);
-                commandBuffer->SetCompute(sortScatter);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
+                commandBuffer->SetCompute(sortScatter, commonResourcesIndicesAddress, viewContextAddress);
                 commandBuffer->cmd->Dispatch(sortScatter.DispatchX(sortElements), 1, 1);
             }
         }
@@ -1494,9 +1491,7 @@ public:
 
         { GPUMarker marker(commandBuffer.Get(), "buildMeshDispatch");
             Shader& buildMeshDispatch = *assetLibrary.Get<Shader>(buildMeshDispatchShader.Get().id, true);
-            commandBuffer->SetCompute(buildMeshDispatch);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
+            commandBuffer->SetCompute(buildMeshDispatch, commonResourcesIndicesAddress, viewContextAddress);
             commandBuffer->cmd->Dispatch(buildMeshDispatch.DispatchX((uint)view->viewWorld.shaderBuckets.size()), 1, 1);
         }
 
@@ -1511,29 +1506,17 @@ public:
 
 class ZPrepass : public Pass
 {
-    ViewResource depth;
+    ViewResource depth{ this, "depth", ViewTexture::Depth() };
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        depth.Register("depth", view);
-        depth.Get().CreateDepthTarget(view->renderResolution, "depth");
 
         Open();
         commandBuffer.Get().cmd->DiscardResource(depth.Get().GetResource(), nullptr);
         Close();
         ExecuteNow();
-    }
-    void Off() override
-    {
-        Pass::Off();
-        ZoneScoped;
-        depth.Unregister();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     // Draw occluders ? no need if using previous frame Z ?
     void Render(View* view) override
@@ -1549,13 +1532,17 @@ class GBuffers : public Pass
     // Visibility buffer: the draws only write visibility (which triangle, common.hlsl PackVisibility)
     // and motion. albedo / specularAlbedo / normal are written afterwards by the material resolve
     // (gbufferResolve.hlsl): they are DLSS-RR's guides plus the normal GetGBufferCameraData reads.
-    ViewResource visibility;
-    ViewResource albedo;
-    ViewResource specularAlbedo;
-    ViewResource normal;
-    ViewResource depth;
-    ViewResource motion;
-    ViewResource overdraw;
+    ViewResource visibility{ this, "visibility", ViewTexture::RenderTarget(DXGI_FORMAT_R32G32_UINT) };
+    ViewResource albedo{ this, "albedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
+    ViewResource specularAlbedo{ this, "specularAlbedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
+    ViewResource normal{ this, "normal", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // a = roughness (DLSS-RR packed mode)
+    ViewResource depth{ this, "depth" };
+    // R32G32_FLOAT, not R16G16: the GBuffer PSO takes its render target formats from the pixel
+    // shader's reflection (Loading.h), which can only say R32G32_FLOAT for a float2 -- a PSO / RTV
+    // format mismatch is undefined, and lost every motion vector once visibility (an integer
+    // target) took slot 0.
+    ViewResource motion{ this, "motion", ViewTexture::RenderTarget(DXGI_FORMAT_R32G32_FLOAT) };
+    ViewResource overdraw{ this, "overdraw", ViewTexture::RenderTarget(DXGI_FORMAT_R32_UINT) }; // per-pixel atomic counter for the overdraw heatmap
     Components::Handle<Components::Shader> resolveShader;
 
     // Surface haze maps (structs.hlsl HazeLayer, hazeMap.hlsl), one set per active haze layer: the
@@ -1660,23 +1647,6 @@ public:
         hazeClearShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|Clear");
         hazeActiveMask = 0;
         resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\gbufferResolve.hlsl|Resolve");
-        visibility.Register("visibility", view);
-        visibility.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R32G32_UINT, "visibility");
-        albedo.Register("albedo", view);
-        albedo.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R8G8B8A8_UNORM, "albedo");
-        specularAlbedo.Register("specularAlbedo", view);
-        specularAlbedo.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R8G8B8A8_UNORM, "specularAlbedo");
-        normal.Register("normal", view);
-        normal.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R16G16B16A16_FLOAT, "normal"); // a = roughness (DLSS-RR packed mode)
-        depth.Register("depth", view);
-        motion.Register("motion", view);
-        // R32G32_FLOAT, not R16G16: the GBuffer PSO takes its render target formats from the pixel
-        // shader's reflection (Loading.h), which can only say R32G32_FLOAT for a float2 -- a PSO / RTV
-        // format mismatch is undefined, and lost every motion vector once visibility (an integer
-        // target) took slot 0.
-        motion.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R32G32_FLOAT, "motion");
-        overdraw.Register("overdraw", view);
-        overdraw.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R32_UINT, "overdraw"); // per-pixel atomic counter for the overdraw heatmap
 
         Open();
         albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1704,19 +1674,9 @@ public:
     {
         Pass::Off();
         ZoneScoped;
-        visibility.Unregister();
-        albedo.Unregister();
-        specularAlbedo.Unregister();
-        normal.Unregister();
-        motion.Unregister();
-        overdraw.Unregister();
         for (HazeLayerMaps& maps : hazeLayerMaps)
             if (maps.resolution != 0)
                 ReleaseHazeMaps(maps, false);
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -1743,9 +1703,7 @@ public:
         auto bindHaze = [&](Components::Handle<Components::Shader>& shaderHandle)
         {
             Shader& shader = *assetLibrary.Get<Shader>(shaderHandle.Get().id, true);
-            commandBuffer->SetCompute(shader);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
+            commandBuffer->SetCompute(shader, commonResourcesIndicesAddress, viewContextAddress);
         };
         for (uint i = 1; i < HLSL::HazeLayerCount; i++)
         {
@@ -1790,12 +1748,9 @@ public:
             }
             GPUMarker marker(commandBuffer.Get(), bucketName.c_str());
 
-            commandBuffer->SetGraphic(*shader);
+            commandBuffer->SetGraphic(*shader, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
             if (!bucket.doubleSided && shader->psoCullBack)
-                commandBuffer->cmd->SetPipelineState(shader->psoCullBack);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(EditorContextRegister, editorContextAddress);
+                commandBuffer->cmd->SetPipelineState(shader->psoCullBack); // same root signature: the CBVs stay bound
 
             // One DispatchMesh for the whole bucket (GPU-built by culling.hlsl BuildMeshDispatchArgs);
             // each mesh-shader group reads its meshlet at drawBase + flattened group id. The sorted
@@ -1822,12 +1777,8 @@ public:
             normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
             Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
-            commandBuffer->SetCompute(resolve);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
             uint targets[512 / sizeof(uint)] = { albedo.Get().uav.offset, specularAlbedo.Get().uav.offset, normal.Get().uav.offset }; // PushConstantBuffer copies a full 512-byte stride
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(targets));
+            commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(targets));
             commandBuffer->cmd->Dispatch(resolve.DispatchX(view->renderResolution.x), resolve.DispatchY(view->renderResolution.y), 1);
 
             albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -1876,7 +1827,7 @@ class LightingProbes : public Pass
 {
     Components::Handle<Components::Shader> rayDispatchShader;
     Components::Handle<Components::Shader> resolveShader;
-    ViewResource depth;
+    ViewResource depth{ this, "depth" };
 
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
@@ -1886,12 +1837,7 @@ public:
 
         rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\raytracing2.hlsl|Update");
         resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\SHARCResolve.hlsl|sharcResolve");
-        depth.Register("depth", view);
 
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -1914,12 +1860,8 @@ public:
 
         // Trace rays with updatte defined (very low resolution, only for SHARC update)
         Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader.Get().id, true);
-        commandBuffer->SetRaytracing(rayDispatch);
         // global root sig for ray tracing is the same as compute shaders
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+        commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
 
         D3D12_DISPATCH_RAYS_DESC drd = rayDispatch.GetRTDesc();
         drd.Width = (uint)((float)view->renderResolution.x / view->raytracingContext.rtParameters.probeDownsampling);
@@ -1939,11 +1881,7 @@ public:
         profiler.StartProfile(commandBuffer.Get(), "sharcResolve");
 
         Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
-        commandBuffer->SetCompute(resolve);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+        commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
 
         {
             GPUMarker marker(commandBuffer.Get(), "sharcResolve");
@@ -1956,11 +1894,11 @@ public:
 
 class Lighting : public Pass
 {
-    ViewResource lighted;
-    ViewResource specularHitDistance;
-    ViewResource albedo;
-    ViewResource depth;
-    ViewResource normal;
+    ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
+    ViewResource specularHitDistance{ this, "specularHitDistance", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
+    ViewResource albedo{ this, "albedo" };
+    ViewResource depth{ this, "depth" };
+    ViewResource normal{ this, "normal" };
     Components::Handle<Components::Shader> rayDispatchShader;
     Components::Handle<Components::Shader> applyLightingShader;
 
@@ -1969,13 +1907,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        lighted.Register("lighted", view);
-        lighted.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R16G16B16A16_FLOAT, "lighted");
-        specularHitDistance.Register("specularHitDistance", view);
-        specularHitDistance.Get().CreateTexture(view->renderResolution, DXGI_FORMAT_R16_FLOAT, false, "specularHitDistance");
-        albedo.Register("albedo", view);
-        depth.Register("depth", view);
-        normal.Register("normal", view);
         rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\raytracing2.hlsl|Query");
         applyLightingShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lighting.hlsl|Lighting");
 
@@ -1984,17 +1915,6 @@ public:
         specularHitDistance.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
-    }
-    void Off() override
-    {
-        Pass::Off();
-        ZoneScoped;
-        lighted.Unregister();
-        specularHitDistance.Unregister();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -2010,12 +1930,8 @@ public:
 
         // Trace rays (+ temporal ReSTIR)
         Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader.Get().id, true);
-        commandBuffer->SetRaytracing(rayDispatch);
         // global root sig for ray tracing is the same as compute shaders
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
+        commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
         D3D12_DISPATCH_RAYS_DESC drd = rayDispatch.GetRTDesc();
         drd.Width = view->renderResolution.x;
         drd.Height = view->renderResolution.y;
@@ -2039,11 +1955,7 @@ public:
         normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
         Shader& applyLighting = *assetLibrary.Get<Shader>(applyLightingShader.Get().id, true);
-        commandBuffer->SetRaytracing(applyLighting);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters));
+        commandBuffer->SetRaytracing(applyLighting, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters));
         drd = applyLighting.GetRTDesc();
         drd.Width = view->renderResolution.x;
         drd.Height = view->renderResolution.y;
@@ -2071,10 +1983,6 @@ public:
         ZoneScoped;
         indirectDebugInitShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\debug.hlsl|DebugInit");
     }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -2085,10 +1993,7 @@ public:
         auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
 
         Shader& debugInit = *assetLibrary.Get<Shader>(indirectDebugInitShader.Get().id, true);
-        commandBuffer->SetCompute(debugInit);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
+        commandBuffer->SetCompute(debugInit, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
         commandBuffer->cmd->Dispatch(1, 1, 1);
 
         Close();
@@ -2097,9 +2002,9 @@ public:
 
 class GPUDebug : public Pass
 {
-    ViewResource lighted;
-    ViewResource depth;
-    ViewResource overdraw;
+    ViewResource lighted{ this, "lighted" };
+    ViewResource depth{ this, "depth" };
+    ViewResource overdraw{ this, "overdraw" };
     Components::Handle<Components::Shader> indirectDebugShader;
     Components::Handle<Components::Shader> cpuDebugShader;
     Components::Handle<Components::Shader> selectionShader;
@@ -2110,17 +2015,10 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        lighted.Register("lighted", view);
-        depth.Register("depth", view);
-        overdraw.Register("overdraw", view);
         indirectDebugShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\debug.hlsl|Debug");
         cpuDebugShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\debug.hlsl|DebugCPU");
         selectionShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\selection.hlsl|Selection");
         debugBuffersShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\debugBuffers.hlsl|Lighting");
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -2134,11 +2032,7 @@ public:
 
 
         Shader& selection = *assetLibrary.Get<Shader>(selectionShader.Get().id, true);
-        commandBuffer->SetCompute(selection);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, rtParametersAddress);
+        commandBuffer->SetCompute(selection, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, rtParametersAddress);
 
         commandBuffer->cmd->Dispatch(1, 1, 1);
 
@@ -2166,11 +2060,7 @@ public:
                 overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
             Shader& debugBuffers = *assetLibrary.Get<Shader>(debugBuffersShader.Get().id, true);
-            commandBuffer->SetCompute(debugBuffers);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, rtParametersAddress);
+            commandBuffer->SetCompute(debugBuffers, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, rtParametersAddress);
             commandBuffer->cmd->Dispatch(debugBuffers.DispatchX(view->renderResolution.x), debugBuffers.DispatchY(view->renderResolution.y), 1);
 
             if (overdrawDebug)
@@ -2185,10 +2075,7 @@ public:
                 lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
                 Shader& indirectDebug = *assetLibrary.Get<Shader>(indirectDebugShader.Get().id, true);
-                commandBuffer->SetGraphic(indirectDebug);
-                commandBuffer->cmd->SetGraphicsRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                commandBuffer->cmd->SetGraphicsRootConstantBufferView(ViewContextRegister, viewContextAddress);
-                commandBuffer->cmd->SetGraphicsRootConstantBufferView(EditorContextRegister, editorContextAddress);
+                commandBuffer->SetGraphic(indirectDebug, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
 
                 uint maxDraw = 2;
                 commandBuffer->cmd->ExecuteIndirect(indirectDebug.commandSignature, maxDraw, view->editorContext.indirectDebugBuffer.GetResourcePtr(), 0, view->editorContext.indirectDebugVerticesCount.GetResourcePtr(), 0);
@@ -2205,10 +2092,7 @@ public:
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
             Shader& cpuDebug = *assetLibrary.Get<Shader>(cpuDebugShader.Get().id, true);
-            commandBuffer->SetGraphic(cpuDebug);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetGraphicsRootConstantBufferView(EditorContextRegister, editorContextAddress);
+            commandBuffer->SetGraphic(cpuDebug, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
             commandBuffer->cmd->DrawInstanced(cpuDebugVertexCount, 1, 0, 0);
 
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2220,18 +2104,12 @@ public:
 
 class Forward : public Pass
 {
-    ViewResource lighted;
-    ViewResource depth;
+    ViewResource lighted{ this, "lighted" };
+    ViewResource depth{ this, "depth" };
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
-        ZoneScoped;
-        depth.Register("depth", view);
-        lighted.Register("lighted", view);
-    }
-    void Setup(View* view) override
-    {
         ZoneScoped;
     }
     void Render(View* view) override
@@ -2296,10 +2174,6 @@ public:
         erodedMaps.clear();
         proceduralHeightmaps.clear();
         Pass::Off();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -2366,10 +2240,7 @@ public:
                     params.outputHeightmapIndex = map.uav.offset;
 
                     map.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                    commandBuffer->SetCompute(*noise);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&params));
+                    commandBuffer->SetCompute(*noise, commonResourcesIndicesAddress, viewContextAddress, 0, constantBuffer.PushConstantBuffer(&params));
                     commandBuffer->cmd->Dispatch(noise->DispatchX(ErodedResolution), noise->DispatchY(ErodedResolution), 1);
                     map.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
@@ -2428,10 +2299,7 @@ public:
 
                     maps.height.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                     maps.diff.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                    commandBuffer->SetCompute(*erosion);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-                    commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&params));
+                    commandBuffer->SetCompute(*erosion, commonResourcesIndicesAddress, viewContextAddress, 0, constantBuffer.PushConstantBuffer(&params));
                     commandBuffer->cmd->Dispatch(erosion->DispatchX(ErodedResolution), erosion->DispatchY(ErodedResolution), 1);
                     maps.height.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
                     maps.diff.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -2553,10 +2421,7 @@ public:
                 params.heightmapBlurRadius = terrainCmp.heightmapBlurRadius;
 
                 assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                commandBuffer->SetCompute(*bake);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-                commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&params));
+                commandBuffer->SetCompute(*bake, commonResourcesIndicesAddress, viewContextAddress, 0, constantBuffer.PushConstantBuffer(&params));
                 commandBuffer->cmd->Dispatch(bake->DispatchX(sourceMesh->vertexCount), 1, 1);
                 assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
@@ -2639,10 +2504,6 @@ public:
         skyViewLUT.Release();
         aerialPerspectiveLUT.Release();
     }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -2653,10 +2514,7 @@ public:
         auto skyParamsAddress = constantBuffer.PushConstantBuffer(&skyParams);
         auto bind = [&](Shader& shader)
         {
-            commandBuffer->SetCompute(shader);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, skyParamsAddress);
+            commandBuffer->SetCompute(shader, commonResourcesIndicesAddress, viewContextAddress, 0, skyParamsAddress);
         };
 
         // Each LUT: COMMON -> UAV for its write, then -> SRV for the next LUT's reads. All end in
@@ -2696,10 +2554,10 @@ public:
 
 class AtmosphericScattering : public Pass
 {
-    ViewResource froxelsBuffer;
-    ViewResource atmosphericScatteringFroxels;
-    ViewResource atmosphericScatteringHistoryFroxels;
-    ViewResource depth;
+    ViewResource froxelsBuffer{ this, "froxelsBuffer" };
+    ViewResource atmosphericScatteringFroxels{ this, "atmosphericScatteringFroxels" };
+    ViewResource atmosphericScatteringHistoryFroxels{ this, "atmosphericScatteringHistoryFroxels" };
+    ViewResource depth{ this, "depth" };
     Components::Handle<Components::Shader> atmosphericScatteringShader;
     Components::Handle<Components::Shader> atmosphericScatteringReprojectionShader;
     Components::Handle<Components::Shader> atmosphericScatteringAccumulationShader;
@@ -2713,13 +2571,9 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        froxelsBuffer.Register("froxelsBuffer", view);
         froxelsBuffer.Get().CreateBuffer<HLSL::Froxels>(2, "froxelsBuffer");
-        atmosphericScatteringFroxels.Register("atmosphericScatteringFroxels", view);
         atmosphericScatteringFroxels.Get().CreateTexture(atmoSize, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "atmosphericScatteringFroxels");
-        atmosphericScatteringHistoryFroxels.Register("atmosphericScatteringHistoryFroxels", view);
         atmosphericScatteringHistoryFroxels.Get().CreateTexture(atmoSize, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "atmosphericScatteringHistoryFroxels");
-        depth.Register("depth", view);
         atmosphericScatteringShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Update");
         atmosphericScatteringReprojectionShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Reprojection");
         atmosphericScatteringAccumulationShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Accumulation");
@@ -2742,18 +2596,6 @@ public:
 
         ExecuteNow();
     }
-    void Off() override
-    {
-        Pass::Off();
-        ZoneScoped;
-        froxelsBuffer.Unregister();
-        atmosphericScatteringFroxels.Unregister();
-        atmosphericScatteringHistoryFroxels.Unregister();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
@@ -2761,16 +2603,10 @@ public:
 
         // Trace atmospheric scattering froxels
         Shader& atmosphericScattering = *assetLibrary.Get<Shader>(atmosphericScatteringShader.Get().id, true);
-        commandBuffer->SetRaytracing(atmosphericScattering);
 
         auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-
         auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-
         auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, raytracingContextAddress);
 
         uint inputIndex = (gpu.frameIndex + 0) % 2;
         uint outputIndex = (gpu.frameIndex + 1) % 2;
@@ -2779,7 +2615,7 @@ public:
         asparams.historyFroxelIndex = 1;
 
         auto atmosphericScatteringAddress = constantBuffer.PushConstantBuffer(&asparams);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom2Register, atmosphericScatteringAddress);
+        commandBuffer->SetRaytracing(atmosphericScattering, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress, atmosphericScatteringAddress);
 
         D3D12_DISPATCH_RAYS_DESC drd = atmosphericScattering.GetRTDesc();
         drd.Width = (uint)atmosphericScatteringFroxels.Get().GetResource()->GetDesc().Width;
@@ -2837,14 +2673,14 @@ public:
 
 class PostProcessHalfRes : public Pass
 {
-    ViewResource lighted;
-    ViewResource albedo;
-    ViewResource normal;
-    ViewResource motion;
-    ViewResource depth;
-    ViewResource transparencyLayer;
-    ViewResource atmosphericScatteringFroxelsBuffer;
-    ViewResource atmosphericScatteringFroxels;
+    ViewResource lighted{ this, "lighted" };
+    ViewResource albedo{ this, "albedo" };
+    ViewResource normal{ this, "normal" };
+    ViewResource motion{ this, "motion" };
+    ViewResource depth{ this, "depth" };
+    ViewResource transparencyLayer{ this, "transparencyLayer", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
+    ViewResource atmosphericScatteringFroxelsBuffer{ this, "froxelsBuffer" };
+    ViewResource atmosphericScatteringFroxels{ this, "atmosphericScatteringFroxels" };
     Components::Handle<Components::Shader> postProcessHalfResShader;
 
 public:
@@ -2858,15 +2694,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        transparencyLayer.Register("transparencyLayer", view);
-        transparencyLayer.Get().CreateRenderTarget(view->renderResolution, DXGI_FORMAT_R16G16B16A16_FLOAT, "transparencyLayer"); // must be the same as Lighted input
-        lighted.Register("lighted", view);
-        albedo.Register("albedo", view);
-        normal.Register("normal", view);
-        motion.Register("motion", view);
-        depth.Register("depth", view);
-        atmosphericScatteringFroxelsBuffer.Register("froxelsBuffer", view);
-        atmosphericScatteringFroxels.Register("atmosphericScatteringFroxels", view);
         postProcessHalfResShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\PostProcessHalfRes.hlsl|PostProcessHalfRes");
 
         // Read+written via RWTexture2D every frame here and nowhere else needs it in any other
@@ -2875,16 +2702,6 @@ public:
         transparencyLayer.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
-    }
-    void Off() override
-    {
-        Pass::Off();
-        ZoneScoped;
-        transparencyLayer.Unregister();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -2901,12 +2718,7 @@ public:
         pphrparams.transparencyLayerIndex = transparencyLayer.Get().uav.offset;
 
         Shader& postProcessHalfRes = *assetLibrary.Get<Shader>(postProcessHalfResShader.Get().id, true);
-        commandBuffer->SetCompute(postProcessHalfRes);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&pphrparams));
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom2Register, constantBuffer.PushConstantBuffer(&asparams));
+        commandBuffer->SetCompute(postProcessHalfRes, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&pphrparams), constantBuffer.PushConstantBuffer(&asparams));
 
         // AtmosphericScattering::Render leaves this in COMMON (see its own end-of-frame transition);
         // sampled here via Texture3D<>.Sample(), which needs an explicit SRV-compatible state.
@@ -2927,14 +2739,14 @@ public:
 
 class PostProcess : public Pass
 {
-    ViewResource postProcessed;
-    ViewResource lighted;
-    ViewResource albedo;
-    ViewResource normal;
-    ViewResource motion;
-    ViewResource depth;
-    ViewResource history;
-    ViewResource upscaled;
+    ViewResource postProcessed{ this, "postProcessed", ViewTexture::DisplayRenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) }; // must be same as backbuffer for a resource copy at end of frame 
+    ViewResource lighted{ this, "lighted" };
+    ViewResource albedo{ this, "albedo" };
+    ViewResource normal{ this, "normal" };
+    ViewResource motion{ this, "motion" };
+    ViewResource depth{ this, "depth" };
+    ViewResource history{ this, "history", ViewTexture::Texture(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
+    ViewResource upscaled{ this, "upscaled" };
     Components::Handle<Components::Shader> postProcessShader;
     Components::Handle<Components::Shader> TAAShader;
 
@@ -2946,16 +2758,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        postProcessed.Register("postProcessed", view);
-        postProcessed.Get().CreateRenderTarget(view->displayResolution, DXGI_FORMAT_R8G8B8A8_UNORM, "postProcessed"); // must be same as backbuffer for a resource copy at end of frame 
-        history.Register("history", view);
-        history.Get().CreateTexture(view->renderResolution, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "history"); // must be the same as Lighted input
-        lighted.Register("lighted", view);
-        albedo.Register("albedo", view);
-        normal.Register("normal", view);
-        motion.Register("motion", view);
-        depth.Register("depth", view);
-        upscaled.Register("upscaled", view);
         postProcessShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\PostProcess.hlsl|PostProcess");
         TAAShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\TAA.hlsl|TAA");
 
@@ -2976,17 +2778,6 @@ public:
         postProcessed.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
-    }
-    void Off() override
-    {
-        Pass::Off();
-        ZoneScoped;
-        postProcessed.Unregister();
-        history.Unregister();
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
     }
     void Render(View* view) override
     {
@@ -3009,11 +2800,7 @@ public:
             history.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
             Shader& TAA = *assetLibrary.Get<Shader>(TAAShader.Get().id, true);
-            commandBuffer->SetCompute(TAA);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-            commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&taaparams));
+            commandBuffer->SetCompute(TAA, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&taaparams));
             commandBuffer->cmd->Dispatch(TAA.DispatchX(view->renderResolution.x), TAA.DispatchY(view->renderResolution.y), 1);
 
             history.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3039,11 +2826,7 @@ public:
         ppparams.backBufferIndex = gpu.backBuffer.Get().uav.offset;
 
         Shader& postProcess = *assetLibrary.Get<Shader>(postProcessShader.Get().id, true);
-        commandBuffer->SetCompute(postProcess);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(CommonResourcesIndicesRegister, commonResourcesIndicesAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(ViewContextRegister, viewContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(EditorContextRegister, editorContextAddress);
-        commandBuffer->cmd->SetComputeRootConstantBufferView(Custom1Register, constantBuffer.PushConstantBuffer(&ppparams));
+        commandBuffer->SetCompute(postProcess, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&ppparams));
         commandBuffer->cmd->Dispatch(postProcess.DispatchX(view->displayResolution.x), postProcess.DispatchY(view->displayResolution.y), 1);
 
         Close();
@@ -3053,15 +2836,15 @@ public:
 // https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf
 class DLSS : public Pass
 {
-    ViewResource albedo;
-    ViewResource specularAlbedo;
-    ViewResource normal;
-    ViewResource motion;
-    ViewResource depth;
-    ViewResource lighted;
-    ViewResource transparencyLayer;
-    ViewResource specularHitDistance;
-    ViewResource upscaled;
+    ViewResource albedo{ this, "albedo" };
+    ViewResource specularAlbedo{ this, "specularAlbedo" };
+    ViewResource normal{ this, "normal" };
+    ViewResource motion{ this, "motion" };
+    ViewResource depth{ this, "depth" };
+    ViewResource lighted{ this, "lighted" };
+    ViewResource transparencyLayer{ this, "transparencyLayer" };
+    ViewResource specularHitDistance{ this, "specularHitDistance" };
+    ViewResource upscaled{ this, "upscaled", ViewTexture::DisplayRenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
 
 public:
     NVSDK_NGX_Parameter* ngx_parameters = nullptr;
@@ -3082,16 +2865,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        albedo.Register("albedo", view);
-        specularAlbedo.Register("specularAlbedo", view);
-        normal.Register("normal", view);
-        motion.Register("motion", view);
-        depth.Register("depth", view);
-        lighted.Register("lighted", view);
-        transparencyLayer.Register("transparencyLayer", view);
-        specularHitDistance.Register("specularHitDistance", view);
-        upscaled.Register("upscaled", view);
-        upscaled.Get().CreateRenderTarget(view->displayResolution, DXGI_FORMAT_R16G16B16A16_FLOAT, "upscaled"); // must be the same as Lighted input
 
         // NGX Evaluate writes this as its output resource (raw pointer, DLSS/DLSS-RR convention:
         // UNORDERED_ACCESS); PostProcess::Render reads it back via UAV too (ppparams.lightedIndex =
@@ -3105,13 +2878,7 @@ public:
     {
         Pass::Off();
         ZoneScoped;
-        upscaled.Unregister();
         NVSDK_NGX_D3D12_Shutdown1(gpu.device);
-    }
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-
     }
 
     void ApplyPresetHint(View* view)
@@ -3408,18 +3175,12 @@ public:
 
 class Present : public Pass
 {
-    ViewResource postProcessed;
-    ViewResource depth;
+    ViewResource postProcessed{ this, "postProcessed" };
+    ViewResource depth{ this, "depth" };
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
-        ZoneScoped;
-        postProcessed.Register("postProcessed", view);
-        depth.Register("depth", view);
-    }
-    void Setup(View* view) override
-    {
         ZoneScoped;
     }
     void Render(View* view) override
@@ -4207,6 +3968,7 @@ public:
                     });
 
                 Components::RenderSettingsVolume result = baseSettings;
+                auto [overridables, overridableCount] = Components::RenderSettingsOverridables();
                 for (World::Entity e : volumes)
                 {
                     auto& v = e.Get<Components::RenderSettingsVolume>();
@@ -4243,41 +4005,21 @@ public:
                     if (w <= 0.0f)
                         continue;
 
-                    #define RSV_BLEND(bit, field) if (v.overrides & Components::bit) result.field += (v.field - result.field) * w;
-                    RSV_BLEND(RSO_fogDensity, fogDensity);
-                    RSV_BLEND(RSO_fogScattering, fogScattering);
-                    RSV_BLEND(RSO_fogAbsorption, fogAbsorption);
-                    RSV_BLEND(RSO_fogAnisotropy, fogAnisotropy);
-                    RSV_BLEND(RSO_fogHeight, fogHeight);
-                    RSV_BLEND(RSO_specialNear, specialNear);
-                    RSV_BLEND(RSO_heightFalloff, heightFalloff);
-                    RSV_BLEND(RSO_noiseFrequency, noiseFrequency);
-                    RSV_BLEND(RSO_noiseThresholdLow, noiseThresholdLow);
-                    RSV_BLEND(RSO_noiseThresholdHigh, noiseThresholdHigh);
-                    RSV_BLEND(RSO_animationSpeed, animationSpeed);
-                    RSV_BLEND(RSO_expoMul, expoMul);
-                    RSV_BLEND(RSO_expoAdd, expoAdd);
-                    RSV_BLEND(RSO_P, P);
-                    RSV_BLEND(RSO_a, a);
-                    RSV_BLEND(RSO_m, m);
-                    RSV_BLEND(RSO_l, l);
-                    RSV_BLEND(RSO_c, c);
-                    RSV_BLEND(RSO_b, b);
-                    RSV_BLEND(RSO_planetRadius, planetRadius);
-                    RSV_BLEND(RSO_atmosphereHeight, atmosphereHeight);
-                    RSV_BLEND(RSO_rayleighScattering, rayleighScattering);
-                    RSV_BLEND(RSO_rayleighScaleHeight, rayleighScaleHeight);
-                    RSV_BLEND(RSO_mieScattering, mieScattering);
-                    RSV_BLEND(RSO_mieAbsorption, mieAbsorption);
-                    RSV_BLEND(RSO_mieScaleHeight, mieScaleHeight);
-                    RSV_BLEND(RSO_mieAnisotropy, mieAnisotropy);
-                    RSV_BLEND(RSO_ozoneAbsorption, ozoneAbsorption);
-                    RSV_BLEND(RSO_groundAlbedo, groundAlbedo);
-                    RSV_BLEND(RSO_skyLuminanceFactor, skyLuminanceFactor);
-                    #undef RSV_BLEND
-                    // discrete choice: can't be interpolated, switches once the volume dominates
-                    if ((v.overrides & Components::RSO_tonemapper) && w >= 0.5f)
-                        result.tonemapper = v.tonemapper;
+                    // every overridden member: floats lerp toward the volume, anything else (the
+                    // tonemapper choice) can't be interpolated and switches once the volume dominates
+                    for (uint i = 0; i < overridableCount; i++)
+                    {
+                        if (!(v.overrides & (1u << i)))
+                            continue;
+                        const MemberInfo& f = overridables[i];
+                        char* dst = (char*)&result + f.offset;
+                        const char* src = (const char*)&v + f.offset;
+                        uint floats = f.dataType == PropertyTypes::_float ? 1 : f.dataType == PropertyTypes::_float3 ? 3 : 0;
+                        for (uint k = 0; k < floats; k++)
+                            ((float*)dst)[k] += (((const float*)src)[k] - ((float*)dst)[k]) * w;
+                        if (floats == 0 && w >= 0.5f)
+                            memcpy(dst, src, f.size);
+                    }
                 }
 
                 // Write the blended artistic fields back; leave the GPU-index fields to the passes.
@@ -4381,10 +4123,6 @@ public:
 class Editor : public Pass
 {
 public:
-    void Setup(View* view) override
-    {
-        ZoneScoped;
-    }
     void Render(View* view) override
     {
         ZoneScoped;
