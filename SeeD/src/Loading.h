@@ -3592,55 +3592,15 @@ public:
         loadingRequest.clear();
     }
 
-    void Open()
-    {
-        ZoneScoped;
-
-        auto hr = commandBuffer->cmdAlloc->Reset();
-        commandBuffer->open = true;
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        hr = commandBuffer->cmd->Reset(commandBuffer->cmdAlloc, nullptr);
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-
-#ifdef USE_PIX
-        PIXBeginEvent(commandBuffer->cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name), name);
-#endif
-        profiler.StartProfile(commandBuffer.Get(), name);
-    }
-
-    void Close()
-    {
-        ZoneScoped;
-
-        profiler.EndProfile(commandBuffer.Get());
-#ifdef USE_PIX
-        PIXEndEvent(commandBuffer->cmd);
-#endif
-        auto hr = commandBuffer->cmd->Close();
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        commandBuffer->open = false;
-    }
+    void Open() { commandBuffer->Open(name); }
+    void Close() { commandBuffer->Close(); }
 
     void Execute()
     {
-        if (commandBuffer->open)
-            IOs::Log("{} OPEN !!", name);
-
-        if (endOfLastFrame != nullptr && endOfLastFrame->GetPrevious().queue != commandBuffer->queue) // same queue: already ordered
-        {
-            commandBuffer->queue->Wait(endOfLastFrame->GetPrevious().passEnd.fence, endOfLastFrame->GetPrevious().passEnd.fenceValue);
-        }
-        commandBuffer->queue->ExecuteCommandLists(1, (ID3D12CommandList**)&commandBuffer->cmd);
-        commandBuffer->queue->Signal(commandBuffer->passEnd.fence, ++commandBuffer->passEnd.fenceValue);
+        // ordered after the previous frame's last submission (no Wait when it's on the same queue)
+        if (endOfLastFrame != nullptr)
+            commandBuffer->WaitFor(endOfLastFrame->GetPrevious());
+        commandBuffer->Execute(name);
     }
 
     void CheckAssetsLifeTime()
@@ -3820,7 +3780,7 @@ private:
         Shader* slot = Loaded<Shader>(index);
         if (slot == nullptr)
             slot = &shaderStore.Claim(index);
-        *slot = shader;
+        *slot = std::move(shader);
         MarkResident(id, index);
         return true;
     }
@@ -3832,7 +3792,7 @@ private:
             return false;
         std::lock_guard<std::shared_mutex> lk(lock);
         uint index;
-        textureStore.Claim(index) = texture;
+        textureStore.Claim(index) = std::move(texture);
         MarkResident(id, index);
         return true;
     }

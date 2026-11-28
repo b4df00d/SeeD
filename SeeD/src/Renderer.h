@@ -705,10 +705,7 @@ public:
         viewContext.Off();
         editorContext.Off();
 
-        for (auto& item : resources)
-        {
-            item.second.Release();
-        }
+        resources.clear();
     }
     virtual tf::Task Schedule(World& world, tf::FlowBuilder& flow) = 0;
 
@@ -907,7 +904,6 @@ public:
         auto it = view->resources.find(hash);
         if (it != view->resources.end())
         {
-            it->second.Release();
             view->resources.erase(it);
         }
         lock.unlock();
@@ -985,85 +981,33 @@ public:
         }
     }
 
-    void Open()
-    {
-        ZoneScoped;
-
-        auto hr = commandBuffer->cmdAlloc->Reset();
-        commandBuffer->open = true;
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        hr = commandBuffer->cmd->Reset(commandBuffer->cmdAlloc, nullptr);
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-
-#ifdef USE_PIX
-        PIXBeginEvent(commandBuffer->cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name.c_str()), name.c_str());
-#endif
-        profiler.StartProfile(commandBuffer.Get(), name.c_str());
-    }
-
-    void Close()
-    {
-        ZoneScoped;
-
-        profiler.EndProfile(commandBuffer.Get());
-#ifdef USE_PIX
-        PIXEndEvent(commandBuffer->cmd);
-#endif
-        auto hr = commandBuffer->cmd->Close();
-        if (FAILED(hr))
-        {
-            GPU::PrintDeviceRemovedReason(hr);
-        }
-        commandBuffer->open = false;
-    }
+    void Open() { commandBuffer->Open(name.c_str()); }
+    void Close() { commandBuffer->Close(); }
 
     void Execute()
     {
         ZoneScoped;
         ZoneName(name.c_str(), name.size()); // show the pass name (e.g. "culling") instead of "Execute"
 
-        // A dependency on the same queue is already ordered by submission order (SubmissionList keeps
-        // the On() order), so only cross-queue dependencies get a fence Wait. Each Wait splits the
-        // queue's stream and leaves a bubble while the scheduler releases it -- the small passes at
-        // the start of the frame were separated by these gaps.
-        ID3D12CommandQueue* queue = commandBuffer->queue;
-        auto waitIfCrossQueue = [queue](CommandBuffer& dep)
-        {
-            if (dep.queue != queue)
-                queue->Wait(dep.passEnd.fence, dep.passEnd.fenceValue);
-        };
-
+        // Only cross-queue dependencies get a fence Wait (see CommandBuffer::WaitFor); same-queue
+        // ordering comes from SubmissionList keeping the On() order.
         if (dependency != nullptr)
         {
-            waitIfCrossQueue(dependency->Get());
+            commandBuffer->WaitFor(dependency->Get());
             if (dependency2 != nullptr)
-                waitIfCrossQueue(dependency2->Get());
+                commandBuffer->WaitFor(dependency2->Get());
         }
-        else if(endOfLastFrame != nullptr)
+        else if (endOfLastFrame != nullptr)
         {
             uint lastFrameIndex = gpu.frameIndex ? 0 : 1;
-            waitIfCrossQueue(endOfLastFrame->Get(lastFrameIndex));
+            commandBuffer->WaitFor(endOfLastFrame->Get(lastFrameIndex));
         }
         ExecuteNow();
     }
 
-    void ExecuteNow()
-    {
-        ZoneScoped;
-        if (commandBuffer->open)
-            IOs::Log("{} OPEN !!", name.c_str());
+    void ExecuteNow() { commandBuffer->Execute(name.c_str()); }
 
-        commandBuffer->queue->ExecuteCommandLists(1, (ID3D12CommandList**)&commandBuffer->cmd);
-        commandBuffer->queue->Signal(commandBuffer->passEnd.fence, ++commandBuffer->passEnd.fenceValue);
-    }
-
-    void SetupView(View* view, Resource* RT, uint RTCount, bool clearRT, Resource* depth, bool clearDepth, bool displayResolution)
+    void SetupView(View* view, std::initializer_list<Resource*> RT, bool clearRT, Resource* depth, bool clearDepth, bool displayResolution)
     {
         ZoneScoped;
         UINT64 w = view->renderResolution.x;
@@ -1096,9 +1040,10 @@ public:
         float4 clearColor(0.0f, 0.0f, 0.0f, 0.0f);
         // USE : commandBuffer->cmd->BeginRenderPass(); ?
         D3D12_CPU_DESCRIPTOR_HANDLE RTs[8] = {};
+        uint RTCount = (uint)RT.size();
         for (uint i = 0; i < RTCount; i++)
         {
-            RTs[i] = RT[i].rtv.handle;
+            RTs[i] = RT.begin()[i]->rtv.handle;
             if(clearRT)
                 commandBuffer->cmd->ClearRenderTargetView(RTs[i], clearColor.f32, 1, &rect);
         }
@@ -1822,8 +1767,8 @@ public:
             }
         }
 
-        Resource rts[] = { visibility.Get(), motion.Get() }; // order = mesh.hlsl PS_OUTPUT (meshCommon.hlsli)
-        SetupView(view, rts, ARRAYSIZE(rts), true, &depth.Get(), true, false);
+        // order = mesh.hlsl PS_OUTPUT (meshCommon.hlsli)
+        SetupView(view, { &visibility.Get(), &motion.Get() }, true, &depth.Get(), true, false);
 
         for (uint bucketIndex = 0; bucketIndex < view->viewWorld.shaderBuckets.size(); bucketIndex++)
         {
@@ -2235,9 +2180,7 @@ public:
             if (options.debugMode == Options::DebugMode::ray
                 || options.debugMode == Options::DebugMode::boundingSphere)
             {
-                Resource rts[] = { lighted.Get() };
-                SetupView(view, rts, ARRAYSIZE(rts), false, &depth.Get(), false, false);
-                //SetupView(view, rts, ARRAYSIZE(rts), false, nullptr, false, true);
+                SetupView(view, { &lighted.Get() }, false, &depth.Get(), false, false);
 
                 lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
@@ -2257,8 +2200,7 @@ public:
         uint cpuDebugVertexCount = view->editorContext.cpuDebugVertices.Size();
         if (cpuDebugVertexCount > 0 && view->editorContext.cpuDebugVertices.GetResource().GetResource() != nullptr)
         {
-            Resource rts[] = { lighted.Get() };
-            SetupView(view, rts, ARRAYSIZE(rts), false, &depth.Get(), false, false);
+            SetupView(view, { &lighted.Get() }, false, &depth.Get(), false, false);
 
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
@@ -2351,14 +2293,7 @@ public:
     }
     void Off() override
     {
-        for (auto& erodedMap : erodedMaps)
-        {
-            erodedMap.second.height.Release();
-            erodedMap.second.diff.Release();
-        }
         erodedMaps.clear();
-        for (auto& map : proceduralHeightmaps)
-            map.second.Release();
         proceduralHeightmaps.clear();
         Pass::Off();
     }
@@ -2539,8 +2474,6 @@ public:
         {
             if (std::find(aliveTerrains.begin(), aliveTerrains.end(), it->first) == aliveTerrains.end())
             {
-                it->second.height.Release(true);
-                it->second.diff.Release(true);
                 it = erodedMaps.erase(it);
             }
             else
@@ -2550,7 +2483,6 @@ public:
         {
             if (std::find(aliveProcedural.begin(), aliveProcedural.end(), it->first) == aliveProcedural.end())
             {
-                it->second.Release(true);
                 it = proceduralHeightmaps.erase(it);
             }
             else
@@ -4536,7 +4468,6 @@ public:
         ZoneScoped;
         editorView.Off();
         mainView.Off();
-        constantBuffer.Off();
     }
 
     // Called once per build of the frame graph, not per frame (see Tasks.h): the caller clears
@@ -4604,25 +4535,7 @@ public:
     {
         ZoneScoped;
 
-        HRESULT hr;
-        // if the current fence value is still less than "fenceValue", then we know the GPU has not finished executing
-        // the command queue since it has not reached the "commandQueue->Signal(fence, fenceValue)" command
-        Fence& previousFrame = endOfLastFrame->Get(gpu.frameIndex ? 0 : 1).passEnd;
-        auto v = previousFrame.fence->GetCompletedValue();
-        if (v < previousFrame.fenceValue)
-        {
-            // we have the fence create an event which is signaled once the fence's current value is "fenceValue"
-            hr = previousFrame.fence->SetEventOnCompletion(previousFrame.fenceValue, previousFrame.fenceEvent);
-            if (FAILED(hr))
-            {
-                GPU::PrintDeviceRemovedReason(hr);
-                return;
-            }
-
-            // We will wait until the fence has triggered the event that it's current value has reached "fenceValue". once it's value
-            // has reached "fenceValue", we know the command queue has finished executing
-            WaitForSingleObject(previousFrame.fenceEvent, 10000);
-        }
+        endOfLastFrame->Get(gpu.frameIndex ? 0 : 1).WaitCPU(10000);
     }
 
     void Flush()

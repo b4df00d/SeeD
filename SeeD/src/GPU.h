@@ -85,9 +85,36 @@ static const char* ResourceCategoryName(ResourceCategory c)
     }
 }
 
+// Registry entry for the memory window / leak report (one per live allocation).
+struct ResourceInfo
+{
+    D3D12MA::Allocation* allocation{ nullptr };
+    ResourceCategory category{ ResourceCategory::RenderingBuffer };
+    uint stride{ 0 };
+    String name;
+};
+
+// Move-only GPU resource. The destructor (and Create* on a live resource) releases it deferred:
+// the allocation and its descriptor slots are freed ~2 frames later by ReleaseResources.
+// After GPU::Off (Resource::shutdown) destructors are no-ops: everything was freed with the allocator.
 class Resource
 {
 public:
+    Resource() = default;
+    Resource(const Resource&) = delete;
+    Resource& operator=(const Resource&) = delete;
+    Resource(Resource&& o) noexcept { Steal(o); }
+    Resource& operator=(Resource&& o) noexcept
+    {
+        if (this != &o)
+        {
+            Release(true);
+            Steal(o);
+        }
+        return *this;
+    }
+    ~Resource() { if (!shutdown) Release(true); }
+
     D3D12MA::Allocation* allocation{ 0 };
     void* mapped{ nullptr };
     uint stride{ 0 };
@@ -113,7 +140,6 @@ public:
     void CreateAccelerationStructure(uint size, String name = "AccelerationStructure");
     void BackBuffer(ID3D12Resource* backBuffer);
     void Release(bool deferred = false);
-    void FreeNow();
     ID3D12Resource* GetResource();
     uint BufferSize();
     void* Map();
@@ -135,9 +161,43 @@ public:
     static void ReleaseResources(bool everything = false);
 
     static std::mutex lock;
-    static std::vector<Resource> allResources;
-    static std::vector<String> allResourcesNames;
-    static std::vector<std::pair<uint, Resource>> releaseResources;
+    static std::vector<ResourceInfo> allResources;
+    static bool shutdown;
+
+private:
+    struct PendingRelease
+    {
+        uint frame;
+        D3D12MA::Allocation* allocation;
+        SRV srv;
+        UAV uav;
+        RTV rtv;
+        DSV dsv;
+    };
+    static std::vector<PendingRelease> releaseResources;
+    static void FreeNow(PendingRelease& r);
+    void Steal(Resource& o)
+    {
+        allocation = o.allocation;
+        mapped = o.mapped;
+        stride = o.stride;
+        category = o.category;
+        srv = o.srv;
+        uav = o.uav;
+        rtv = o.rtv;
+        dsv = o.dsv;
+        o.Forget();
+    }
+    void Forget()
+    {
+        allocation = nullptr;
+        mapped = nullptr;
+        stride = 0;
+        srv = { UINT32_MAX };
+        uav = { UINT32_MAX };
+        rtv = { UINT32_MAX, 0, 0 };
+        dsv = { UINT32_MAX, 0 };
+    }
 };
 
 template<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE SubObjectType, typename T>
@@ -277,7 +337,6 @@ struct Shader
         if (psoCullBack) psoCullBack->Release();
         if (rtStateObject) rtStateObject->Release();
         if (rtStateObjectProps) rtStateObjectProps->Release();
-        shaderBindingTable.Release();
     }
 
     bool NeedReload()
@@ -323,7 +382,6 @@ struct Shader
         uint bufferSize = rayGenSize + missSize + hitGroupSize;
         if (shaderBindingTable.GetResource() == nullptr || shaderBindingTable.GetResource()->GetDesc().Width < bufferSize)
         {
-            shaderBindingTable.Release();
             shaderBindingTable.CreateBuffer(bufferSize, 4, true, "ShaderBindingTable", D3D12_RESOURCE_STATE_COMMON);
         }
 
@@ -409,6 +467,18 @@ struct CommandBuffer
     void SetGraphic(Shader& shader);
     void On(ID3D12CommandQueue* queue, String name);
     void Off();
+
+    // Recording: Open resets the allocator/list and starts the PIX event + profile range named `name`
+    // (the same pointer must be passed to Close's matching Execute for logging).
+    void Open(const char* name);
+    void Close();
+    // GPU-side wait on another command buffer's last submission. Same queue: already ordered by
+    // submission order, so no Wait (each Wait splits the queue stream and leaves a bubble).
+    void WaitFor(CommandBuffer& dependency);
+    // Submit and signal passEnd.
+    void Execute(const char* name);
+    // CPU-side wait until the last submission of this command buffer has completed.
+    void WaitCPU(DWORD timeoutMs = INFINITE);
 };
 
 struct DescriptorHeap
@@ -821,12 +891,12 @@ public:
         copyQueue->Release();
 
         Resource::ReleaseResources(true);
-        //Resource::CleanUploadResources(true);
         uploadBufferPool.Off();
-        for (uint i = 0; i < Resource::allResourcesNames.size(); i++)
-        {
-            IOs::Log("{}", Resource::allResourcesNames[i].c_str());
-        }
+        // Resources still owned by globals: freed here with the allocator; their destructors no-op after this.
+        for (auto& info : Resource::allResources)
+            info.allocation->Release();
+        Resource::allResources.clear();
+        Resource::shutdown = true;
 
         allocator->Release();
 
@@ -1203,8 +1273,7 @@ void Resource::Create(D3D12_RESOURCE_DESC resourceDesc, String name, ResourceCat
     allocation->SetName(wname.c_str());
     allocation->GetResource()->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1282,8 +1351,7 @@ void Resource::CreateTexture(uint3 resolution, DXGI_FORMAT format, bool mips, St
     allocation->SetName(wname.c_str());
     allocation->GetResource()->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1371,8 +1439,7 @@ void Resource::CreateRenderTarget(uint2 resolution, DXGI_FORMAT format, String n
     allocation->SetName(wname.c_str());
     allocation->GetResource()->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1456,8 +1523,7 @@ void Resource::CreateDepthTarget(uint2 resolution, String name)
     allocation->SetName(wname.c_str());
     allocation->GetResource()->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1559,8 +1625,7 @@ void Resource::CreateBuffer(uint size, uint _stride, bool upload, String name, D
     allocation->SetName(wname.c_str());
     allocation->GetResource()->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name.c_str());
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1673,8 +1738,7 @@ void Resource::CreateReadBackBuffer(uint size, String name)
     std::wstring wname = name.ToWString();
     allocation->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     /*
@@ -1738,8 +1802,7 @@ void Resource::CreateAccelerationStructure(uint size, String name)
     std::wstring wname = name.ToWString();
     allocation->SetName(wname.c_str());
     lock.lock();
-    allResources.push_back(*this);
-    allResourcesNames.push_back(name);
+    allResources.push_back({ allocation, category, stride, name });
     lock.unlock();
 
     {
@@ -1812,60 +1875,31 @@ void Resource::Release(bool deferred)
 {
     if (allocation)
     {
-        if (allocation->GetResource() == nullptr)
+        lock.lock();
+        for (int j = (int)allResources.size() - 1; j >= 0; j--)
         {
-            IOs::Log("Allocation resource is null");
+            if (allResources[j].allocation == allocation)
+                allResources.erase(allResources.begin() + j);
         }
+        PendingRelease r{ gpu.frameNumber, allocation, srv, uav, rtv, dsv };
         if (deferred)
-        {
-            lock.lock();
-            bool found = false;
-            for (int j = (int)allResources.size() - 1; j >= 0; j--)
-            {
-                if (allResources[j].allocation == this->allocation)
-                {
-                    allResources.erase(allResources.begin() + j);
-                    allResourcesNames.erase(allResourcesNames.begin() + j);
-                    found = true;
-                }
-            }
-            if (allocation->GetResource() != nullptr)
-                releaseResources.push_back({ gpu.frameNumber , *this });
-
-            lock.unlock();
-        }
-        else
-        {
-            lock.lock();
-            bool found = false;
-            for (int j = (int)allResources.size() - 1; j >= 0; j--)
-            {
-                if (allResources[j].allocation == this->allocation)
-                {
-                    allResources.erase(allResources.begin() + j);
-                    allResourcesNames.erase(allResourcesNames.begin() + j);
-                    found = true;
-                }
-            }
-            lock.unlock();
-
-            if (allocation->GetResource() != nullptr)
-            {
-                allocation->Release();
-                gpu.descriptorHeap.FreeGlobalSlot(srv);
-                gpu.descriptorHeap.FreeGlobalSlot(uav);
-                gpu.descriptorHeap.FreeRTVSlot(rtv);
-                gpu.descriptorHeap.FreeDSVSlot(dsv);
-            }
-        }
+            releaseResources.push_back(r);
+        lock.unlock();
+        if (!deferred)
+            FreeNow(r);
     }
-    allocation = { 0 };
-    mapped = nullptr;
-    stride = { 0 };
-    srv = { UINT32_MAX };
-    uav = { UINT32_MAX };
-    rtv = { UINT32_MAX, 0, 0 };
-    dsv = { UINT32_MAX, 0 };
+    Forget();
+}
+
+void Resource::FreeNow(PendingRelease& r)
+{
+    if (r.allocation->GetResource() == nullptr)
+        IOs::Log("Allocation resource is null");
+    r.allocation->Release();
+    gpu.descriptorHeap.FreeGlobalSlot(r.srv);
+    gpu.descriptorHeap.FreeGlobalSlot(r.uav);
+    gpu.descriptorHeap.FreeRTVSlot(r.rtv);
+    gpu.descriptorHeap.FreeDSVSlot(r.dsv);
 }
 
 ID3D12Resource* Resource::GetResource()
@@ -1949,12 +1983,9 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
         &uploadAllocation,
         IID_NULL, NULL);
 
-    Resource* tmpUpRes = new Resource();
-    tmpUpRes->allocation = uploadAllocation;
-
     uploadAllocation->SetName(L"UploadBuffer");
     lock.lock();
-    releaseResources.push_back({ gpu.frameNumber, *tmpUpRes });
+    releaseResources.push_back({ gpu.frameNumber, uploadAllocation, { UINT32_MAX }, { UINT32_MAX }, { UINT32_MAX, 0, 0 }, { UINT32_MAX, 0 } });
     lock.unlock();
 
     void* buf;
@@ -1992,25 +2023,28 @@ void Resource::Barrier(CommandBuffer& cb)
 
 void Resource::ReleaseResources(bool everything)
 {
-    //ZoneScoped;
     uint frameNumberThreshold = gpu.frameNumber - 1;
     if (everything)
         frameNumberThreshold = UINT_MAX;
+    std::vector<PendingRelease> ready;
+    lock.lock();
     for (int i = (int)releaseResources.size() - 1; i >= 0; i--)
     {
-        if (releaseResources[i].first < frameNumberThreshold)
+        if (releaseResources[i].frame < frameNumberThreshold)
         {
-            Resource& res = releaseResources[i].second;
-            res.Release();
+            ready.push_back(releaseResources[i]);
             releaseResources.erase(releaseResources.begin() + i);
         }
     }
+    lock.unlock();
+    for (auto& r : ready)
+        FreeNow(r);
 }
 
 std::mutex Resource::lock;
-std::vector<Resource> Resource::allResources;
-std::vector<String> Resource::allResourcesNames;
-std::vector< std::pair<uint, Resource>> Resource::releaseResources;
+std::vector<ResourceInfo> Resource::allResources;
+bool Resource::shutdown = false;
+std::vector<Resource::PendingRelease> Resource::releaseResources;
 
 //------------------------------
 // end of definitions of Resource
@@ -2140,18 +2174,6 @@ public:
     void On()
     {
         count = 0;
-    }
-
-    void Off()
-    {
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            auto& res = pages.Get(i);
-            for (uint j = 0; j < res.size(); j++)
-            {
-                res[j].Release();
-            }
-        }
     }
 
     void Reset()
@@ -2487,7 +2509,7 @@ public:
         if (this->GetResource().GetResource() != nullptr && this->GetResource().BufferSize() < this->cpuData.size() * sizeof(T))
         {
             ZoneScopedN("Creation");
-            auto previousGPUData = this->gpuData;
+            Resource previousGPUData = std::move(this->gpuData);
             uint size = previousGPUData.BufferSize();
             this->CreateBuffer((uint)this->cpuData.size());
             this->gpuData.Transition(cb, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2904,15 +2926,72 @@ struct Profiler
     void Off()
     {
         ZoneScoped;
-        for (uint i = 0; i < ARRAYSIZE(queueProfile); i++)
-        {
-            auto& prof = queueProfile[i];
-            prof.profileBuffer.Release();
-        }
         queryHeap->Release();
     }
 };
 Profiler profiler;
+
+//------------------------------
+// CommandBuffer recording / submission (after Profiler: Open/Close bracket a profile range)
+//------------------------------
+void CommandBuffer::Open(const char* name)
+{
+    ZoneScoped;
+    auto hr = cmdAlloc->Reset();
+    open = true;
+    if (FAILED(hr))
+        GPU::PrintDeviceRemovedReason(hr);
+    hr = cmd->Reset(cmdAlloc, nullptr);
+    if (FAILED(hr))
+        GPU::PrintDeviceRemovedReason(hr);
+
+#ifdef USE_PIX
+    PIXBeginEvent(cmd, PIX_COLOR_INDEX((BYTE)(UINT64)name), name);
+#endif
+    profiler.StartProfile(*this, name);
+}
+
+void CommandBuffer::Close()
+{
+    ZoneScoped;
+    profiler.EndProfile(*this);
+#ifdef USE_PIX
+    PIXEndEvent(cmd);
+#endif
+    auto hr = cmd->Close();
+    if (FAILED(hr))
+        GPU::PrintDeviceRemovedReason(hr);
+    open = false;
+}
+
+void CommandBuffer::WaitFor(CommandBuffer& dependency)
+{
+    if (dependency.queue != queue)
+        queue->Wait(dependency.passEnd.fence, dependency.passEnd.fenceValue);
+}
+
+void CommandBuffer::Execute(const char* name)
+{
+    ZoneScoped;
+    if (open)
+        IOs::Log("{} OPEN !!", name);
+    queue->ExecuteCommandLists(1, (ID3D12CommandList**)&cmd);
+    queue->Signal(passEnd.fence, ++passEnd.fenceValue);
+}
+
+void CommandBuffer::WaitCPU(DWORD timeoutMs)
+{
+    ZoneScoped;
+    if (passEnd.fence->GetCompletedValue() >= passEnd.fenceValue)
+        return;
+    HRESULT hr = passEnd.fence->SetEventOnCompletion(passEnd.fenceValue, passEnd.fenceEvent);
+    if (FAILED(hr))
+    {
+        GPU::PrintDeviceRemovedReason(hr);
+        return;
+    }
+    WaitForSingleObject(passEnd.fenceEvent, timeoutMs);
+}
 
 struct Vertex // full-precision CPU/disk vertex (MeshData / .mesh). NOT the GPU layout (see VertexPacked).
 {
@@ -3000,7 +3079,6 @@ struct Mesh : HLSL::Mesh
         uint64_t textureHash = 0; // != 0 means the BLAS carries OMM; used for the material-mismatch DISABLE_OMMS fallback
 
         bool IsValid() { return array.GetResource() != nullptr; }
-        void Release() { array.Release(); indices.Release(); }
     };
     OMM omm;
 };
@@ -3256,22 +3334,6 @@ struct MeshStorage
 
     void Off()
     {
-        meshes.Release();
-        meshlets.Release();
-        meshletVertices.Release();
-        meshletTriangles.Release();
-        vertices.Release();
-        indices.Release();
-        scratchBLAS.Release();
-        identityMatrix.Release();
-        meshTransforms.Release();
-        for (auto& kv : allMeshes)
-        {
-            Mesh& mesh = kv.second;
-            mesh.BLAS.Release();
-            mesh.BLASLow.Release();
-            mesh.omm.Release();
-        }
         allMeshes.clear();
         overrideFreeListBySource.clear();
     }
@@ -3290,7 +3352,7 @@ struct MeshStorage
                      bufferName.c_str(), allocatedCount, newCount,
                      oldByteSize / (1024 * 1024), newByteSize / (1024 * 1024));
 
-            Resource oldResource = resource;
+            Resource oldResource = std::move(resource);
 
             if (elementStride == 1)
             {
@@ -3311,8 +3373,6 @@ struct MeshStorage
                 commandBuffer.cmd->CopyBufferRegion(resource.GetResource(), 0, oldResource.GetResource(), 0, oldByteSize);
 
                 resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-
-                oldResource.Release(true);
             }
 
             allocatedCount = newCount;
@@ -3512,8 +3572,6 @@ struct MeshStorage
         buildDesc.SourceAccelerationStructureData = 0;
 
         commandBuffer.cmd->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
-
-        inputs.Release(true);
     }
 
     void BuildBLAS(Mesh& mesh, uint lodIndex, Resource& blas, UINT64& scratchOffset, CommandBuffer& commandBuffer, bool allowInPlaceRebuild = false)

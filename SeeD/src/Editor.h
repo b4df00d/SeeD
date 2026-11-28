@@ -779,7 +779,7 @@ public:
     void DrawResourcesTab()
     {
         const char* names[] = { "Resources", "Content" };
-        static Resource selectedResource = {};
+        static ResourceInfo selectedResource = {};
         static int mip = 0;
         static int slice = 0;
         bool selected;
@@ -792,7 +792,7 @@ public:
         {
             const std::lock_guard<std::mutex> lock(Resource::lock);
 
-            auto resBytes = [](const Resource& r) -> UINT64
+            auto resBytes = [](const ResourceInfo& r) -> UINT64
                 {
                     return r.allocation ? r.allocation->GetSize() : 0;
                 };
@@ -835,7 +835,7 @@ public:
                             continue;
 
                         ImGui::PushID(i);
-                        const char* dispName = Resource::allResourcesNames[i].empty() ? "(unnamed)" : Resource::allResourcesNames[i].c_str();
+                        const char* dispName = Resource::allResources[i].name.empty() ? "(unnamed)" : Resource::allResources[i].name.c_str();
                         selected = selectedResource.allocation != nullptr && selectedResource.allocation == Resource::allResources[i].allocation;
                         if (selected)
                         {
@@ -854,7 +854,15 @@ public:
                     ImGui::TreePop();
                 }
             }
+
+            // the selection is a registry entry, drop it once that allocation has been released
+            bool alive = false;
+            for (auto& info : Resource::allResources)
+                alive |= info.allocation == selectedResource.allocation;
+            if (!alive)
+                selectedResource = {};
         }
+        ID3D12Resource* selectedRes = selectedResource.allocation ? selectedResource.allocation->GetResource() : nullptr;
         ImGui::EndChild();
         ImGui::EndGroup();
 
@@ -863,10 +871,10 @@ public:
         ImGui::BeginGroup();
         child_id = ImGui::GetID((void*)(intptr_t)1);
         ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(), ImGuiChildFlags_Borders, child_flags);
-        if (selectedResource.GetResource() != nullptr)
+        if (selectedRes != nullptr)
         {
             ImGuiIO& io = ImGui::GetIO();
-            auto desc = selectedResource.GetResource()->GetDesc();
+            auto desc = selectedRes->GetDesc();
 
             if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
             {
@@ -927,7 +935,7 @@ public:
                 {
                     // Copy requested slice into a 2D preview texture and create a 2D SRV from it for ImGui
                     // perform copy (synchronous)
-                    Copy3DSliceToPreview(selectedResource.GetResource(), desc, mip, slice);
+                    Copy3DSliceToPreview(selectedRes, desc, mip, slice);
 
                     // Create SRV for preview 2D resource
                     ID3D12Resource* viewRes = slicePreviewResource.GetResource();
@@ -951,7 +959,7 @@ public:
                     srvDesc.Texture2D.MipLevels = -1;
                     srvDesc.Texture2D.PlaneSlice = 0;
                     srvDesc.Texture2D.ResourceMinLODClamp = 0;
-                    gpu.device->CreateShaderResourceView(selectedResource.GetResource(), &srvDesc, ui.imgCPUHandle);
+                    gpu.device->CreateShaderResourceView(selectedRes, &srvDesc, ui.imgCPUHandle);
                 }
 
                 ImTextureID my_tex_id = ui.imgGPUHandle.ptr;
