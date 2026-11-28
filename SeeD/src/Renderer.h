@@ -2332,8 +2332,7 @@ public:
         std::vector<uint> aliveTerrains;    // terrains that keep their eroded map this frame
         std::vector<uint> aliveProcedural;  // terrains that keep their procedural base map this frame
         World& world = *World::instance;
-        uint queryIndex = world.Query(Components::Terrain::mask, 0, true);
-        auto& queryResult = world.frameQueries[queryIndex];
+        World::EntityList queryResult = world.Query(Components::Terrain::mask, 0, true);
 
         // Pushed once, reused by both the erosion dispatches below and the bake dispatches
         // further down (previously computed per-terrain, inside the eroding branch only).
@@ -2524,8 +2523,7 @@ public:
         std::vector<Mesh*> justBaked;
         {
             Shader* bake = nullptr; // fetched lazily: nothing to bake -> shader never loads/compiles
-            uint overrideQueryIndex = world.Query(Components::MeshOverride::mask | Components::TerrainBaking::mask, 0, true);
-            auto& overrideQueryResult = world.frameQueries[overrideQueryIndex];
+            World::EntityList overrideQueryResult = world.Query(Components::MeshOverride::mask | Components::TerrainBaking::mask, 0, true);
             for (auto& oeb : overrideQueryResult)
             {
                 World::Entity ent = oeb;
@@ -3515,9 +3513,9 @@ public:
 
     // PrepareFrameQueries -> UpdateMaterials/UpdateInstances (the graph is built once, see Tasks.h:
     // the per-frame ranges live here, read by the for_each tasks through std::ref)
-    uint frameMaterialQuery = 0;
+    std::vector<World::Entity> frameMaterials;
     uint frameMaterialCount = 0;
-    uint frameInstanceQuery = 0;
+    std::vector<World::Entity> frameInstances;
     uint frameInstanceCount = 0;
 
     void On(uint2 _displayResolution, uint2 _renderResolution) override
@@ -3696,17 +3694,16 @@ public:
     {
         ZoneScoped;
 
-        frameMaterialQuery = world.Query(Components::Material::mask, 0, true);
-        frameMaterialCount = (uint)world.frameQueries[frameMaterialQuery].size();
+        world.Query(frameMaterials, Components::Material::mask);
+        frameMaterialCount = (uint)frameMaterials.size();
 
         viewWorld.meshletsCount = 0;
 
-        frameInstanceQuery = world.Query(Components::Instance::mask | Components::WorldMatrix::mask, 0, true);
-        frameInstanceCount = (uint)world.frameQueries[frameInstanceQuery].size();
+        world.Query(frameInstances, Components::Instance::mask | Components::WorldMatrix::mask);
+        frameInstanceCount = (uint)frameInstances.size();
         viewWorld.instances.Reserve(frameInstanceCount);
 
-        uint materialsCount = world.CountQuery(Components::Material::mask, 0);
-        viewWorld.materials.Reserve(materialsCount);
+        viewWorld.materials.Reserve(frameMaterialCount);
     }
 
     tf::Task UpdateInstances(World& world, tf::FlowBuilder& flow)
@@ -3725,7 +3722,7 @@ public:
                 uint instanceRayTracingCount = 0;
                 for (uint subQuery = 0; subQuery < UpdateInstancesStepSize; subQuery++)
                 {
-                    auto& queryResult = world.frameQueries[frameInstanceQuery];
+                    auto& queryResult = frameInstances;
                     if ((i + subQuery) > (queryResult.size() - 1)) 
                         break;
 
@@ -3888,7 +3885,7 @@ public:
                 ZoneScopedN("UpdateMaterials");
                 for (uint subQuery = 0; subQuery < UpdateMaterialsStepSize; subQuery++)
                 {
-                    auto& queryResult = world.frameQueries[frameMaterialQuery];
+                    auto& queryResult = frameMaterials;
                     if (i + subQuery > queryResult.size() - 1)
                         return;
 
@@ -3961,12 +3958,11 @@ public:
             [this, &world]()
             {
                 ZoneScoped;
-                uint queryIndex = world.Query(Components::Light::mask, 0, true);
+                World::EntityList queryResult = world.Query(Components::Light::mask, 0, true);
 
-                uint entityCount = (uint)world.frameQueries[queryIndex].size();
+                uint entityCount = (uint)queryResult.size();
                 uint entityStep = 1;
                 ViewWorld& frameWorld = viewWorld;
-                auto& queryResult = world.frameQueries[queryIndex];
 
                 // The first directional light is the sun: it drives the sky atmosphere (no sun = black sky)
                 this->atmosphere.sunIlluminance.w = 0.0f;
@@ -4013,20 +4009,18 @@ public:
             [this, &world]()
             {
                 ZoneScoped;
-                uint queryIndex = world.Query(Components::FogVolume::mask, 0, true);
-                for (auto& e : world.frameQueries[queryIndex])
+                world.ForEach<Components::FogVolume>([this](World::Entity e, Components::FogVolume& volume)
                 {
-                    auto& volume = e.Get<Components::FogVolume>();
                     if (volume.density <= 0.0f || volume.radius <= 0.0f)
-                        continue;
-                    float4x4 worldMatrix = ComputeWorldMatrix(e.Get<Components::Entity>());
+                        return;
+                    float4x4 worldMatrix = ComputeWorldMatrix(e);
                     float scale = std::max(std::max((float)length(worldMatrix[0].xyz), (float)length(worldMatrix[1].xyz)), (float)length(worldMatrix[2].xyz));
 
                     HLSL::FogVolume gpuVolume;
                     gpuVolume.sphere = float4(worldMatrix[3].xyz, volume.radius * scale);
                     gpuVolume.colorDensity = float4(saturate(volume.color), volume.density);
                     this->viewWorld.fogVolumes.Get().Add(gpuVolume);
-                }
+                });
             }
         ).name("Update fog volumes");
         return task;
@@ -4045,21 +4039,11 @@ public:
                 HLSL::HazeLayer* layers = this->hazeLayerData;
                 for (uint i = 0; i < HLSL::HazeLayerCount; i++)
                     layers[i] = {};
-                uint queryIndex = world.Query(Components::HazeLayer::mask, 0, true);
-                for (auto& e : world.frameQueries[queryIndex])
+                world.ForEach<Components::HazeLayer>([layers](World::Entity, Components::HazeLayer& haze)
                 {
-                    auto& haze = e.Get<Components::HazeLayer>();
                     if (haze.layer == 0 || haze.layer >= HLSL::HazeLayerCount)
-                        continue;
-                    // a component created over uninitialized memory can hold NaN or absurd values:
-                    // NaN becomes a white 65000 froxel, a huge height or slab puts haze in the sky
-                    float values[] = { (float)haze.color.x, (float)haze.color.y, (float)haze.color.z, haze.density, haze.height, haze.slab, haze.anisotropy,
-                                       (float)haze.wind.x, (float)haze.wind.y, (float)haze.wind.z, haze.noiseFrequency, haze.noiseThresholdLow, haze.noiseThresholdHigh, haze.upThreshold, haze.coverage };
-                    bool finite = true;
-                    for (float v : values)
-                        finite &= std::isfinite(v);
-                    if (!finite)
-                        continue;
+                        return;
+                    // absurd authored values: a huge height or slab puts haze in the sky
                     auto clampf = [](float v, float lo, float hi) { return std::min(std::max(v, lo), hi); };
                     HLSL::HazeLayer& layer = layers[haze.layer];
                     layer.albedoDensity = float4(saturate(haze.color), clampf(haze.density, 0.0f, 100.0f));
@@ -4073,7 +4057,7 @@ public:
                     layer.coverage = clampf(haze.coverage, 0.0f, 1.0f);
                     layer.blurRadius = std::min(haze.blurRadius, 8u);
                     layer.resolution = std::min(std::max(haze.resolution, 16u), 2048u);
-                }
+                });
             }
         ).name("Update haze layers");
         return task;
@@ -4090,13 +4074,12 @@ public:
             [this, &world]()
             {
                 ZoneScoped;
-                uint queryIndex = world.Query(Components::Camera::mask, 0, true);
+                World::EntityList queryResult = world.Query(Components::Camera::mask, 0, true);
 
-                uint entityCount = (uint)world.frameQueries[queryIndex].size();
+                uint entityCount = (uint)queryResult.size();
                 this->hasValidCamera = entityCount > 0;
                 uint entityStep = 1;
                 ViewWorld& frameWorld = viewWorld;
-                auto& queryResult = world.frameQueries[queryIndex];
 
                 static HLSL::Camera hlslcamPrevious = {};
                 if (!options.stopFrustumUpdate)
@@ -4242,18 +4225,13 @@ public:
                 }
 
                 // TODO : when multiple camera switch will work. Get the currently 'main camera' instead of 0
-                uint camQuery = world.Query(Components::Camera::mask, 0, true);
-                auto& cams = world.frameQueries[camQuery];
-                if (cams.empty())
+                World::Entity camEnt = world.First(Components::Camera::mask);
+                if (!camEnt.IsValid())
                     return;
-                World::Entity camEnt = cams[0].Get<Components::Entity>();
                 float3 cameraPos = ComputeWorldMatrix(camEnt)[3].xyz;
 
                 // Gather volumes and blend low -> high priority so higher priority wins on overlap.
-                uint volQuery = world.Query(Components::RenderSettingsVolume::mask, 0, true);
-                std::vector<World::Entity> volumes;
-                for (auto& e : world.frameQueries[volQuery])
-                    volumes.push_back(e);
+                World::EntityList volumes = world.Query(Components::RenderSettingsVolume::mask, 0, true);
                 std::sort(volumes.begin(), volumes.end(),
                     [](World::Entity x, World::Entity y)
                     {
@@ -4564,6 +4542,8 @@ public:
         BeginFrame.precede(mainViewTask, editorViewTask);
         ExecuteFrame.succeed(mainViewTask, editorViewTask);
         ExecuteFrame.precede(Cleanup);
+        // the GPU has the whole frame: systems that only need the CPU use the wait (physics step)
+        world.ScheduleAfterRender(flow, ExecuteFrame);
         Cleanup.precede(WaitFrame);
         WaitFrame.precede(PresentFrame);
         PresentFrame.precede(ApplyPendingQualityChange);

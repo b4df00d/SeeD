@@ -352,6 +352,7 @@ void ImportSceneFile(String path);
 #include "Terrain.h"
 #include "Physic.h"
 #include "RCBuggy.h"
+#include "Driver.h"
 #include "LapTimer.h"
 #include "ImageWriter.h"
 #include "Renderer.h"

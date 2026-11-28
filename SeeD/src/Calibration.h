@@ -175,8 +175,7 @@ private:
     // each frame, so the motion vectors, ReSTIR reprojection and DLSS-RR history all see the move.
     void MoveCameras(float speed)
     {
-        uint query = World::instance->Query(Components::Camera::mask | Components::Transform::mask, 0, false);
-        auto& cameras = World::instance->frameQueries[query];
+        World::EntityList cameras = World::instance->Query(Components::Camera::mask | Components::Transform::mask, 0, false);
         for (uint i = 0; i < (uint)cameras.size(); i++)
         {
             auto& t = cameras[i].Get<Components::Transform>();
@@ -205,8 +204,7 @@ private:
     void LogLights()
     {
         World& world = *World::instance;
-        uint queryIndex = world.Query(Components::Light::mask, 0, true);
-        auto& lights = world.frameQueries[queryIndex];
+        World::EntityList lights = world.Query(Components::Light::mask, 0, true);
         for (uint i = 0; i < (uint)lights.size(); i++)
         {
             auto& light = lights[i].Get<Components::Light>();

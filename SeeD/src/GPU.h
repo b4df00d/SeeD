@@ -2263,36 +2263,12 @@ public:
         lock.unlock();
         return index;
     }
-    uint AddUnique(const T& value)
-    {
-        lock.lock();
-        uint index = 0;
-        for (; index < cpuData.size(); index++)
-        {
-            if (memcmp(&cpuData[index], &value, sizeof(T)) == 0)
-                return index;
-        }
-        cpuData.push_back(value);
-        lock.unlock();
-        return index;
-    }
     void AddRange(T* data, uint count)
     {
         lock.lock();
         cpuData.reserve(cpuData.size() + count);
         for (uint i = 0; i < count; i++)
         {
-            cpuData.push_back(data[i]);
-        }
-        lock.unlock();
-    }
-    void AddRangeWithTransform(T* data, uint count, void (*f)(int, T&))
-    {
-        lock.lock();
-        cpuData.reserve(cpuData.size() + count);
-        for (uint i = 0; i < count; i++)
-        {
-            f((int)cpuData.size(), data[i]);
             cpuData.push_back(data[i]);
         }
         lock.unlock();
@@ -2404,18 +2380,6 @@ public:
         keyToIndex[key] = index;
         dirtyIndices.push_back(index);
         return index;
-    }
-
-    T& Get(const K& key)
-    {
-        std::lock_guard<std::mutex> lk(lock);
-        auto it = keyToIndex.find(key);
-        if (it != keyToIndex.end())
-        {
-            return cpuData[it->second];
-        }
-        IOs::Log("Key not found");
-        return nullptr;
     }
 
     uint GetIndex(const K& key)

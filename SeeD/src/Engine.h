@@ -48,13 +48,23 @@ public:
         renderer.On(uint2(gpu.backBuffer.Get().GetResource()->GetDesc().Width, gpu.backBuffer.Get().GetResource()->GetDesc().Height));
         ui.On(&ios.window, gpu.device, gpu.swapChain);
 
-        if (options.playerSystem) player.On();
-        driver.On();
-        lapTimer.On();      // after driver: it runsAfter Driver::instance
-        prefabStreaming.On();
-        terrainStreaming.On();
-        trackBuilder.On();
-        physics.On();
+        // Parallel systems. Whoever reads or moves a simulated pose runs after the physics sync.
+        player.runAfter = { &physics };
+        driver.runAfter = { &physics };
+        if (options.playerSystem) world.Register(&player);
+        world.Register(&driver);
+        world.Register(&lapTimer);      // after driver: it runsAfter Driver::instance
+        // Exclusive systems, chained in this order: streaming first, then the track pieces built on
+        // top of it -- all before the parallel phase, so their static bodies are synced the frame
+        // they appear
+        world.Register(&prefabStreaming);
+        terrainStreaming.runAfter = { &prefabStreaming };
+        world.Register(&terrainStreaming);
+        trackBuilder.runAfter = { &terrainStreaming };
+        world.Register(&trackBuilder);
+        // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer)
+        world.Register(&physics);
+        world.Register(&physics.stepSystem);
         calibration.On();
     }
 
@@ -97,13 +107,9 @@ public:
 
         CLEAR(); // its module tasks point at worldFlow/rendererFlow
 
-        physics.Off();
-        if (options.playerSystem) player.Off();
-        lapTimer.Off();
-        driver.Off();
-        prefabStreaming.Off();
-        terrainStreaming.Off();
-        trackBuilder.Off();
+        for (auto it = world.systems.rbegin(); it != world.systems.rend(); ++it)
+            (*it)->Off();
+        world.systems.clear();
 
         shaderLoader.Off();
         ommBaker.Off();
@@ -144,11 +150,9 @@ public:
         tf::Task GameWindows = taskflow.emplace([]() { GameWindow::UpdateWindows(); }).name("GameUI");
         tf::Task EditorWindows = taskflow.emplace([]() { EditorWindow::UpdateWindows(); }).name("Editor");
         MODULE(RendererModule, rendererFlow);
-        TASK_(PhysicsStep, physics.Step);
 
         UpdateWindow.precede(Inputs);
         Inputs.precede(WorldModule);
-        PhysicsStep.succeed(WorldModule);
         WorldModule.succeed(LoadAssets);
         // Game UI reads what the systems wrote, then the editor draws on top of it (and ImGui is
         // single-threaded, so the two are chained, never parallel).
@@ -177,21 +181,12 @@ public:
     {
         ZoneScoped;
 
-        tf::Task frameStartTask = flow.emplace([this]() { world.FrameStart(); }).name("WorldFrameStart");
-        tf::Task prefabTask = flow.emplace([this]() { prefabStreaming.Update(&world); }).name("PrefabStreaming");
-        tf::Task terrainTask = flow.emplace([this]() { terrainStreaming.Update(&world); }).name("TerrainStreaming");
-        // creates / releases the generated track pieces: single-threaded, and before the physics
-        // sync so their static bodies are created the frame they appear
-        tf::Task trackTask = flow.emplace([this]() { trackBuilder.Update(&world); }).name("TrackBuilder");
-        tf::Task deferredReleaseTask = flow.emplace([this]() { world.DeferredRelease(); }).name("DeferredRelease"); // thread this ?
-        tf::Task physicsSyncTask = flow.emplace([this]() { physics.SyncAndReadback(&world); }).name("PhysicsSyncReadback");
-        frameStartTask.precede(prefabTask);
-        prefabTask.precede(terrainTask);
-        terrainTask.precede(trackTask);
-        trackTask.precede(physicsSyncTask);
-        physicsSyncTask.precede(deferredReleaseTask);
-
-        world.Schedule(flow, deferredReleaseTask);
+        // exclusive systems (streaming, track builder) -> DeferredRelease -> parallel systems
+        // (the afterRender ones are scheduled by the renderer, Renderer::Schedule)
+        tf::Task deferredReleaseTask = flow.emplace([this]() { world.DeferredRelease(); }).name("DeferredRelease");
+        tf::Task lastExclusive = world.Schedule(flow, deferredReleaseTask);
+        if (!lastExclusive.empty())
+            lastExclusive.precede(deferredReleaseTask);
     }
 
     bool IsRunning()

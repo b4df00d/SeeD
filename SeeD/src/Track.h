@@ -28,72 +28,71 @@
 
 namespace Components
 {
-    // Every field is set by TrackSetDefaults: components are not constructed (World::Entity::Make).
     // One field per line: the metadata generator parses this.
     struct Track : ComponentBase<Track>
     {
         // ---- centerline: the clicked points, track local XZ, metres
-        uint pointCount;
-        float pointX[TRACK_MAX_POINTS];
-        float pointZ[TRACK_MAX_POINTS];
-        float pointWidth[TRACK_MAX_POINTS];     // road width multiplier at that point, 1 = trackWidth
-        bool closed;                            // loops back to the first point (left open while drawing)
+        uint pointCount = 0;
+        float pointX[TRACK_MAX_POINTS] = {};
+        float pointZ[TRACK_MAX_POINTS] = {};
+        float pointWidth[TRACK_MAX_POINTS] = {};     // road width multiplier at that point, 1 = trackWidth
+        bool closed = false;                            // loops back to the first point (left open while drawing)
         // ---- road
-        float trackWidth;
-        bool autoCorners;                       // round every clicked corner so the road never folds
-        float cornerRadius;                     // min centerline radius, raised to half width + border + clearance
-        float step;                             // sample step along the centerline
-        float roadHeight;                       // road surface above the floor
-        float uvTile;                           // metres per UV tile
-        float sectionLength;                    // road / border meshes are cut every sectionLength metres
+        float trackWidth = 2.0f;
+        bool autoCorners = true;                       // round every clicked corner so the road never folds
+        float cornerRadius = 1.0f;                     // min centerline radius, raised to half width + border + clearance
+        float step = 0.25f;                             // sample step along the centerline
+        float roadHeight = 0.002f;                       // road surface above the floor
+        float uvTile = 1.0f;                           // metres per UV tile
+        float sectionLength = 10.0f;                    // road / border meshes are cut every sectionLength metres
         // ---- borders and walls
-        uint borderType;                        // 0 batten, 1 rope, 2 none
-        float borderWidth;
-        float borderHeight;
-        uint wallMode;                          // 0 follow the road edges, 1 shared cells (flood fill)
-        float wallDistance;                     // shared cells: max free space between road edge and wall
-        float wallAngle;                        // shared cells: degrees, bends turning more get a divider wall
-        float wallResolution;                   // shared cells: flood fill grid cell size
-        uint wallSmooth;                        // shared cells: smoothing passes on the wall lines
-        float clearance;                        // extra gap required between neighbouring sections
+        uint borderType = 0;                        // 0 batten, 1 rope, 2 none
+        float borderWidth = 0.05f;
+        float borderHeight = 0.05f;
+        uint wallMode = 1;                          // 0 follow the road edges, 1 shared cells (flood fill)
+        float wallDistance = 0.5f;                     // shared cells: max free space between road edge and wall
+        float wallAngle = 120.0f;                        // shared cells: degrees, bends turning more get a divider wall
+        float wallResolution = 0.03f;                   // shared cells: flood fill grid cell size
+        uint wallSmooth = 4;                        // shared cells: smoothing passes on the wall lines
+        float clearance = 0.05f;                        // extra gap required between neighbouring sections
         // ---- curbs
-        bool curbs;
-        uint curbStyle;                         // 0 red/white stripes, 1 marker discs
-        float curbRadius;                       // corners tighter than this get an inner curb
-        float curbWidth;
-        float curbHeight;
-        float curbExtend;
-        float curbStripe;
-        float discDiameter;
-        float discHeight;
-        float discTopDiameter;
-        float discGap;
-        float discOffset;
-        uint discSegments;
+        bool curbs = true;
+        uint curbStyle = 1;                         // 0 red/white stripes, 1 marker discs
+        float curbRadius = 2.5f;                       // corners tighter than this get an inner curb
+        float curbWidth = 0.25f;
+        float curbHeight = 0.012f;
+        float curbExtend = 0.4f;
+        float curbStripe = 0.25f;
+        float discDiameter = 0.25f;
+        float discHeight = 0.018f;
+        float discTopDiameter = 0.025f;
+        float discGap = 0.0f;
+        float discOffset = 0.0f;
+        uint discSegments = 16;
         // ---- floor, start line, physics
-        bool floorCarpet;
-        float floorMargin;
-        bool startLine;
-        bool colliders;
-        float friction;
+        bool floorCarpet = true;
+        float floorMargin = 1.0f;
+        bool startLine = true;
+        bool colliders = true;
+        float friction = 0.2f;
         // ---- jumps, placed along the centerline
-        uint jumpCount;
-        float jumpDistance[TRACK_MAX_JUMPS];    // metres along the centerline from the first point
-        float jumpOffset[TRACK_MAX_JUMPS];      // metres to the left of the centerline
-        uint jumpType[TRACK_MAX_JUMPS];         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps
-        float jumpWidth[TRACK_MAX_JUMPS];       // 0 = the road width at that point
-        float jumpHeight[TRACK_MAX_JUMPS];
-        float jumpUpLength[TRACK_MAX_JUMPS];
-        float jumpTopLength[TRACK_MAX_JUMPS];
-        float jumpDownLength[TRACK_MAX_JUMPS];
-        float jumpGap[TRACK_MAX_JUMPS];
-        float jumpBumpLength[TRACK_MAX_JUMPS];
-        uint jumpBumpCount[TRACK_MAX_JUMPS];    // whoops: bumps, steps: risers
-        uint jumpSegments[TRACK_MAX_JUMPS];
-        bool jumpSmooth[TRACK_MAX_JUMPS];
-        bool jumpReverse[TRACK_MAX_JUMPS];
-        bool jumpTape[TRACK_MAX_JUMPS];
-        float jumpTapeWidth[TRACK_MAX_JUMPS];
+        uint jumpCount = 0;
+        float jumpDistance[TRACK_MAX_JUMPS] = {};    // metres along the centerline from the first point
+        float jumpOffset[TRACK_MAX_JUMPS] = {};      // metres to the left of the centerline
+        uint jumpType[TRACK_MAX_JUMPS] = {};         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps
+        float jumpWidth[TRACK_MAX_JUMPS] = {};       // 0 = the road width at that point
+        float jumpHeight[TRACK_MAX_JUMPS] = {};
+        float jumpUpLength[TRACK_MAX_JUMPS] = {};
+        float jumpTopLength[TRACK_MAX_JUMPS] = {};
+        float jumpDownLength[TRACK_MAX_JUMPS] = {};
+        float jumpGap[TRACK_MAX_JUMPS] = {};
+        float jumpBumpLength[TRACK_MAX_JUMPS] = {};
+        uint jumpBumpCount[TRACK_MAX_JUMPS] = {};    // whoops: bumps, steps: risers
+        uint jumpSegments[TRACK_MAX_JUMPS] = {};
+        bool jumpSmooth[TRACK_MAX_JUMPS] = {};
+        bool jumpReverse[TRACK_MAX_JUMPS] = {};
+        bool jumpTape[TRACK_MAX_JUMPS] = {};
+        float jumpTapeWidth[TRACK_MAX_JUMPS] = {};
         // ---- materials
         Handle<Material> roadMaterial;
         Handle<Material> floorMaterial;
@@ -104,134 +103,81 @@ namespace Components
         Handle<Material> discMaterial;
         Handle<Material> tapeMaterial;
         // ---- names the generated mesh assets (Track<id>_<piece>), made unique per track by the builder
-        uint trackId;
+        uint trackId = 0;
         // ---- lap checkpoints (Components::Checkpoint gates, LapTimer.h), every checkpointSpacing metres
-        bool checkpoints;
-        float checkpointSpacing;
+        bool checkpoints = true;
+        float checkpointSpacing = 10.0f;
         // ---- reference image under the 2D editor (a photo / plan of the real track), track local XZ
         Handle<Texture> referenceImage;
-        float referenceX;                       // image centre
-        float referenceZ;
-        float referenceSize;                    // image width, metres
-        float referenceRotation;                // degrees
-        float referenceOpacity;
+        float referenceX = 0.0f;                       // image centre
+        float referenceZ = 0.0f;
+        float referenceSize = 30.0f;                    // image width, metres
+        float referenceRotation = 0.0f;                // degrees
+        float referenceOpacity = 0.5f;
+
+        // The add-on's defaults, except marker discs, shared cell walls and a 1 m corner radius.
+        // No points, no materials: MakeTrack (below) creates those.
+        Track()
+        {
+            for (uint i = 0; i < TRACK_MAX_POINTS; i++)
+                pointWidth[i] = 1.0f;
+            for (uint j = 0; j < TRACK_MAX_JUMPS; j++)
+                ResetJump(j);
+        }
+        void ResetJump(uint j)
+        {
+            jumpDistance[j] = 0.0f;
+            jumpOffset[j] = 0.0f;
+            jumpType[j] = 0;
+            jumpWidth[j] = 0.0f;
+            jumpHeight[j] = 0.2f;
+            jumpUpLength[j] = 0.8f;
+            jumpTopLength[j] = 0.6f;
+            jumpDownLength[j] = 1.0f;
+            jumpGap[j] = 0.6f;
+            jumpBumpLength[j] = 0.6f;
+            jumpBumpCount[j] = 5;
+            jumpSegments[j] = 8;
+            jumpSmooth[j] = true;
+            jumpReverse[j] = false;
+            jumpTape[j] = true;
+            jumpTapeWidth[j] = 0.05f;
+        }
     };
 
-    static void TrackSetJumpDefaults(Track& t, uint j)
-    {
-        t.jumpDistance[j] = 0.0f;
-        t.jumpOffset[j] = 0.0f;
-        t.jumpType[j] = 0;
-        t.jumpWidth[j] = 0.0f;
-        t.jumpHeight[j] = 0.2f;
-        t.jumpUpLength[j] = 0.8f;
-        t.jumpTopLength[j] = 0.6f;
-        t.jumpDownLength[j] = 1.0f;
-        t.jumpGap[j] = 0.6f;
-        t.jumpBumpLength[j] = 0.6f;
-        t.jumpBumpCount[j] = 5;
-        t.jumpSegments[j] = 8;
-        t.jumpSmooth[j] = true;
-        t.jumpReverse[j] = false;
-        t.jumpTape[j] = true;
-        t.jumpTapeWidth[j] = 0.05f;
-    }
 
-    // The add-on's defaults, except marker discs, shared cell walls and a 1 m corner radius. No points, no materials: MakeTrack (below) creates those.
-    static void TrackSetDefaults(Track& t)
-    {
-        memset(&t, 0, sizeof(Track));
-        t.pointCount = 0;
-        for (uint i = 0; i < TRACK_MAX_POINTS; i++)
-            t.pointWidth[i] = 1.0f;
-        t.closed = false;
-        t.trackWidth = 2.0f;
-        t.autoCorners = true;
-        t.cornerRadius = 1.0f;
-        t.step = 0.25f;
-        t.roadHeight = 0.002f;
-        t.uvTile = 1.0f;
-        t.sectionLength = 10.0f;
-        t.borderType = 0;
-        t.borderWidth = 0.05f;
-        t.borderHeight = 0.05f;
-        t.wallMode = 1;                 // shared cells
-        t.wallDistance = 0.5f;
-        t.wallAngle = 120.0f;
-        t.wallResolution = 0.03f;
-        t.wallSmooth = 4;
-        t.clearance = 0.05f;
-        t.curbs = true;
-        t.curbStyle = 1;                // marker discs
-        t.curbRadius = 2.5f;
-        t.curbWidth = 0.25f;
-        t.curbHeight = 0.012f;
-        t.curbExtend = 0.4f;
-        t.curbStripe = 0.25f;
-        t.discDiameter = 0.25f;
-        t.discHeight = 0.018f;
-        t.discTopDiameter = 0.025f;
-        t.discGap = 0.0f;
-        t.discOffset = 0.0f;
-        t.discSegments = 16;
-        t.floorCarpet = true;
-        t.floorMargin = 1.0f;
-        t.startLine = true;
-        t.colliders = true;
-        t.friction = 0.2f;
-        t.jumpCount = 0;
-        for (uint j = 0; j < TRACK_MAX_JUMPS; j++)
-            TrackSetJumpDefaults(t, j);
-        t.roadMaterial = Handle<Material>{ entityInvalid };
-        t.floorMaterial = Handle<Material>{ entityInvalid };
-        t.borderMaterial = Handle<Material>{ entityInvalid };
-        t.ropeMaterial = Handle<Material>{ entityInvalid };
-        t.curbRedMaterial = Handle<Material>{ entityInvalid };
-        t.curbWhiteMaterial = Handle<Material>{ entityInvalid };
-        t.discMaterial = Handle<Material>{ entityInvalid };
-        t.tapeMaterial = Handle<Material>{ entityInvalid };
-        t.trackId = 0;
-        t.checkpoints = true;
-        t.checkpointSpacing = 10.0f;
-        t.referenceImage = Handle<Texture>{ entityInvalid };
-        t.referenceX = 0.0f;
-        t.referenceZ = 0.0f;
-        t.referenceSize = 30.0f;
-        t.referenceRotation = 0.0f;
-        t.referenceOpacity = 0.5f;
-    }
 
     // A school sports hall around the track (the add-on's gym). Its own entity: place / rotate it with
     // its Transform, size it here (or "Fit around track"). Local frame: origin = floor centre, X = hall
     // length, Z = hall width, Y up. Everything generated is transient, like the track's pieces.
     struct Gym : ComponentBase<Gym>
     {
-        float length;
-        float width;
-        float height;
-        float wallThickness;
-        uint windowSide;                        // 0 +Z wall, 1 -Z wall, 2 both, 3 none
-        float windowBottom;
-        float windowTop;
-        float paneWidth;
-        bool lines;                             // handball / basketball / volleyball / badminton court lines
-        float lineWidth;
-        bool hoops;                             // basketball hoops on the end walls
-        bool sideHoops;                         // and on the long walls
-        bool benches;
-        uint benchesPerWall;
-        bool doors;
-        bool handballGoals;
-        bool ceiling;                           // ceiling, beams and light fixtures
-        float beamSpacing;
-        bool lamps;                             // a point light under every fixture
-        float lampPower;                        // watts (radiant power, Light::color.w)
-        bool sun;                               // a directional light through the windows: the FIRST directional light also drives the sky
-        float sunStrength;
-        float sunElevation;                     // degrees
-        float sunAzimuth;                       // degrees, along the window wall (0 = straight in)
-        bool colliders;
-        uint gymId;
+        float length = 28.0f;
+        float width = 16.0f;
+        float height = 7.0f;
+        float wallThickness = 0.25f;
+        uint windowSide = 0;                        // 0 +Z wall, 1 -Z wall, 2 both, 3 none
+        float windowBottom = 4.8f;
+        float windowTop = 6.7f;
+        float paneWidth = 2.2f;
+        bool lines = true;                             // handball / basketball / volleyball / badminton court lines
+        float lineWidth = 0.05f;
+        bool hoops = true;                             // basketball hoops on the end walls
+        bool sideHoops = true;                         // and on the long walls
+        bool benches = true;
+        uint benchesPerWall = 4;
+        bool doors = true;
+        bool handballGoals = true;
+        bool ceiling = true;                           // ceiling, beams and light fixtures
+        float beamSpacing = 4.0f;
+        bool lamps = true;                             // a point light under every fixture
+        float lampPower = 300.0f;                        // watts (radiant power, Light::color.w)
+        bool sun = false;                               // a directional light through the windows: the FIRST directional light also drives the sky
+        float sunStrength = 5.0f;
+        float sunElevation = 35.0f;                     // degrees
+        float sunAzimuth = 30.0f;                       // degrees, along the window wall (0 = straight in)
+        bool colliders = true;
+        uint gymId = 0;
         Handle<Material> floorMaterial;
         Handle<Material> wallMaterial;
         Handle<Material> ceilingMaterial;
@@ -251,39 +197,6 @@ namespace Components
         Handle<Material> lightMaterial;
     };
 
-    static void GymSetDefaults(Gym& g)
-    {
-        memset(&g, 0, sizeof(Gym));
-        g.length = 28.0f;
-        g.width = 16.0f;
-        g.height = 7.0f;
-        g.wallThickness = 0.25f;
-        g.windowSide = 0;
-        g.windowBottom = 4.8f;
-        g.windowTop = 6.7f;
-        g.paneWidth = 2.2f;
-        g.lines = true;
-        g.lineWidth = 0.05f;
-        g.hoops = true;
-        g.sideHoops = true;
-        g.benches = true;
-        g.benchesPerWall = 4;
-        g.doors = true;
-        g.handballGoals = true;
-        g.ceiling = true;
-        g.beamSpacing = 4.0f;
-        g.lamps = true;
-        g.lampPower = 300.0f;
-        g.sun = false;
-        g.sunStrength = 5.0f;
-        g.sunElevation = 35.0f;
-        g.sunAzimuth = 30.0f;
-        g.colliders = true;
-        g.gymId = 0;
-        Handle<Material>* mats = &g.floorMaterial;
-        for (uint i = 0; i < 17; i++)
-            mats[i] = Handle<Material>{ entityInvalid };
-    }
     static void GymPropertyDraw(char* p);
 
     // Defined at the end of this file (needs the editor window).
@@ -2827,7 +2740,7 @@ namespace Systems
     // Not a World::systems entry: it creates and releases entities, so it runs single-threaded in the
     // world flow (Engine::ScheduleWorld), after the streaming tasks and before the physics sync.
     // Builds every Track and every Gym.
-    struct TrackBuilder
+    struct TrackBuilder : SystemBase
     {
         static TrackBuilder* instance;
 
@@ -2852,8 +2765,9 @@ namespace Systems
         static constexpr double debounceSeconds = 0.25;
         std::mt19937 rng{ std::random_device{}() };
 
-        void On() { instance = this; }
-        void Off()
+        TrackBuilder() { phase = Phase::exclusive; }
+        void On() override { instance = this; }
+        void Off() override
         {
             records.clear();
             instance = nullptr;
@@ -2962,7 +2876,7 @@ namespace Systems
                     bool collide = colliders && piece.collider;
                     Components::Mask mask = 0;
                     if (render) mask |= Components::Instance::mask;
-                    if (collide) mask |= Components::RigidBody::mask | Components::CollisionShape::mask | Components::PhysicsBody::mask;
+                    if (collide) mask |= Components::RigidBody::mask | Components::CollisionShape::mask;
                     if (mask == 0)
                         continue;
 
@@ -2997,7 +2911,6 @@ namespace Systems
                         shape.convexRadius = 0.05f;
                         shape.overrideCenterOfMass = 0;
                         shape.centerOfMass = float3(0.0f, 0.0f, 0.0f);
-                        e.Get<Components::PhysicsBody>().bodyID = 0xFFFFFFFF;
                         e.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
                     }
                     rec.pieces.push_back(e);
@@ -3116,18 +3029,13 @@ namespace Systems
             return id;
         }
 
-        void Update(World* world)
+        void Update(World* world) override
         {
             ZoneScoped;
             auto now = std::chrono::steady_clock::now();
 
-            std::vector<EntityBase> tracks, gyms;
-            uint query = world->Query(Components::Track::mask | Components::Transform::mask, 0, true);
-            for (World::Entity& e : world->frameQueries[query])
-                tracks.push_back(e.Get<Components::Entity>());
-            query = world->Query(Components::Gym::mask | Components::Transform::mask, 0, true);
-            for (World::Entity& e : world->frameQueries[query])
-                gyms.push_back(e.Get<Components::Entity>());
+            World::EntityList tracks = world->Query(Components::Track::mask | Components::Transform::mask);
+            World::EntityList gyms = world->Query(Components::Gym::mask | Components::Transform::mask);
 
             // owners that are gone: drop their pieces
             for (auto it = records.begin(); it != records.end();)
@@ -3196,7 +3104,6 @@ static Components::Handle<Components::Material> MakeTrackMaterial(const char* na
     World::Entity e;
     e.Make(Components::Material::mask | Components::Name::mask, name);
     auto& m = e.Get<Components::Material>();
-    Components::MaterialSetDefaults(m);
     m.shader = shader;
     m.baseColor = color;
     m.specularRoughness = roughness;
@@ -3260,7 +3167,7 @@ static World::Entity MakeTrack()
     }
 
     auto& t = ent.Get<Components::Track>();
-    Components::TrackSetDefaults(t);
+    t = Components::Track{};
     t.roadMaterial = road;
     t.floorMaterial = floor;
     t.borderMaterial = border;
@@ -3507,7 +3414,7 @@ static void TrackDeleteJump(Components::Track& t, uint index)
     }
     if (t.jumpCount > 0)
         t.jumpCount--;
-    Components::TrackSetJumpDefaults(t, t.jumpCount);
+    t.ResetJump(t.jumpCount);
 }
 
 static void TrackInsertPoint(Components::Track& t, uint at, TrackGen::V2 p, float width)
@@ -4085,7 +3992,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             {
                 PushUndo(t);
                 uint j = t.jumpCount++;
-                Components::TrackSetJumpDefaults(t, j);
+                t.ResetJump(j);
                 t.jumpDistance[j] = NearestArc(*b, mouse);
                 selectedJump = (int)j;
                 dragJump = (int)j;
@@ -4276,7 +4183,7 @@ namespace Components
             if (t.jumpCount < TRACK_MAX_JUMPS && ImGui::Button("add jump"))
             {
                 uint j = t.jumpCount++;
-                TrackSetJumpDefaults(t, j);
+                t.ResetJump(j);
             }
         }
         if (ImGui::CollapsingHeader("Materials"))
@@ -4554,7 +4461,7 @@ static World::Entity MakeGym()
     }
 
     auto& g = ent.Get<Components::Gym>();
-    Components::GymSetDefaults(g);
+    g = Components::Gym{};
     Components::Handle<Components::Material>* slots = GymMaterials(g);
     for (uint i = 0; i < TrackGen::gymMatCount; i++)
         slots[i] = mats[i];
@@ -4594,8 +4501,7 @@ namespace Components
             World::Entity track = trackEditorWindow.target;
             if (!track.IsValid() || !track.Has<Track>())
             {
-                uint q = World::instance->Query(Track::mask | Transform::mask, 0, true);
-                track = World::instance->frameQueries[q].empty() ? World::Entity(entityInvalid) : World::Entity(World::instance->frameQueries[q][0]);
+                track = World::instance->First(Track::mask | Transform::mask);
             }
             ImGui::BeginDisabled(!track.IsValid());
             if (ImGui::Button("Fit around track"))

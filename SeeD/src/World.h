@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cfloat>
 #include <functional>
+#include <memory>
 
 #define SUBTASKWORLD(system) tf::Task system##Task = subflow.emplace([this, &system](){system->Update(this);}).name(#system)
 
@@ -75,12 +76,21 @@ namespace Components
     using CallbackT = std::function<void(EntityBase)>;
     static std::array<CallbackT, componentMaxCount> AddCallback;
     static std::array<CallbackT, componentMaxCount> RemoveCallback;
+    // Default-constructs a component in place: run by World on every component of a new row, so a
+    // component's default member initializers are its defaults. Components are memcpy'd around and
+    // never destroyed, so they must stay trivially copyable / destructible in spirit.
+    using ConstructT = void(*)(void*);
+    static std::array<ConstructT, componentMaxCount> construct;
 
     template<typename T>
     static uint InitComponentStaticData()
     {
         AddCallback[masksIndex] = nullptr;
         RemoveCallback[masksIndex] = nullptr;
+        if constexpr (std::is_default_constructible_v<T>)
+            construct[masksIndex] = [](void* p) { new (p) T{}; };
+        else
+            construct[masksIndex] = [](void* p) { memset(p, 0, sizeof(T)); }; // Components::Entity: set by CreateEntity
         transient[masksIndex] = T::transient;
         strides[masksIndex] = sizeof(T);
         String name = typeid(T).name();
@@ -181,8 +191,7 @@ namespace Components
     // OpenPBR Surface 1.1 (https://academysoftwarefoundation.github.io/OpenPBR/): every spec
     // parameter, camelCase of the spec's snake_case name, so Blender (OpenPBR from its next release)
     // round-trips losslessly. The renderer may not use them all yet: see Shaders/openpbr.hlsli.
-    // Components are not constructed (World::Entity::Make), so a new material MUST go through
-    // MaterialSetDefaults. One field per line: the metadata generator parses this.
+    // The initializers are the spec's defaults. One field per line: the metadata generator parses this.
     struct Material : ComponentBase<Material>
     {
         Handle<Shader> shader;
@@ -193,110 +202,58 @@ namespace Components
         Handle<Texture> normalTexture;            // tangent space
         Handle<Texture> emissionTexture;          // rgb emission_color (sRGB)
         // base
-        float baseWeight;
-        float3 baseColor;
-        float baseDiffuseRoughness;
-        float baseMetalness;
+        float baseWeight = 1.0f;
+        float3 baseColor = float3(0.8f, 0.8f, 0.8f);
+        float baseDiffuseRoughness = 0.0f;
+        float baseMetalness = 0.0f;
         // specular
-        float specularWeight;
-        float3 specularColor;
-        float specularRoughness;
-        float specularRoughnessAnisotropy;
-        float specularIor;
+        float specularWeight = 1.0f;
+        float3 specularColor = float3(1.0f, 1.0f, 1.0f);
+        float specularRoughness = 0.3f;
+        float specularRoughnessAnisotropy = 0.0f;
+        float specularIor = 1.5f;
         // transmission
-        float transmissionWeight;
-        float3 transmissionColor;
-        float transmissionDepth;
-        float3 transmissionScatter;
-        float transmissionScatterAnisotropy;
-        float transmissionDispersionScale;
-        float transmissionDispersionAbbeNumber;
+        float transmissionWeight = 0.0f;
+        float3 transmissionColor = float3(1.0f, 1.0f, 1.0f);
+        float transmissionDepth = 0.0f;
+        float3 transmissionScatter = float3(0.0f, 0.0f, 0.0f);
+        float transmissionScatterAnisotropy = 0.0f;
+        float transmissionDispersionScale = 0.0f;
+        float transmissionDispersionAbbeNumber = 20.0f;
         // subsurface
-        float subsurfaceWeight;
-        float3 subsurfaceColor;
-        float subsurfaceRadius;
-        float3 subsurfaceRadiusScale;
-        float subsurfaceScatterAnisotropy;
+        float subsurfaceWeight = 0.0f;
+        float3 subsurfaceColor = float3(0.8f, 0.8f, 0.8f);
+        float subsurfaceRadius = 1.0f;
+        float3 subsurfaceRadiusScale = float3(1.0f, 0.5f, 0.25f);
+        float subsurfaceScatterAnisotropy = 0.0f;
         // coat
-        float coatWeight;
-        float3 coatColor;
-        float coatRoughness;
-        float coatRoughnessAnisotropy;
-        float coatIor;
-        float coatDarkening;
+        float coatWeight = 0.0f;
+        float3 coatColor = float3(1.0f, 1.0f, 1.0f);
+        float coatRoughness = 0.0f;
+        float coatRoughnessAnisotropy = 0.0f;
+        float coatIor = 1.6f;
+        float coatDarkening = 1.0f;
         // fuzz
-        float fuzzWeight;
-        float3 fuzzColor;
-        float fuzzRoughness;
+        float fuzzWeight = 0.0f;
+        float3 fuzzColor = float3(1.0f, 1.0f, 1.0f);
+        float fuzzRoughness = 0.5f;
         // thin film
-        float thinFilmWeight;
-        float thinFilmThickness; // micrometers
-        float thinFilmIor;
+        float thinFilmWeight = 0.0f;
+        float thinFilmThickness = 0.5f; // micrometers
+        float thinFilmIor = 1.4f;
         // emission
-        float emissionLuminance; // nits (cd/m^2)
-        float3 emissionColor;
+        float emissionLuminance = 0.0f; // nits (cd/m^2)
+        float3 emissionColor = float3(1.0f, 1.0f, 1.0f);
         // geometry
-        float geometryOpacity;
-        bool geometryThinWalled;
+        float geometryOpacity = 1.0f;
+        bool geometryThinWalled = false;
         // engine
-        float normalScale;
-        float alphaCutoff;  // 0 = opaque; else alpha-tested (cutout shader, discard below it)
-        bool doubleSided;   // CULL_NONE + no meshlet cone culling
-        bool noRayTracing;  // instances using this material are left out of the TLAS (culling.hlsl)
-        uint hazeLayer;     // HazeLayer index splatted into the haze map, 0 = none
+        float normalScale = 1.0f;
+        float alphaCutoff = 0.0f;  // 0 = opaque; else alpha-tested (cutout shader, discard below it)
+        bool doubleSided = false;   // CULL_NONE + no meshlet cone culling
+        bool noRayTracing = false;  // instances using this material are left out of the TLAS (culling.hlsl)
+        uint hazeLayer = 0;     // HazeLayer index splatted into the haze map, 0 = none
     };
-    // The spec's defaults; no textures, no shader.
-    static void MaterialSetDefaults(Material& m)
-    {
-        m.shader = Handle<Shader>{ entityInvalid };
-        m.baseColorTexture = Handle<Texture>{ entityInvalid };
-        m.specularRoughnessTexture = Handle<Texture>{ entityInvalid };
-        m.baseMetalnessTexture = Handle<Texture>{ entityInvalid };
-        m.normalTexture = Handle<Texture>{ entityInvalid };
-        m.emissionTexture = Handle<Texture>{ entityInvalid };
-        m.baseWeight = 1.0f;
-        m.baseColor = float3(0.8f, 0.8f, 0.8f);
-        m.baseDiffuseRoughness = 0.0f;
-        m.baseMetalness = 0.0f;
-        m.specularWeight = 1.0f;
-        m.specularColor = float3(1.0f, 1.0f, 1.0f);
-        m.specularRoughness = 0.3f;
-        m.specularRoughnessAnisotropy = 0.0f;
-        m.specularIor = 1.5f;
-        m.transmissionWeight = 0.0f;
-        m.transmissionColor = float3(1.0f, 1.0f, 1.0f);
-        m.transmissionDepth = 0.0f;
-        m.transmissionScatter = float3(0.0f, 0.0f, 0.0f);
-        m.transmissionScatterAnisotropy = 0.0f;
-        m.transmissionDispersionScale = 0.0f;
-        m.transmissionDispersionAbbeNumber = 20.0f;
-        m.subsurfaceWeight = 0.0f;
-        m.subsurfaceColor = float3(0.8f, 0.8f, 0.8f);
-        m.subsurfaceRadius = 1.0f;
-        m.subsurfaceRadiusScale = float3(1.0f, 0.5f, 0.25f);
-        m.subsurfaceScatterAnisotropy = 0.0f;
-        m.coatWeight = 0.0f;
-        m.coatColor = float3(1.0f, 1.0f, 1.0f);
-        m.coatRoughness = 0.0f;
-        m.coatRoughnessAnisotropy = 0.0f;
-        m.coatIor = 1.6f;
-        m.coatDarkening = 1.0f;
-        m.fuzzWeight = 0.0f;
-        m.fuzzColor = float3(1.0f, 1.0f, 1.0f);
-        m.fuzzRoughness = 0.5f;
-        m.thinFilmWeight = 0.0f;
-        m.thinFilmThickness = 0.5f;
-        m.thinFilmIor = 1.4f;
-        m.emissionLuminance = 0.0f;
-        m.emissionColor = float3(1.0f, 1.0f, 1.0f);
-        m.geometryOpacity = 1.0f;
-        m.geometryThinWalled = false;
-        m.normalScale = 1.0f;
-        m.alphaCutoff = 0.0f;
-        m.doubleSided = false;
-        m.noRayTracing = false;
-        m.hazeLayer = 0;
-    }
     // Pre-OpenPBR materials stored "parameters[24]" + "textures[7]", by index:
     // 0,1,2 albedo | 3 roughness | 4 metalness | 5 normal scale | 6 cutout | 7,8,9 emissive RGB |
     // 10 double sided | 11 haze layer | 12 no ray tracing; textures albedo, roughness, metalness,
@@ -306,7 +263,7 @@ namespace Components
     static void MaterialMigrateLegacy(Material& m, const float* parameters, const EntityBase* textures)
     {
         Handle<Shader> shader = m.shader;
-        MaterialSetDefaults(m);
+        m = Material{};
         m.shader = shader;
         m.baseColorTexture = Handle<Texture>{ textures[0] };
         m.specularRoughnessTexture = Handle<Texture>{ textures[1] };
@@ -435,9 +392,9 @@ namespace Components
 
     struct Transform : ComponentBase<Transform>
     {
-        float3 position;
-        quaternion rotation;
-        float3 scale;
+        float3 position = float3(0.0f, 0.0f, 0.0f);
+        quaternion rotation = quaternion::identity();
+        float3 scale = float3(1.0f, 1.0f, 1.0f);
         uint version;
     };
 
@@ -918,16 +875,32 @@ class World;
 
 namespace Systems
 {
+    // Registered with World::Register (Engine::On), which calls On(); Unregister calls Off().
     struct SystemBase
     {
-        Components::Mask mask;
-        // Explicit ordering: World::Schedule makes this system's task succeed the task of every
-        // system listed here (one that is not registered is ignored). Without an entry, systems
-        // run in parallel in no defined order. Fill it in On(), before registering.
+        // Explicit ordering: this system's task succeeds the task of every system listed here (one
+        // that is not registered is ignored). Without an entry, parallel systems run in no defined
+        // order. Fill it in On().
         std::vector<SystemBase*> runAfter;
-        virtual void On() = 0;
-        virtual void Off() = 0;
+        enum class Phase
+        {
+            // Changes the world's structure (Make / Add / Remove / Release): runs single-threaded, in
+            // one chain with the other exclusive systems (registration order, so its runAfter can only
+            // name exclusive systems registered before it), before DeferredRelease.
+            exclusive,
+            // The default: after DeferredRelease, in parallel, ordered only by runAfter.
+            parallel,
+            // Once the renderer has submitted the frame's GPU work, alongside the GPU wait and Present:
+            // CPU time that is otherwise idle. Everything that reads the world this frame (systems,
+            // game UI, editor, renderer) is done by then, so only touch the system's own state.
+            afterRender,
+        };
+        Phase phase = Phase::parallel;
+        virtual void On() {}
+        virtual void Off() {}
         virtual void Update(World* world) = 0;
+        // World::Clear just released every non-permanent entity: drop or rebuild what referred to them.
+        virtual void OnWorldCleared() {}
     };
 }
 
@@ -937,12 +910,21 @@ static constexpr uint poolInvalid = 0b11111111111;
 class World
 {
 public:
+    // A Pool holds every entity of one archetype (one exact component mask), as a table stored
+    // column by column (structure of arrays):
+    //  - a COLUMN is one component type: data[bucketIndex] is a contiguous array of that component,
+    //    one element per entity (stride Components::strides[bucketIndex]); null for the component
+    //    types the archetype does not have.
+    //  - a ROW is one entity: the same index in every column. EntitySlot::index is the row, and the
+    //    Components::Entity column of a row says which entity lives there.
+    // Rows are packed in [0, count): NewRow appends one, FreeRow fills the hole with the last row
+    // (swap-remove), so a row index is only stable until the next structural change of its pool.
     struct Pool
     {
     public:
         Components::Mask mask;
-        uint count;
-        std::array<void*, Components::componentMaxCount> data;
+        uint count; // rows in use
+        std::array<void*, Components::componentMaxCount> data; // one column per component type
 
         void On()
         {
@@ -979,7 +961,7 @@ public:
             auto& poolpool = World::instance->components[pool];
             return (poolpool.mask & T::mask) != 0;
         }
-        
+
         char* Get(uint bucketIndex)
         {
             auto& poolpool = World::instance->components[pool];
@@ -1013,11 +995,6 @@ public:
             rev = other.rev;
         }
 
-        ~Entity()
-        {
-
-        }
-
         bool operator==(const Entity& other) const
         {
             return id == other.id && rev == other.rev;
@@ -1028,114 +1005,38 @@ public:
             return id == other.id && rev == other.rev;
         }
 
+        // Every component of `mask` is default-constructed (Components::construct): the default
+        // member initializers of a component struct ARE that component's defaults.
         Entity Make(Components::Mask mask, String name = "", bool permanent = false)
         {
-            mask |= Components::Entity::mask;
-            mask |= Components::State::mask; // remove this mandatory state ?
-
-            if (!name.empty())
-                mask |= Components::Name::mask;
-
-            EntitySlot slot;
-            slot.pool = World::instance->GetOrCreatePoolIndex(mask);
-            slot.index = World::instance->components[slot.pool].GetSlot();
-            slot.permanent = permanent;
-
-            if (World::instance->entityFreeSlots.size())
-            {
-                id = (uint)World::instance->entityFreeSlots.back();
-                World::instance->entityFreeSlots.pop_back(); // pourquoi le popback avec la convertion en uint compile pas !??!?
-                slot.rev = World::instance->entitySlots[id].rev++ % 15; //sync witch rev count bits (leave the value 15 for invalid)
-                World::instance->entitySlots[id] = slot;
-            }
-            else
-            {
-                slot.rev = 0;
-                World::instance->entitySlots.push_back(slot);
-                id = (uint)World::instance->entitySlots.size() - 1;
-            }
-
-            rev = slot.rev;
-            Get<Components::Entity>() = *(EntityBase*)this;
-
-            if (!name.empty())
-            {
-                strcpy(Get<Components::Name>().name, name.c_str());
-            }
-
-            auto& state = Get<Components::State>();
-            state.flags.Clear();
-
+            *this = World::instance->CreateEntity(mask, name, permanent);
             return *this;
         }
 
         Entity Clone(String name = "", bool permanent = false)
         {
-            Entity newEntity;
-            newEntity.Make(GetMask(), name, permanent);
-            // copy all components
-            auto& thisSlot = World::instance->entitySlots[id];
-            auto& newSlot = World::instance->entitySlots[newEntity.id];
-            Copy(thisSlot, newSlot);
+            World& world = *World::instance;
+            Entity newEntity = world.CreateEntity(GetMask(), "", permanent);
+            CopyComponents(world.entitySlots[id], world.entitySlots[newEntity.id]);
+            newEntity.Get<Components::Entity>() = newEntity; // the copy brought this entity's self id along
             if (!name.empty())
-            {
                 strcpy(newEntity.Get<Components::Name>().name, name.c_str());
-            }
-            Get<Components::Entity>() = newEntity;
             return newEntity;
         }
 
+        // Removed at the next World::DeferredRelease; the remove callbacks run now.
         void Release()
         {
             seedAssert(IsValid());
             World::instance->deferredRelease.push_back(*this);
-
-            auto mask = GetMask();
-            for (uint i = 0; i < Components::componentMaxCount; i++)
-            {
-                if (mask[i])
-                {
-                    if(Components::RemoveCallback[i])
-                    {
-                        Components::RemoveCallback[i](*this);
-                    }
-                }
-            }
+            CallRemoveCallbacks();
         }
 
         void ReleaseImmediately()
         {
             seedAssert(IsValid());
-
-            auto mask = GetMask();
-            for (uint i = 0; i < Components::componentMaxCount; i++)
-            {
-                if (mask[i])
-                {
-                    if (Components::RemoveCallback[i])
-                    {
-                        Components::RemoveCallback[i](*this);
-                    }
-                }
-            }
-
-            EntitySlot& thisSlot = World::instance->entitySlots[id];
-            Pool& pool = World::instance->components[thisSlot.pool];
-            if (pool.count > 1 && thisSlot.index < pool.count - 1)
-            {
-                EntitySlot tmpSlot = thisSlot; // only interested in pool and index, permanent and rev are not relevant right now
-                tmpSlot.index = pool.count - 1;
-                Entity entityOfLastSlot = tmpSlot.Get<Components::Entity>();
-                EntitySlot& lastSlot = World::instance->entitySlots[entityOfLastSlot.id]; // now the permanent and rev are correct
-                Entity::Copy(lastSlot, thisSlot);
-                thisSlot.permanent = lastSlot.permanent;
-                thisSlot.rev = lastSlot.rev;
-                seedAssert(entityOfLastSlot.rev == thisSlot.rev);
-                World::instance->entitySlots[entityOfLastSlot.id] = thisSlot;
-            }
-            pool.count--;
-            thisSlot.pool = poolInvalid;
-            World::instance->entityFreeSlots.push_back(id);
+            CallRemoveCallbacks();
+            World::instance->FreeEntity(id);
         }
 
         Components::Mask GetMask()
@@ -1168,77 +1069,38 @@ public:
             return slot.Get<T>();
         }
 
+        // The added components are default-constructed, the others keep their values.
         void Add(Components::Mask mask)
         {
             seedAssert(IsValid());
-            auto& thisSlot = World::instance->entitySlots[id];
-            EntitySlot newSlot;
-            newSlot.pool = World::instance->GetOrCreatePoolIndex(World::instance->components[thisSlot.pool].mask | mask);
-            newSlot.index = World::instance->components[newSlot.pool].GetSlot();
-            newSlot.rev = thisSlot.rev;
-            newSlot.permanent = thisSlot.permanent;
-
-            Copy(thisSlot, newSlot);
-
-            if (World::instance->components[thisSlot.pool].count > 1 && thisSlot.index < World::instance->components[thisSlot.pool].count - 1)
-            {
-                EntitySlot lastSlot = { 0, 0, thisSlot.pool, World::instance->components[thisSlot.pool].count - 1 };
-                Entity entityOfLastSlot = lastSlot.Get<Components::Entity>();
-                Copy(lastSlot, thisSlot);
-                World::instance->entitySlots[entityOfLastSlot.id] = thisSlot; //crash here !
-            }
-            World::instance->components[thisSlot.pool].count--;
-            //TODO : consider removing the pool ...
-
-            thisSlot = newSlot;
+            World::instance->Relocate(id, GetMask() | mask);
         }
 
         void Remove(Components::Mask mask)
         {
             seedAssert(IsValid());
-            auto& thisSlot = World::instance->entitySlots[id];
-            EntitySlot newSlot;
-            newSlot.pool = World::instance->GetOrCreatePoolIndex(World::instance->components[thisSlot.pool].mask & ~mask);
-            newSlot.index = World::instance->components[newSlot.pool].GetSlot();
-
-            Copy(thisSlot, newSlot);
-
-            if (World::instance->components[thisSlot.pool].count > 1 && thisSlot.index < World::instance->components[thisSlot.pool].count - 1)
-            {
-                EntitySlot lastSlot = { 0, 0, thisSlot.pool, World::instance->components[thisSlot.pool].count - 1 };
-                Entity entityOfLastSlot = lastSlot.Get<Components::Entity>();
-                Copy(lastSlot, thisSlot);
-                World::instance->entitySlots[entityOfLastSlot.id] = thisSlot; //crash here !
-            }
-            World::instance->components[thisSlot.pool].count--;
-            //TODO : consider removing the pool ...
-
-            thisSlot = newSlot;
+            World::instance->Relocate(id, GetMask() & ~mask);
         }
 
         template <Components::IsComponent T>
         void Set(T value)
         {
             seedAssert(IsValid());
-            auto& thisSlot = World::instance->entitySlots[id];
-            if ((World::instance->components[thisSlot.pool].mask & T::mask) == 0)
+            if ((GetMask() & T::mask) == 0)
             {
                 IOs::Log("Auto add of compoenent via .Set<T>()");
                 Add(T::mask);
             }
-            auto& res = *(T*)Get(T::bucketIndex);
-            res = value;
+            Get<T>() = value;
         }
 
-        static void Copy(EntitySlot& from, EntitySlot& to)
+        // Copies every component the two rows' pools have in common.
+        static void CopyComponents(EntitySlot from, EntitySlot to)
         {
-            Pool poolFrom = World::instance->components[from.pool];
-            Pool poolTo = World::instance->components[to.pool];
-            for (uint i = 0; i < poolFrom.data.size(); i++)
-            {
-                if (poolFrom.data[i] != nullptr && poolTo.data[i] != nullptr)
+            Components::Mask common = World::instance->components[from.pool].mask & World::instance->components[to.pool].mask;
+            for (uint i = 0; i < Components::componentMaxCount; i++)
+                if (common[i])
                     memcpy(to.Get(i), from.Get(i), Components::strides[i]);
-            }
         }
 
         // if found set the calling entity to the found entity
@@ -1251,9 +1113,7 @@ public:
                 {
                     for (uint j = 0; j < pool.count; j++)
                     {
-                        EntitySlot slot;
-                        slot.pool = i;
-                        slot.index = j;
+                        EntitySlot slot{ 0, 0, i, j };
                         if (name == slot.Get<Components::Name>().name)
                         {
                             *this = slot.Get<Components::Entity>();
@@ -1264,7 +1124,100 @@ public:
             }
             return false;
         }
+
+    private:
+        void CallRemoveCallbacks()
+        {
+            Components::Mask mask = GetMask();
+            for (uint i = 0; i < Components::componentMaxCount; i++)
+                if (mask[i] && Components::RemoveCallback[i])
+                    Components::RemoveCallback[i](*this);
+        }
     };
+
+    // ---- entity storage: the only code that moves rows around ----
+
+    // A new row in the pool of `mask`, every component default-constructed.
+    EntitySlot NewRow(Components::Mask mask)
+    {
+        EntitySlot row{ 0, 0, 0, 0 };
+        row.pool = GetOrCreatePoolIndex(mask);
+        row.index = components[row.pool].GetSlot();
+        Components::Mask poolMask = components[row.pool].mask;
+        for (uint i = 0; i < Components::componentMaxCount; i++)
+            if (poolMask[i])
+                Components::construct[i](row.Get(i));
+        return row;
+    }
+
+    // Swap-remove: the pool's last row moves into `row`, and only the entity that owned that last
+    // row has its slot updated -- its index, never its rev or permanent bit.
+    void FreeRow(EntitySlot row)
+    {
+        Pool& pool = components[row.pool];
+        uint last = pool.count - 1;
+        if (row.index != last)
+        {
+            EntitySlot lastRow{ 0, 0, row.pool, last };
+            EntityBase moved = lastRow.Get<Components::Entity>();
+            Entity::CopyComponents(lastRow, row);
+            entitySlots[moved.id].index = row.index;
+        }
+        pool.count--;
+    }
+
+    Entity CreateEntity(Components::Mask mask, String name, bool permanent)
+    {
+        mask |= Components::Entity::mask | Components::State::mask; // remove this mandatory state ?
+        if (!name.empty())
+            mask |= Components::Name::mask;
+
+        EntitySlot slot = NewRow(mask);
+        slot.permanent = permanent;
+
+        Entity entity;
+        if (entityFreeSlots.size())
+        {
+            entity.id = entityFreeSlots.back();
+            entityFreeSlots.pop_back();
+            // 15 is entityInvalid's rev. A reused id gets a new rev so handles to its previous owner go invalid.
+            slot.rev = (entitySlots[entity.id].rev + 1) % 15;
+            entitySlots[entity.id] = slot;
+        }
+        else
+        {
+            slot.rev = 0;
+            entitySlots.push_back(slot);
+            entity.id = (uint)entitySlots.size() - 1;
+        }
+        entity.rev = slot.rev;
+
+        entity.Get<Components::Entity>() = entity;
+        if (!name.empty())
+            strcpy(entity.Get<Components::Name>().name, name.c_str());
+        return entity;
+    }
+
+    // Moves entity `id` to the pool of `newMask`: shared components are copied, new ones constructed.
+    void Relocate(uint id, Components::Mask newMask)
+    {
+        if ((newMask | Components::Entity::mask) == components[entitySlots[id].pool].mask)
+            return; // nothing added or removed
+        EntitySlot newRow = NewRow(newMask);
+        EntitySlot& slot = entitySlots[id];
+        Entity::CopyComponents(slot, newRow);
+        FreeRow(slot);
+        slot.pool = newRow.pool;
+        slot.index = newRow.index;
+    }
+
+    void FreeEntity(uint id)
+    {
+        EntitySlot& slot = entitySlots[id];
+        FreeRow(slot);
+        slot.pool = poolInvalid;
+        entityFreeSlots.push_back(id);
+    }
 
     static World* instance;
 
@@ -1274,8 +1227,6 @@ public:
 
     std::vector<Entity> deferredRelease;
 
-    std::array<std::vector<Entity>, 128> frameQueries;
-    std::atomic<uint> frameQueriesIndex;
 
     std::vector<Systems::SystemBase*> systems;
 
@@ -1303,8 +1254,6 @@ public:
         entitySlots.clear();
         entityFreeSlots.clear();
         deferredRelease.clear();
-        frameQueriesIndex = 0;
-        for (auto& fq : frameQueries) fq.clear();
     }
 
     struct LoadResult
@@ -1552,11 +1501,7 @@ public:
                     }
                     else
                     {
-                        // migrated layout: zero, set handles invalid, then copy matched fields
-                        memset(dst, 0, pl.curStride);
-                        for (auto& hf : pl.handles)
-                            for (uint k = 0; k < hf.count; k++)
-                                *(EntityBase*)(dst + hf.dstOffset + (size_t)k * sizeof(EntityBase)) = entityInvalid;
+                        // migrated layout: the row is default-constructed (Make), copy the matched fields over it
                         for (auto& fc : pl.copies)
                             memcpy(dst + fc.dstOffset, src + fc.srcOffset, fc.size);
                         if (pl.legacyMaterialParameters >= 0)
@@ -1859,15 +1804,25 @@ public:
     // Bumped by Clear(): the renderer drops what it cached about the old scene (GI history)
     uint clearCount = 0;
 
+    void Register(Systems::SystemBase* system)
+    {
+        system->On();
+        systems.push_back(system);
+    }
+
+    void Unregister(Systems::SystemBase* system)
+    {
+        auto item = std::find(systems.begin(), systems.end(), system);
+        if (item == systems.end())
+            return;
+        systems.erase(item);
+        system->Off();
+    }
+
+    // Releases every non-permanent entity, then tells every system (OnWorldCleared).
     void Clear()
     {
         clearCount++;
-        // Snapshot first: SystemBase::Off() erases the system from `systems`, so
-        // walking the live vector by index skips every other entry -- half the
-        // systems would keep running against a world whose entities just died.
-        std::vector<Systems::SystemBase*> systemsStopped = systems;
-        for (auto sys : systemsStopped)
-            sys->Off();
         for (uint i = 0; i < entitySlots.size(); i++)
         {
             if (!entitySlots[i].permanent && entitySlots[i].pool != poolInvalid)
@@ -1878,47 +1833,65 @@ public:
                 ent.Release();
             }
         }
-        for (uint i = 0; i < systemsStopped.size(); i++)
-        {
-            auto sys = systemsStopped[i];
-            sys->On();
-        }
-    }
-
-    // first world task of the frame (Engine::ScheduleWorld): frame queries are only valid until the next one
-    void FrameStart()
-    {
-        frameQueriesIndex = 0;
+        for (auto sys : systems)
+            sys->OnWorldCleared();
     }
 
     // Built once, re-run every frame (see Tasks.h): one task per system, so the graph is rebuilt
     // when systems.size() changes (Engine::ScheduleKey).
-    // predecessor: if non-empty, every system task succeeds it (e.g. prefab/terrain streaming +
-    // DeferredRelease must land before the ECS systems read the world this frame).
-    void Schedule(tf::FlowBuilder& flow, tf::Task predecessor = tf::Task())
+    // The exclusive systems form one chain (registration order) whose last task is returned, so the
+    // caller can follow it with its own single-threaded work. The parallel systems all succeed
+    // `parallelAfter`, plus their runAfter edges. The afterRender ones are left to ScheduleAfterRender.
+    tf::Task Schedule(tf::FlowBuilder& flow, tf::Task parallelAfter)
     {
         ZoneScoped;
-        //ECS systems
+        using Phase = Systems::SystemBase::Phase;
         std::vector<tf::Task> tasks(systems.size());
+        tf::Task last;
         for (uint i = 0; i < systems.size(); i++)
         {
-            tf::Task t = flow.emplace([this, i]() { if (i < this->systems.size()) this->systems[i]->Update(this); }).name("#system"); // the guard: systems can change before the next rebuild
-            if (!predecessor.empty())
-                t.succeed(predecessor);
-            tasks[i] = t;
+            Systems::SystemBase* system = systems[i];
+            if (system->phase == Phase::afterRender)
+                continue;
+            // no RTTI in this build: typeid(*system) would crash, hence the generic names
+            tasks[i] = flow.emplace([this, system]() { system->Update(this); }).name(system->phase == Phase::exclusive ? "ExclusiveSystem" : "System");
+            if (system->phase == Phase::exclusive)
+            {
+                if (!last.empty())
+                    tasks[i].succeed(last);
+                last = tasks[i];
+            }
+            else if (!parallelAfter.empty())
+                tasks[i].succeed(parallelAfter);
         }
-        // SystemBase::runAfter edges. The graph is rebuilt when systems.size() changes
-        // (Engine::ScheduleKey), and runAfter is filled before a system registers, so the edges
-        // always match the registered set.
         for (uint i = 0; i < systems.size(); i++)
         {
+            if (systems[i]->phase != Phase::parallel)
+            {
+                // an exclusive system is ordered by the chain: it can only wait on an exclusive one before it
+                for (Systems::SystemBase* before : systems[i]->runAfter)
+                    seedAssert(systems[i]->phase == Phase::exclusive && before->phase == Phase::exclusive
+                        && std::find(systems.begin(), systems.begin() + i, before) != systems.begin() + i);
+                continue;
+            }
             for (Systems::SystemBase* before : systems[i]->runAfter)
             {
                 auto found = std::find(systems.begin(), systems.end(), before);
-                if (found != systems.end() && *found != systems[i])
-                    tasks[i].succeed(tasks[found - systems.begin()]);
+                if (found == systems.end() || *found == systems[i] || (*found)->phase == Phase::afterRender)
+                    continue;
+                tasks[i].succeed(tasks[found - systems.begin()]);
             }
         }
+        return last;
+    }
+
+    // The afterRender systems, each succeeding `submitted` (the renderer's last GPU submission of the
+    // frame, Renderer::Schedule). They run in parallel with each other.
+    void ScheduleAfterRender(tf::FlowBuilder& flow, tf::Task submitted)
+    {
+        for (Systems::SystemBase* system : systems)
+            if (system->phase == Systems::SystemBase::Phase::afterRender)
+                flow.emplace([this, system]() { system->Update(this); }).name("AfterRenderSystem").succeed(submitted);
     }
 
     // not thread safe when need to create
@@ -1948,58 +1921,121 @@ public:
     void DeferredRelease()
     {
         ZoneScoped;
-        for (uint i = 0; i < deferredRelease.size(); i++)
-        {
-            Entity ent = deferredRelease[i];
-
-            EntitySlot& thisSlot = entitySlots[ent.id];
-
-            if (components[thisSlot.pool].count > 1 && thisSlot.index < components[thisSlot.pool].count - 1)
-            {
-                ZoneScoped;
-                EntitySlot tmpSlot = thisSlot; // only interested in pool and index, permanent and rev are not relevent right now
-                tmpSlot.index = components[thisSlot.pool].count - 1;
-                Entity entityOfLastSlot = tmpSlot.Get<Components::Entity>();
-                EntitySlot& lastSlot = entitySlots[entityOfLastSlot.id]; // now the permanent and rev are correct
-                Entity::Copy(lastSlot, thisSlot);
-                thisSlot.permanent = lastSlot.permanent;
-                thisSlot.rev = lastSlot.rev;
-                seedAssert(entityOfLastSlot.rev == thisSlot.rev);
-                entitySlots[entityOfLastSlot.id] = thisSlot;
-            }
-            components[thisSlot.pool].count--;
-            //TODO : consider removing the pool ...
-
-            //thisSlot.index = poolInvalid;
-            thisSlot.pool = poolInvalid;
-            entityFreeSlots.push_back(ent.id);
-        }
+        for (Entity& ent : deferredRelease)
+            if (entitySlots[ent.id].pool != poolInvalid && entitySlots[ent.id].rev == ent.rev) // released twice in the frame
+                FreeEntity(ent.id);
         deferredRelease.clear();
     }
 
-    uint Query(Components::Mask include, Components::Mask exclude, bool includeTransient)
+    // A query result: a vector borrowed from a per-thread pool and handed back to the pool of the
+    // thread that destroys it. Once each thread's pool holds as many vectors as it has lists alive at
+    // the same time, and they have grown to the largest result, queries allocate nothing.
+    class EntityList
+    {
+        std::unique_ptr<std::vector<Entity>> list;
+
+        static std::vector<std::unique_ptr<std::vector<Entity>>>& ThreadPool()
+        {
+            thread_local std::vector<std::unique_ptr<std::vector<Entity>>> pool;
+            return pool;
+        }
+
+    public:
+        EntityList()
+        {
+            auto& pool = ThreadPool();
+            if (pool.empty())
+                list = std::make_unique<std::vector<Entity>>();
+            else
+            {
+                list = std::move(pool.back());
+                pool.pop_back();
+            }
+        }
+        ~EntityList()
+        {
+            if (!list)
+                return; // moved from
+            list->clear(); // keeps the capacity
+            ThreadPool().push_back(std::move(list));
+        }
+        EntityList(EntityList&&) = default;
+        EntityList& operator=(EntityList&& other) { std::swap(list, other.list); return *this; } // `other` returns our old vector to the pool
+        EntityList(const EntityList&) = delete;
+        EntityList& operator=(const EntityList&) = delete;
+
+        std::vector<Entity>& Vector() { return *list; }
+        auto begin() { return list->begin(); }
+        auto end() { return list->end(); }
+        size_t size() const { return list->size(); }
+        bool empty() const { return list->empty(); }
+        Entity& operator[](size_t i) { return (*list)[i]; }
+    };
+
+    // Snapshot of the entities having every component of `include` and none of `exclude`: safe to
+    // iterate while creating, adding to or releasing entities. For a plain loop over components that
+    // changes no structure, ForEach is cheaper (no list, no per-entity slot lookup).
+    EntityList Query(Components::Mask include, Components::Mask exclude = 0, bool includeTransient = true)
+    {
+        EntityList result;
+        Query(result.Vector(), include, exclude, includeTransient);
+        return result;
+    }
+
+    // Same, into a vector the caller keeps (cleared first): for a list that has to outlive the
+    // function, e.g. one read by tasks later in the frame.
+    void Query(std::vector<Entity>& out, Components::Mask include, Components::Mask exclude = 0, bool includeTransient = true)
     {
         ZoneScoped;
-        uint queryIndex = frameQueriesIndex++;
-        std::vector<Entity>& queryResult = frameQueries[queryIndex];
-        queryResult.clear();
-        //queryResult.reserve(components.size() * poolMaxSlots);
-        queryResult.reserve(poolMaxSlots * 2);
+        out.clear();
+        out.reserve(CountQuery(include, exclude)); // no-op once the capacity is there
         for (uint i = 0; i < components.size(); i++)
         {
             Pool& pool = components[i];
-            if (pool.Satisfy(include, exclude))
+            if (!pool.Satisfy(include, exclude))
+                continue;
+            for (uint j = 0; j < pool.count; j++)
             {
-                for (uint j = 0; j < pool.count; j++)
-                {
-                    World::EntitySlot slot{ 0, 0, i, j };
-                    if (!includeTransient && slot.Get<Components::State>().flags & Components::State::Flags::transient)
-                        continue;
-                    queryResult.push_back(slot.Get<Components::Entity>());
-                }
+                EntitySlot slot{ 0, 0, i, j };
+                if (!includeTransient && slot.Get<Components::State>().flags & Components::State::Flags::transient)
+                    continue;
+                out.push_back(slot.Get<Components::Entity>());
             }
         }
-        return queryIndex;
+    }
+
+    // The first entity having every component of `include` and none of `exclude` (pool order), or an
+    // invalid one.
+    Entity First(Components::Mask include, Components::Mask exclude = 0)
+    {
+        for (uint i = 0; i < components.size(); i++)
+        {
+            Pool& pool = components[i];
+            if (pool.Satisfy(include, exclude) && pool.count > 0)
+                return EntitySlot{ 0, 0, i, 0 }.Get<Components::Entity>();
+        }
+        return Entity();
+    }
+
+    // fn(Entity, Ts&...) for every entity having all of Ts and none of `exclude`, straight from the
+    // pools. fn must not change the world's structure (Make / Add / Remove / ReleaseImmediately move
+    // rows around); Release is fine, it is deferred. Use Query for those loops.
+    template <Components::IsComponent... Ts, typename F>
+    void ForEach(F&& fn, Components::Mask exclude = 0)
+    {
+        Components::Mask include = (Ts::mask | ... | Components::Mask(0));
+        for (uint i = 0; i < components.size(); i++)
+        {
+            Pool& pool = components[i];
+            if (!pool.Satisfy(include, exclude))
+                continue;
+            Components::Entity* entities = (Components::Entity*)pool.data[Components::Entity::bucketIndex];
+            std::tuple<Ts*...> arrays{ (Ts*)pool.data[Ts::bucketIndex]... };
+            uint count = pool.count;
+            for (uint j = 0; j < count; j++)
+                fn(Entity(entities[j]), std::get<Ts*>(arrays)[j]...);
+            seedAssert(pool.count == count && components.size() > i); // structure changed inside ForEach
+        }
     }
 
     uint CountQuery(Components::Mask include, Components::Mask exclude)
@@ -2129,12 +2165,12 @@ float Rand01()
     return float(std::rand()) / float(RAND_MAX);
 }
 
-// What Systems::Driver (Physic.h) hands to Systems::Player's chase camera. It is the only state
+// What Systems::Driver (Driver.h) hands to Systems::Player's chase camera. It is the only state
 // that crosses between two ECS systems, and World::Schedule emplaces them as independent tasks with
 // no edges between them -- they run in parallel, in no defined order -- so it is atomic. Reading a
 // value one frame old is fine here: it only ever names WHICH car to follow, never where it is. The
-// car's pose is read from its Transform, which PhysicsSyncReadback wrote in stage 1, before any
-// system task could start.
+// car's pose is read from its Transform, which the physics sync wrote before Driver and Player run
+// (both runAfter it, Engine::On).
 static constexpr uint chaseCameraNoTarget = 0xFFFFFFFFu;   // entityInvalid, packed as ToUInt packs it
 struct ChaseCameraTarget
 {
@@ -2169,24 +2205,18 @@ namespace Systems
             cam.fovY = 90;
             cam.nearClip = 0.02;
             cam.farClip = 8000.0f;
-            cam.proj = float4x4(0.0f);   // no previous projection yet (Make hands back raw pool memory)
+            cam.proj = float4x4(0.0f);   // no previous projection yet
             auto& trans = camera.Get<Components::Transform>();
             trans.position = position;
             trans.rotation = rotation;
             trans.scale = 1;
             camera.Get<Components::State>().flags |= Components::State::Flags::transient;
             if (hasFollowCamera)
-                camera.Get<Components::FollowCamera>() = followCamera;   // Make hands back raw pool memory
-
-            World::instance->systems.push_back(this);
+                camera.Get<Components::FollowCamera>() = followCamera;
         }
 
-        void Off() override
-        {
-            auto item = std::find(World::instance->systems.begin(), World::instance->systems.end(), this);
-            if(item != World::instance->systems.end())
-                World::instance->systems.erase(item);
-        }
+        // Clear released the camera with everything else: make a new one
+        void OnWorldCleared() override { On(); }
 
         // Chase rig state, in world space. The velocities belong to the springs, not to the camera.
         float3 chasePosition = float3(0);
@@ -2426,7 +2456,7 @@ namespace Systems
         std::unordered_map<uint, Instance> instances; // key = placeholder entity id
         float3 cameraPos = float3(0);
 
-        void On() override {}
+        PrefabStreaming() { phase = Phase::exclusive; }
         void Off() override { UnloadAll(); }
 
         bool FindCamera(World* world)
@@ -2479,8 +2509,7 @@ namespace Systems
             uint prefabBucket = Components::MaskToBucket(Components::Prefab::mask);
             uint trBucket = Components::MaskToBucket(Components::Transform::mask);
 
-            uint instanceQueryIndex = world->Query(Components::Prefab::mask, 0, true);
-            auto& placeholders = world->frameQueries[instanceQueryIndex];
+            World::EntityList placeholders = world->Query(Components::Prefab::mask, 0, true);
             for (auto& eb : placeholders)
             {
                 World::Entity e = eb;

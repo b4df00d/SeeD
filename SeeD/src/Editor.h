@@ -303,8 +303,6 @@ public:
 };
 AssetLibraryWindow assetLibraryWindowWindow;
 
-void InitComponentData(World::Entity ent, const ComponentInfo& info);
-void InitNewEntityComponents(World::Entity ent);
 
 class HierarchyWindow : public EditorWindow
 {
@@ -467,8 +465,7 @@ public:
             // Transient entities are listed only when they have a name: the editor camera does (its
             // FollowCamera is edited from here), the terrain quadtree nodes -- thousands of them,
             // rebuilt by the streaming every frame -- do not.
-            uint instanceQueryIndex = World::instance->Query(mask, 0, true);
-            auto& result = World::instance->frameQueries[instanceQueryIndex];
+            World::EntityList result = World::instance->Query(mask, 0, true);
 
             for (uint i = 0; i < result.size(); i++)
             {
@@ -541,7 +538,6 @@ public:
         {
             World::Entity ent;
             ent.Make(knownComponents[componentFilterIndex].mask);
-            InitNewEntityComponents(ent);
             editorState.dirtyHierarchy |= true;
         }
 
@@ -1759,8 +1755,7 @@ public:
     void Open(Components::Mask mask, EntityBase* _handle)
     {
         uint resCount = World::instance->CountQuery(mask, 0);
-        uint instanceQueryIndex = World::instance->Query(mask, 0, false);
-        auto& result = World::instance->frameQueries[instanceQueryIndex];
+        World::EntityList result = World::instance->Query(mask, 0, false);
 
         entries.clear();
         for (uint i = 0; i < result.size(); i++)
@@ -2167,84 +2162,14 @@ void RCSetupFile::Dialog(bool save, void (*result)(String))
 // handle to write into rides on this global instead. Cleared once consumed.
 static World::Entity* pendingTextureImportTarget = nullptr;
 
-// Forward-declared in ComponentMetaTypes.h. Draws every reflected member of the component
-// found in knownComponents for `mask`, exactly like the property window's path for components
-// with no custom PropertyDraw -- callable from a custom PropertyDraw that wants the generic
-// rendering plus its own controls (e.g. Components::InstancePropertyDraw, in World.h).
-// Adds `mask` to the entity if it doesn't already have it, leaving the new component ZEROED with all
-// its Handles reset to entityInvalid. Returns true only when it actually added something.
-//
-// The zeroing is not optional: component pools are raw malloc and nothing runs the default member
-// initializers (World::Pool::On allocates, GetSlot just bumps a counter), so a freshly added
-// component starts as garbage -- or as a released entity's leftovers. The Handle pass matters just as
-// much, because a *zeroed* handle is id 0 / rev 0, which resolves to a REAL entity and is worse than
-// garbage. Proper fix is TODO 18 (default values in the component metadata); until then the caller
-// has to write meaningful defaults itself, since zero is rarely a neutral value.
+// Adds `mask` to the entity if it doesn't already have it (default-constructed). Returns true only
+// when it actually added something.
 bool AddComponentIfMissing(World::Entity ent, Components::Mask mask)
 {
     if (!ent.IsValid() || (ent.GetMask() & mask) != 0)
         return false;
-
-    ComponentInfo* info = nullptr;
-    for (uint i = 0; i < knownComponents.size(); i++)
-    {
-        if (knownComponents[i].mask == mask)
-        {
-            info = &knownComponents[i];
-            break;
-        }
-    }
-    if (info == nullptr)
-        return false;
-
     ent.Add(mask);
-    InitComponentData(ent, *info);
     return true;
-}
-
-// A component's slot is not constructed (Entity::Make / Add reuse pool memory as is, possibly a freed
-// entity's bytes): zero it, invalidate its handles, and give the components that need it a valid default
-void InitComponentData(World::Entity ent, const ComponentInfo& info)
-{
-    uint bucket = Components::MaskToBucket(info.mask);
-    char* data = ent.Get(bucket);
-    memset(data, 0, Components::strides[bucket]);
-    for (uint m = 0; m < (uint)info.members.size(); m++)
-    {
-        auto& member = info.members[m];
-        if (member.dataType != PropertyTypes::_Handle)
-            continue;
-        int elementStride = (member.dataCount > 0) ? (member.size / member.dataCount) : member.size;
-        for (int dc = 0; dc < member.dataCount; dc++)
-            *(EntityBase*)(data + member.offset + dc * elementStride) = entityInvalid;
-    }
-    if (info.mask == Components::Transform::mask)
-    {
-        auto& transform = ent.Get<Components::Transform>();
-        transform.rotation = quaternion::identity();
-        transform.scale = float3(1);
-    }
-    if (info.mask == Components::HazeLayer::mask)
-        ent.Get<Components::HazeLayer>() = Components::HazeLayer();
-    if (info.mask == Components::FollowCamera::mask)
-        ent.Get<Components::FollowCamera>() = Components::FollowCamera();
-    if (info.mask == Components::StartLine::mask)
-        ent.Get<Components::StartLine>() = Components::StartLine();
-    if (info.mask == Components::Track::mask)
-        Components::TrackSetDefaults(ent.Get<Components::Track>());
-    if (info.mask == Components::Gym::mask)
-        Components::GymSetDefaults(ent.Get<Components::Gym>());
-    if (info.mask == Components::Checkpoint::mask)
-        ent.Get<Components::Checkpoint>() = Components::Checkpoint();
-}
-
-// "new Entity": every component of the new entity except the ones Make itself fills
-void InitNewEntityComponents(World::Entity ent)
-{
-    Components::Mask filled = Components::Entity::mask | Components::State::mask | Components::Name::mask;
-    for (auto& info : knownComponents)
-        if ((ent.GetMask() & info.mask) != 0 && (info.mask & filled) == 0)
-            InitComponentData(ent, info);
 }
 
 // The two collider presets on the property window's button row. "Static" is a static body with a
@@ -2309,8 +2234,7 @@ std::vector<EntityBase> CollectHierarchy(World::Entity root)
     if (!root.IsValid())
         return order;
 
-    uint queryIndex = World::instance->Query(Components::Parent::mask, 0, false);
-    auto& result = World::instance->frameQueries[queryIndex];
+    World::EntityList result = World::instance->Query(Components::Parent::mask, 0, false);
     std::vector<std::pair<uint, EntityBase>> parentToChild; // (parent id, child)
     parentToChild.reserve(result.size());
     for (uint i = 0; i < result.size(); i++)
@@ -2375,8 +2299,6 @@ void SetPhysicsPresetDynamicCompound(World::Entity root)
             e.Remove(Components::RigidBody::mask);
             removedBodies++;
         }
-        if (e.Has<Components::PhysicsBody>())
-            e.Remove(Components::PhysicsBody::mask);
         if (!e.Has<Components::Instance>())
             continue;
 
@@ -2399,239 +2321,6 @@ void SetPhysicsPresetDynamicCompound(World::Entity root)
     IOs::Log(std::format("Physics preset: one dynamic body, {} child convex hull{}{}", parts, parts == 1 ? "" : "s",
         removedBodies > 0 ? std::format(" ({} child RigidBody removed)", removedBodies) : std::string()));
 }
-
-// The authored numbers that separate one vehicle preset from another. Everything MakeVehicle does
-// with them -- the component masks, the axis convention, which wheel steers, which one holds the
-// hand brake -- is the same for every car and is not worth a field.
-struct VehiclePreset
-{
-    const char* name;
-
-    // Chassis box half extents. X = width, Y = height, Z = length, the forward axis.
-    float halfWidth;
-    float halfHeight;
-    float halfLength;
-    float chassisOffsetY;           // box center relative to the entity origin. Negative drops the
-                                    // center of mass with it, which is what keeps a car off its roof
-    float convexRadius;             // box bevel; BuildShape clamps it to half the smallest extent
-    float spawnHeight;              // room for the suspension to settle instead of starting buried
-    float mass;                     // kg
-
-    // Front and rear authored apart, because on anything but a toy they differ: a buggy runs fatter
-    // rear tires than front, a different track each end, and axles that are not symmetric about the
-    // body origin. Authored outright rather than derived from the chassis box -- Jolt's sample puts
-    // the axles at halfLength - 2 * wheelRadius, which only holds while the tires are small next to
-    // the body: on a buggy that rule gives a 500 mm wheelbase against a 330 mm class limit.
-    float halfTrackFront;           // |X| of a front wheel center
-    float halfTrackRear;
-    float axleZFront;               // signed Z of the front axle, chassis local
-    float axleZRear;                // signed Z of the rear axle, so negative on a normal car
-    float wheelAttachY;             // Y of the suspension hard point, chassis local
-    float wheelRadius;
-    float wheelWidthFront;
-    float wheelWidthRear;
-    float suspensionMinLength;
-    float suspensionMaxLength;
-    // Static sag is g / (2*pi*f)^2, which does NOT scale with the vehicle: 1.5 Hz always sags
-    // 110 mm. A car's 200 mm of travel swallows that; a buggy's 40 mm does not, and it would sit on
-    // its bump stops before it ever moved. Shrinking a vehicle means raising this.
-    float suspensionFrequency;      // Hz
-    float wheelInertia;             // kg m^2, 0.5 * wheelMass * radius^2
-    float maxBrakeTorque;           // Nm, has to beat friction * wheel load * radius to lock a wheel
-    float maxHandBrakeTorque;       // Nm, rear axle only
-
-    float engineMaxTorque;          // Nm at the crank, multiplied by the gear and differentialRatio
-    float engineMaxRPM;
-    float engineInertia;            // kg m^2
-    float clutchStrength;           // kg m^2 / s, sized by the engine rather than by the car
-    float differentialRatio;        // axle reduction; multiplies the gear ratio into wheel torque
-    uint  collisionTester;          // 0 = ray, 1 = sphere, 2 = cylinder
-};
-
-// Roughly the proportions of Jolt's own vehicle sample, which is what its default engine,
-// suspension and friction numbers were tuned against: a 4 m, 1500 kg road car.
-static constexpr VehiclePreset vehiclePresetCar =
-{
-    .name = "Vehicle",
-    .halfWidth = 0.9f,
-    .halfHeight = 0.2f,
-    .halfLength = 2.0f,
-    .chassisOffsetY = 0.0f,
-    .convexRadius = 0.05f,
-    .spawnHeight = 2.0f,
-    .mass = 1500.0f,
-    .halfTrackFront = 0.9f,
-    .halfTrackRear = 0.9f,
-    .axleZFront = 1.4f,             // halfLength - 2 * wheelRadius, the sample's own placement
-    .axleZRear = -1.4f,
-    .wheelAttachY = -0.18f,         // -0.9 * halfHeight
-    .wheelRadius = 0.3f,
-    .wheelWidthFront = 0.1f,
-    .wheelWidthRear = 0.1f,
-    .suspensionMinLength = 0.3f,
-    .suspensionMaxLength = 0.5f,
-    .suspensionFrequency = 1.5f,
-    .wheelInertia = 0.9f,
-    .maxBrakeTorque = 1500.0f,
-    .maxHandBrakeTorque = 4000.0f,
-    .engineMaxTorque = 500.0f,
-    .engineMaxRPM = 6000.0f,
-    .engineInertia = 0.5f,
-    .clutchStrength = 10.0f,
-    .differentialRatio = 3.42f,
-    .collisionTester = 0,
-};
-
-// 1/8 scale electric off-road buggy. The class rules bound the envelope -- 730 mm long, 310 mm wide,
-// a wheelbase of 270-330 mm, 3200 g minimum -- and the dimensions below stay inside them, but the
-// numbers themselves came off a tuning pass in the property window, not off the rule sheet, so a few
-// (mass, tire diameter) sit under the legal floor on purpose. The chassis box is the BODY: that
-// 730 x 310 envelope is measured over the bumper, the rear wing and the tires, none of which are
-// colliders here.
-static constexpr VehiclePreset vehiclePresetBuggy =
-{
-    .name = "Buggy",
-    .halfWidth = 0.07f,             // 140 mm body, clear of the inner tire faces at both ends
-    .halfHeight = 0.045f,           // 90 mm
-    .halfLength = 0.20f,            // 400 mm of the 730 mm envelope
-    .chassisOffsetY = -0.023f,      // body slung below the axle line, and the mass with it
-    .convexRadius = 0.01f,          // 0.05 would be bigger than halfHeight
-    .spawnHeight = 0.3f,
-    .mass = 3.0f,                   // by feel; the real class floor is 3.2 kg
-    .halfTrackFront = 0.13f,        // 295 mm over the front tires, against a 310 mm limit
-    .halfTrackRear = 0.12f,         // 285 mm over the rear
-    .axleZFront = 0.17f,
-    .axleZRear = -0.157f,           // 327 mm wheelbase, just inside the legal 330
-    .wheelAttachY = 0.02f,          // upper shock mount, near the top of the body
-    .wheelRadius = 0.051f,          // 102 mm tire, a little under the legal 109.22 minimum
-    .wheelWidthFront = 0.035f,      // narrow front, fat rear: the usual off-road split
-    .wheelWidthRear = 0.045f,
-    .suspensionMinLength = 0.025f,
-    .suspensionMaxLength = 0.1f,  // 40 mm of travel
-    .suspensionFrequency = 4.0f,    // stiff: 4 mm of static sag, so it rests near full droop
-    .wheelInertia = 0.0003f,        // 0.5 * 180 g * radius^2. Leave it POSITIVE -- a zero here makes
-                                    // PhysicsAuthoredPositive fall back to 0.9, a road car's wheel
-    .maxBrakeTorque = 2.0f,         // a wheel locks at about 0.5 Nm at this weight
-    .maxHandBrakeTorque = 4.0f,
-    .engineMaxTorque = 1.0f,      // far past traction; the tires give up long before the engine
-    .engineMaxRPM = 6000.0f,
-    .engineInertia = 0.001f,
-    .clutchStrength = 1.0f,
-    .differentialRatio = 1.0f,      // 1:1, no axle reduction -- this one gets its speed from revs
-    .collisionTester = 1,           // sphere: a 51 mm ray-cast wheel drops into cracks a tire rolls over
-};
-
-// "New Entity > Vehicle" and "> Buggy": a complete, drivable car in one click -- a dynamic box
-// chassis carrying the Vehicle component, plus the four child entities carrying Wheel that
-// Physics::SyncVehicles looks for through Parent (Physic.h).
-//
-// Every field of every component is assigned on purpose: Entity::Make hands back RAW POOL MEMORY
-// (it only clears State), so anything left out would be garbage, not the declared default.
-//
-// The car renders nothing -- there is no built-in box or wheel mesh -- so it shows up through
-// drawPhysicsShapes / drawPhysicsConstraints until an Instance is hung on the chassis and wheels.
-void MakeVehicle(const VehiclePreset& preset)
-{
-    World::Entity chassis;
-    chassis.Make(Components::Transform::mask | Components::RigidBody::mask | Components::CollisionShape::mask | Components::Vehicle::mask, preset.name);
-
-    auto& transform = chassis.Get<Components::Transform>();
-    transform.position = float3(0, preset.spawnHeight, 0);
-    transform.rotation = quaternion::identity();
-    transform.scale = float3(1);
-    transform.version = 0;
-
-    auto& rigidBody = chassis.Get<Components::RigidBody>();
-    rigidBody.motionType = 2;               // Dynamic: the only kind Jolt will drive
-    rigidBody.objectLayer = 0;
-    rigidBody.mass = preset.mass;
-    rigidBody.friction = 0.2f;
-    rigidBody.restitution = 0.0f;
-    rigidBody.linearDamping = 0.05f;
-    rigidBody.angularDamping = 0.05f;
-    rigidBody.gravityFactor = 1.0f;
-    rigidBody.allowSleeping = 1;
-    rigidBody.isSensor = 0;
-
-    auto& collisionShape = chassis.Get<Components::CollisionShape>();
-    collisionShape.shapeType = 0;           // Box
-    collisionShape.mesh = Components::Handle<Components::Mesh>{ entityInvalid };
-    collisionShape.halfExtent = float3(preset.halfWidth, preset.halfHeight, preset.halfLength);
-    collisionShape.offset = float3(0, preset.chassisOffsetY, 0);
-    collisionShape.convexRadius = preset.convexRadius;
-    collisionShape.overrideCenterOfMass = 0;
-    collisionShape.centerOfMass = float3(0, 0, 0);
-
-    auto& vehicle = chassis.Get<Components::Vehicle>();
-    vehicle.up = float3(0, 1, 0);
-    vehicle.forward = float3(0, 0, 1);
-    vehicle.maxPitchRollAngle = 3.14159265f;    // pi = never righted by the constraint
-    vehicle.collisionTester = preset.collisionTester;
-    vehicle.maxSlopeAngle = 1.3962634f;         // 80 deg
-    vehicle.engineMaxTorque = preset.engineMaxTorque;
-    vehicle.engineMinRPM = 1000.0f;
-    vehicle.engineMaxRPM = preset.engineMaxRPM;
-    vehicle.engineInertia = preset.engineInertia;
-    vehicle.shiftUpRPM = 4000.0f;
-    vehicle.shiftDownRPM = 2000.0f;
-    vehicle.clutchStrength = preset.clutchStrength;
-    vehicle.differentialRatio = preset.differentialRatio;
-    vehicle.forwardInput = 0.0f;
-    vehicle.rightInput = 0.0f;
-    vehicle.brakeInput = 0.0f;
-    vehicle.handBrakeInput = 0.0f;
-
-    // SeeD is LEFT-handed -- +X right, +Y up, +Z forward, the axes the camera's WASD keys move along
-    // (World.h) -- so a wheel on the car's LEFT sits at -X. Which side a wheel is on only picks its
-    // slot in the axle's differential, but the names may as well tell the truth.
-    const char* wheelNames[4] = { "Wheel Front Left", "Wheel Front Right", "Wheel Rear Left", "Wheel Rear Right" };
-    for (uint i = 0; i < 4; i++)
-    {
-        bool front = i < 2;
-        bool left = (i % 2) == 0;
-
-        World::Entity wheelEnt;
-        wheelEnt.Make(Components::Transform::mask | Components::Parent::mask | Components::Wheel::mask, wheelNames[i]);
-        wheelEnt.Get<Components::Parent>().entity.Set(chassis);
-
-        float halfTrack = front ? preset.halfTrackFront : preset.halfTrackRear;
-        float3 attachment = float3(
-            left ? -halfTrack : halfTrack,
-            preset.wheelAttachY,
-            front ? preset.axleZFront : preset.axleZRear);
-
-        // Output only -- WriteBackWheelTransforms overwrites it every frame from the simulated
-        // pose. Seeded with the attachment point so the hierarchy looks right before the first step.
-        auto& wheelTransform = wheelEnt.Get<Components::Transform>();
-        wheelTransform.position = attachment;
-        wheelTransform.rotation = quaternion::identity();
-        wheelTransform.scale = float3(1);
-        wheelTransform.version = 0;
-
-        auto& wheel = wheelEnt.Get<Components::Wheel>();
-        wheel.position = attachment;                        // the suspension hard point, chassis local space
-        wheel.suspensionDirection = float3(0, -1, 0);
-        wheel.radius = preset.wheelRadius;
-        wheel.width = front ? preset.wheelWidthFront : preset.wheelWidthRear;
-        wheel.suspensionMinLength = preset.suspensionMinLength;
-        wheel.suspensionMaxLength = preset.suspensionMaxLength;
-        wheel.suspensionFrequency = preset.suspensionFrequency;
-        wheel.suspensionDamping = 0.5f;
-        wheel.maxSteerAngle = front ? 0.5235988f : 0.0f;    // 30 deg, front axle only
-        wheel.maxBrakeTorque = preset.maxBrakeTorque;
-        wheel.maxHandBrakeTorque = front ? 0.0f : preset.maxHandBrakeTorque;   // the hand brake locks the rear
-        wheel.inertia = preset.wheelInertia;
-        wheel.angularDamping = 0.2f;
-        wheel.axle = front ? 0 : 1;
-        wheel.driven = 1;                                   // four wheel drive: the forgiving default
-    }
-
-    editorState.selectedObject = chassis;
-    editorState.dirtyHierarchy = true;
-}
-
-void MakeDefaultVehicle() { MakeVehicle(vehiclePresetCar); }
-void MakeDefaultBuggy() { MakeVehicle(vehiclePresetBuggy); }
 
 void DefaultPropertyDraw(Components::Mask mask, char* cmpData)
 {
@@ -3012,8 +2701,7 @@ public:
                             // rtFlags by UpdateInstances, which only revisits dirty instances
                             if (metaData.mask == Components::Mesh::mask)
                             {
-                                uint queryIndex = World::instance->Query(Components::Instance::mask, 0, false);
-                                auto& result = World::instance->frameQueries[queryIndex];
+                                World::EntityList result = World::instance->Query(Components::Instance::mask, 0, false);
                                 for (uint r = 0; r < result.size(); r++)
                                 {
                                     if (World::Entity(result[r].Get<Components::Instance>().mesh) == editorState.selectedObject)
@@ -3392,8 +3080,7 @@ public:
 
         ImGui::Separator();
 
-        uint queryIndex = World::instance->Query(Components::Light::mask, 0, true);
-        auto& result = World::instance->frameQueries[queryIndex];
+        World::EntityList result = World::instance->Query(Components::Light::mask, 0, true);
 
         if (result.empty())
         {
@@ -3699,7 +3386,6 @@ public:
                         World::Entity matEnt;
                         matEnt.Make(Components::Material::mask | Components::Name::mask, "Terrain Material");
                         auto& mat = matEnt.Get<Components::Material>();
-                        Components::MaterialSetDefaults(mat);
                         // Routes this material's meshlets to the terrain shading bucket (generic
                         // multi-shader GBuffer draw buckets by Material::shader / shaderIndex, not a
                         // parameter flag). The Shader entity carries its own path, so UpdateMaterials
@@ -3747,16 +3433,6 @@ public:
                             terrain.gridMesh = MeshLoader::instance->BuildTerrainGridMesh(terrain.gridSpacing, terrain.gridSize);
                         editorState.dirtyHierarchy = true;
                     }
-                    if (ImGui::MenuItem("Vehicle"))
-                    {
-                        MakeDefaultVehicle();
-                    }
-                    ImGui::SetItemTooltip("A drivable 4-wheel car: a dynamic box chassis plus four child Wheel entities.\nIt renders nothing on its own -- turn on drawPhysicsShapes / drawPhysicsConstraints to see it,\nand drive it from the Vehicle component's forwardInput / rightInput while playing.");
-                    if (ImGui::MenuItem("Buggy (1/8 scale)"))
-                    {
-                        MakeDefaultBuggy();
-                    }
-                    ImGui::SetItemTooltip("The same thing at 1/8 RC scale: a 400 x 140 x 90 mm body, 327 mm wheelbase, 102 mm\ntires narrow at the front and fat at the rear, 3 kg. Every number that does not scale with the\nvehicle is re-tuned for it -- suspension frequency above all, since static sag is g / (2*pi*f)^2\nno matter how small the car gets.");
                     if (ImGui::MenuItem("RC Buggy 1/10 2WD (RC10B7.1)"))
                         MakeRCBuggy(false);
                     ImGui::SetItemTooltip("Team Associated RC10B7.1-style 2WD buggy with the real suspension linkage, shocks,\nbrushless motor, gearing and gear diff, from a race setup sheet. Its moving parts are\nchild entities -- hang the in-place meshes on them. Drive with the arrow keys while playing.");

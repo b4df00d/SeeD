@@ -1714,8 +1714,7 @@ namespace RCBuggySim
             collisionDebug.EndFrame();      // the step that just ran filled the counters
 
             partsByChassis.clear();
-            uint partQuery = world->Query(Components::RCBuggyPart::mask, 0, true);
-            auto& partResult = world->frameQueries[partQuery];
+            World::EntityList partResult = world->Query(Components::RCBuggyPart::mask, 0, true);
             for (uint i = 0; i < (uint)partResult.size(); i++)
             {
                 World::Entity part = partResult[i];
@@ -1728,8 +1727,7 @@ namespace RCBuggySim
             }
 
             std::unordered_set<uint> seen;
-            uint query = world->Query(Components::RCBuggy::mask | Components::RCBuggyGeometry::mask, 0, true);
-            auto& result = world->frameQueries[query];
+            World::EntityList result = world->Query(Components::RCBuggy::mask | Components::RCBuggyGeometry::mask, 0, true);
             for (uint i = 0; i < (uint)result.size(); i++)
             {
                 World::Entity ent = result[i];
@@ -1966,7 +1964,7 @@ namespace RCBuggySim
     Manager* Manager::instance = nullptr;
 }
 
-// Forward-declared in Physic.h: Physics::SyncAndReadback and Physics::Off call these.
+// Forward-declared in Physic.h: Physics::Update and Physics::Off call these.
 static RCBuggySim::Manager rcBuggyManager;
 void RCBuggySync(World* world) { rcBuggyManager.Sync(world); }
 void RCBuggyShutdown() { rcBuggyManager.Shutdown(); }
@@ -1988,9 +1986,7 @@ World::Entity RCBuggyChassisOf(World::Entity ent)
 
 World::Entity RCBuggyFirst(World* world)
 {
-    uint query = world->Query(Components::RCBuggy::mask, 0, true);
-    auto& result = world->frameQueries[query];
-    return result.empty() ? World::Entity() : result[0];
+    return world->First(Components::RCBuggy::mask);
 }
 
 void RCBuggySetInput(World::Entity chassis, float throttle, float steering)

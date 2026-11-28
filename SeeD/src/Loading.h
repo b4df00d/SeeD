@@ -2011,7 +2011,6 @@ public:
             strcpy_s(name.name, 256, m->GetName().C_Str());
 
             auto& newMat = ent.Get<Components::Material>();
-            Components::MaterialSetDefaults(newMat);
 
             // glTF metallic-roughness (+ KHR_materials_*) -> OpenPBR, after the mapping of the
             // OpenPBR spec's appendix / Khronos' glTF interop notes. FBX & co. go through the same

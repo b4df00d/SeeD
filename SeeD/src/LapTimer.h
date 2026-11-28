@@ -142,7 +142,7 @@ static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
 
 namespace Systems
 {
-    // Times every car (Vehicle or RC buggy chassis) across the first StartLine, one record per car
+    // Times every car (RC buggy chassis) across the first StartLine, one record per car
     // so AI opponents / other players get their own. A lap counts when the car crosses the line
     // forward with nothing voiding it since the previous crossing:
     //  - a reset (Driver::ResetVehicle: R, the pad's reset button, falling off the world),
@@ -208,7 +208,6 @@ namespace Systems
             {
                 return LapTimer::instance != nullptr && LapTimer::instance->RespawnPose(vehicle, position, rotation);
             };
-            World::instance->systems.push_back(this);
             GameWindow::Register(&window);
         }
 
@@ -216,9 +215,6 @@ namespace Systems
         {
             GameWindow::Unregister(&window);
             Driver::resetPose = nullptr;
-            auto item = std::find(World::instance->systems.begin(), World::instance->systems.end(), this);
-            if (item != World::instance->systems.end())
-                World::instance->systems.erase(item);
             instance = nullptr;
         }
 
@@ -285,8 +281,7 @@ namespace Systems
             playerVehicle = Driver::FindVehicle(world);
 
             // The first StartLine.
-            uint lineQuery = world->Query(Components::StartLine::mask, 0, true);
-            auto& lines = world->frameQueries[lineQuery];
+            World::EntityList lines = world->Query(Components::StartLine::mask, 0, true);
             hasStartLine = !lines.empty();
             LapGate startGate;
             if (hasStartLine)
@@ -298,8 +293,8 @@ namespace Systems
 
             // The checkpoints, in lap order.
             std::vector<std::pair<uint, LapGate>> checkpoints;
-            uint cpQuery = world->Query(Components::Checkpoint::mask, 0, true);
-            for (World::Entity& ent : world->frameQueries[cpQuery])
+            World::EntityList checkpointEntities = world->Query(Components::Checkpoint::mask, 0, true);
+            for (World::Entity& ent : checkpointEntities)
             {
                 World::Entity e = ent;
                 const Components::Checkpoint& cp = e.Get<Components::Checkpoint>();
@@ -308,14 +303,8 @@ namespace Systems
             std::stable_sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             checkpointCount = (uint)checkpoints.size();
 
-            // Every car: road vehicles and RC buggy chassis.
-            std::vector<World::Entity> vehicles;
-            for (Components::Mask mask : { Components::Vehicle::mask, Components::RCBuggy::mask })
-            {
-                uint query = world->Query(mask, 0, true);
-                for (World::Entity& ent : world->frameQueries[query])
-                    vehicles.push_back(ent);
-            }
+            // Every car (RC buggy chassis).
+            World::EntityList vehicles = world->Query(Components::RCBuggy::mask);
 
             // Drop the records of cars that are gone (or whose slot was reused).
             for (auto it = cars.begin(); it != cars.end();)

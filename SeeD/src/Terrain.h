@@ -153,7 +153,7 @@ namespace Systems
             Profiler::instance->frameData.terrainReleased = churn.released;
         }
 
-        void On() override {}
+        TerrainStreaming() { phase = Phase::exclusive; }
         void Off() override { ClearAll(); }
 
         void ClearAll()
@@ -587,8 +587,7 @@ namespace Systems
             churn = {};
             frameCounter++;
 
-            uint terrainQueryIndex = world->Query(Components::Terrain::mask, 0, true);
-            auto& terrains = world->frameQueries[terrainQueryIndex];
+            World::EntityList terrains = world->Query(Components::Terrain::mask, 0, true);
             if (terrains.empty()) { ClearAll(); PublishChurn(); return; }
 
             HLSL::Camera camera;
