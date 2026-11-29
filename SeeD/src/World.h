@@ -885,9 +885,13 @@ public:
     struct LoadResult
     {
         std::vector<EntityBase> created;  // every entity freshly created by this load
-        EntityBase root = entityInvalid;  // the prefab root, resolved to its new entity (SavePrefab files only)
+        EntityBase root = entityInvalid;  // the prefab root, resolved to its new entity (SavePrefab files only); for an import, the file's root node
         bool imported = false;            // went through the asset importer, so `created` is not filled
     };
+
+    // Called at the end of every successful .seed Load (scene or streamed prefab), with what it created.
+    // Set by the AssetLibrary (World stays asset-agnostic): it rebuilds missing texture cache files there.
+    void (*afterLoad)(const LoadResult&) = nullptr;
 
     // .seed is the native snapshot; anything else (gltf/glb/fbx/...) is a source
     // asset for the importer.
@@ -1166,6 +1170,8 @@ public:
         }
 
         IOs::Log("World loaded from {} [{}]", name.c_str(), schemaMatches ? "schema fastpath" : "migration");
+        if (afterLoad)
+            afterLoad(result);
         return result;
     }
 

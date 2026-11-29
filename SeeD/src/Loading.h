@@ -1344,7 +1344,8 @@ public:
     {
     }
 
-    void Load(String path)
+    // Returns the entity made for the file's root node (entityInvalid if the import failed).
+    World::Entity Load(String path)
     {
         ZoneScoped;
 
@@ -1387,7 +1388,8 @@ public:
 
         if (!_scene)
         {
-            return;
+            IOs::Log("  import failed: {}", importer.GetErrorString());
+            return entityInvalid;
         }
 
         ai_real unitSize(0.0);
@@ -1408,7 +1410,7 @@ public:
         CreateAnimations(_scene);
         CreateMeshes(_scene);
         CreateMaterials(_scene);
-        CreateEntities(_scene, _scene->mRootNode);
+        World::Entity root = CreateEntities(_scene, _scene->mRootNode);
         CreateLights(_scene);
         CreateCameras(_scene);
 
@@ -1420,6 +1422,7 @@ public:
         nodeToEntity.clear();
 
         world.StructureChanged();
+        return root;
     }
 
     // entity created for each mesh-less node of the scene being imported (cleared per import)
@@ -3550,6 +3553,9 @@ public :
 };
 
 
+class AssetLibrary;
+extern AssetLibrary assetLibrary;
+
 // The asset library: the catalog, the loaders that bring each asset type in, and the loaded objects
 // themselves. Assets are requested with Get<T> and streamed in a few per frame (LoadAssets).
 class AssetLibrary : public AssetCatalog
@@ -3609,6 +3615,40 @@ public:
         textureLoader.On();
         shaderLoader.On();
         ommBaker.On();
+
+        world.afterLoad = [](const World::LoadResult& r) { assetLibrary.RestoreMissingTextures(r); };
+    }
+
+    // A loaded scene / prefab can reference textures whose Cache\<id>.tex is gone (fresh or wiped
+    // Cache, scene copied from another project). Get<Resource> only probes the cache, so rebuild
+    // them here from Source, by the file name the Texture entity carries: TextureLoader ids are
+    // hash(name), so Write(name) recreates exactly the id the scene already refers to.
+    // Synchronous: a one-time cost per missing texture, then the cache holds it.
+    void RestoreMissingTextures(const World::LoadResult& r)
+    {
+        ZoneScoped;
+#ifndef SEED_DEPLOY // a deployed game has no import sources
+        for (const EntityBase& eb : r.created)
+        {
+            World::Entity e = eb;
+            if (!e.IsValid() || !e.Has<Components::Texture>() || !e.Has<Components::Name>())
+                continue;
+            assetID id = e.Get<Components::Texture>().id;
+            String name = e.Get<Components::Name>().name;
+            if (id == assetID::Invalid || name.empty())
+                continue;
+            if (map.contains(id) || ProbeCache(id))
+                continue;
+            if (std::hash<std::string>{}(name) != id.hash)
+            {
+                IOs::Log("  texture '{}': no cache file and its id is not hash(name), cannot rebuild it from Source", name.c_str());
+                continue;
+            }
+            IOs::Log("  texture '{}': no cache file, importing it from Source", name.c_str());
+            if (textureLoader.Write(name) == assetID::Invalid)
+                IOs::Log("Fail to import texture {}", name.c_str());
+        }
+#endif
     }
 
     void Off()
@@ -3731,8 +3771,8 @@ public:
     {
         if (World::IsWorldFile(path))
             return world.Load(path);
-        sceneLoader.Load(path);
         World::LoadResult result;
+        result.root = sceneLoader.Load(path);
         result.imported = true;
         return result;
     }

@@ -1968,6 +1968,37 @@ World::Entity RCBuggyFirst(World* world)
     return world->First(Components::RCBuggy::mask);
 }
 
+// The name of a moving part's entity ("Front Left Wheel", "Rear Right Hub Carrier", ...). It is
+// also the VISUAL CONVENTION: a source file's node with this name (see RCBuggyVisual) is the mesh
+// group that rides on that part.
+String RCBuggyPartName(uint corner, uint part)
+{
+    static const char* cornerNames[4] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
+    static const char* partNames[10] = { "Wheel", "Lower Arm", "Caster Block", "Steering Block", "Camber Link", "Steering Link", "Shock Body", "Driveshaft", "Bellcrank", "Shock Shaft" };
+    if (corner > 3 || part > 9)
+        return "";
+    return String(cornerNames[corner]) + " " + (corner >= 2 && part == 2 ? "Hub Carrier" : partNames[part]);
+}
+
+// "Load visual...": dresses a car with the meshes of a source file (fbx / gltf ...), replacing the
+// previous ones. Convention for the file (Source\RC\B5WithShocks.fbx follows it):
+//   * one node per moving part, named exactly like the part entity (RCBuggyPartName, case
+//     ignored, Blender ".001" suffixes ignored), plus one node named "Chassis" for everything rigid;
+//     the legacy "RC|FL|3" / "RC|CH|chassis" names are accepted too;
+//   * everything below such a node rides on that part, whatever its sub-hierarchy;
+//   * meshes IN PLACE in the car's model frame as Blender sees it: front toward -Y, +X = the car's
+//     left, +Z up, origin on the ground of the design pose (the RCBuggyGeometry hardpoints),
+//     exported with Blender's default FBX axes. No re-pivoting needed;
+//   * a mesh under no recognised node is attached to the chassis and listed in the report.
+// Defined in Editor.h (needs the importer and the file browser).
+namespace RCBuggyVisual
+{
+    bool Load(World::Entity car, String path, String& report);
+    void Dialog(World::Entity car);         // file browser on the project's Source dir, then Load
+    inline String status;
+    inline String lastPath;
+}
+
 void RCBuggySetInput(World::Entity chassis, float throttle, float steering)
 {
     if (!chassis.IsValid() || !chassis.Has<Components::RCBuggy>())
@@ -3230,8 +3261,14 @@ public:
                 });
         }
         ImGui::SetItemTooltip("Apply a .rcsetup file to this car. Keys missing from the file keep their current\nvalues (a real-world sheet can leave out the hardpoints). Rebuilds the body.\nSave the world afterwards to keep it in the scene.");
+        ImGui::SameLine();
+        if (ImGui::Button("Load visual..."))
+            RCBuggyVisual::Dialog(car);
+        ImGui::SetItemTooltip("Import a car model (fbx, gltf ...) and hang its meshes on the moving parts, replacing\nthe current ones. Nodes are matched by name: \"Chassis\", \"Front Left Wheel\", \"Rear Right Hub Carrier\" ...\n(the part entities' names). Meshes in place, in the car's model frame.");
         if (!RCSetupFile::status.empty())
             ImGui::TextDisabled("%s", RCSetupFile::status.c_str());
+        if (!RCBuggyVisual::status.empty())
+            ImGui::TextWrapped("%s", RCBuggyVisual::status.c_str());
 
         float columnWidth = 330.0f;
         if (ImGui::BeginTable("rcsetup", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
@@ -3452,8 +3489,6 @@ void MakeRCBuggy(bool fourWD)
     chassis.Get<Components::RCBuggyGeometry>() = g;
 
     // Moving parts. Names follow the corner, so the hierarchy reads like the setup sheet.
-    const char* cornerNames[4] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
-    const char* partNames[10] = { "Wheel", "Lower Arm", "Caster Block", "Steering Block", "Camber Link", "Steering Link", "Shock Body", "Driveshaft", "Bellcrank", "Shock Shaft" };
     for (uint corner = 0; corner < 4; corner++)
     {
         bool front = corner < 2;
@@ -3463,7 +3498,7 @@ void MakeRCBuggy(bool fourWD)
                 continue;                                   // no kingpin, steering link or bellcrank at the rear
             if (front && part == 7 && !fourWD)
                 continue;                                   // 2WD: no front driveshafts
-            String name = String(cornerNames[corner]) + " " + (!front && part == 2 ? "Hub Carrier" : partNames[part]);
+            String name = RCBuggyPartName(corner, part);
 
             World::Entity e;
             e.Make(Components::Transform::mask | Components::Parent::mask | Components::RCBuggyPart::mask, name);

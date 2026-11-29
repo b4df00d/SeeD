@@ -2105,6 +2105,253 @@ std::vector<EntityBase> CollectHierarchy(World::Entity root)
     return order;
 }
 
+// ---- RC buggy "Load visual..." (declared in RCBuggy.h, convention documented there) ----------
+namespace RCBuggyVisual
+{
+    static const char* holderName = "RC Visual";   // chassis child holding the rigid meshes
+
+    // "Front Left Wheel" / "front left wheel.001" / legacy "RC|FL|0" -> corner + part; corner 4 = chassis.
+    static bool Classify(const char* rawName, uint& corner, uint& part)
+    {
+        std::string name = rawName;
+        size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos && dot + 1 < name.size()
+            && std::all_of(name.begin() + dot + 1, name.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            name.resize(dot);
+        while (!name.empty() && name.back() == ' ')
+            name.pop_back();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+
+        if (name.rfind("rc|", 0) == 0 && name.size() >= 6 && name[5] == '|')
+        {
+            static const char* codes[5] = { "fl", "fr", "rl", "rr", "ch" };
+            std::string code = name.substr(3, 2);
+            for (uint c = 0; c < 5; c++)
+                if (code == codes[c])
+                {
+                    corner = c;
+                    part = 0;
+                    if (c == 4)
+                        return true;
+                    int p = atoi(name.c_str() + 6);
+                    if (p < 0 || p > 9)
+                        return false;
+                    part = (uint)p;
+                    return true;
+                }
+            return false;
+        }
+
+        if (name == "chassis")
+        {
+            corner = 4;
+            part = 0;
+            return true;
+        }
+        for (uint c = 0; c < 4; c++)
+            for (uint p = 0; p < 10; p++)
+            {
+                std::string expected = RCBuggyPartName(c, p);
+                std::transform(expected.begin(), expected.end(), expected.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+                if (name == expected)
+                {
+                    corner = c;
+                    part = p;
+                    return true;
+                }
+            }
+        return false;
+    }
+
+    bool Load(World::Entity car, String path, String& report)
+    {
+        if (!car.IsValid() || !car.Has<Components::RCBuggy>())
+        {
+            report = "no RC buggy selected";
+            return false;
+        }
+
+        // the car's part entities + the previous visual
+        World::Entity parts[4][10];
+        World::Entity holder;
+        {
+            World::EntityList children = world.Query(Components::Parent::mask, 0, false);
+            for (uint i = 0; i < children.size(); i++)
+            {
+                World::Entity e = children[i].Get<Components::Entity>();
+                if (World::Entity(e.Get<Components::Parent>().entity) != car)
+                    continue;
+                if (e.Has<Components::RCBuggyPart>())
+                {
+                    auto& info = e.Get<Components::RCBuggyPart>();
+                    if (info.corner < 4 && info.part < 10)
+                        parts[info.corner][info.part] = e;
+                }
+                else if (e.Has<Components::Name>() && strcmp(e.Get<Components::Name>().name, holderName) == 0)
+                {
+                    holder = e;
+                }
+            }
+        }
+
+        World::Entity root = assetLibrary.LoadScene(path).root;
+        if (!root.IsValid())
+        {
+            report = std::format("could not import {} -- the log says why", path.c_str());
+            return false;
+        }
+
+        // previous visual: whatever hangs below the part entities, and the chassis holder
+        uint removed = 0;
+        for (uint c = 0; c < 4; c++)
+            for (uint p = 0; p < 10; p++)
+                if (parts[c][p].IsValid())
+                    for (auto& e : CollectHierarchy(parts[c][p]))
+                        if (World::Entity(e) != parts[c][p])
+                        {
+                            World::Entity(e).Release();
+                            removed++;
+                        }
+        if (holder.IsValid())
+            for (auto& e : CollectHierarchy(holder))
+            {
+                World::Entity(e).Release();
+                removed++;
+            }
+
+        holder.Make(Components::Transform::mask | Components::WorldMatrix::mask | Components::Parent::mask, holderName);
+        {
+            auto& t = holder.Get<Components::Transform>();
+            t.position = float3(0, 0, 0);
+            t.rotation = quaternion::identity();
+            t.scale = float3(1);
+            t.version = 0;
+            holder.Get<Components::Parent>().entity.Set(car);
+        }
+
+        // import tree, parent -> children
+        std::unordered_map<uint, std::vector<EntityBase>> childrenOf;
+        {
+            std::vector<EntityBase> tree = CollectHierarchy(root);
+            for (auto& e : tree)
+            {
+                World::Entity ent = e;
+                if (ent.Has<Components::Parent>())
+                    childrenOf[ent.Get<Components::Parent>().entity.id].push_back(e);
+            }
+        }
+
+        // Imported, the model faces -Z with +X on the car's left (Blender front -Y, default FBX
+        // axes); the model frame is +Z forward, +X right: half a turn about Y.
+        const float4x4 importToModel = float4x4(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1);
+
+        uint matched = 0, unmatchedMeshes = 0;
+        bool found[5][10] = {};
+        std::vector<String> notOnCar, unknown;
+        auto attach = [&](World::Entity node, World::Entity target)
+        {
+            float4x4 m = mul(ComputeWorldMatrix(node), importToModel);
+            float3 scale = float3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+            float3x3 basis = float3x3(m);
+            basis[0] = basis[0] / scale.x;
+            basis[1] = basis[1] / scale.y;
+            basis[2] = basis[2] / scale.z;
+            if (!node.Has<Components::Parent>())
+                node.Add(Components::Parent::mask);     // Add relocates: re-Get everything after
+            auto& t = node.Get<Components::Transform>();
+            t.position = m[3].xyz;
+            t.rotation = normalize(MatrixToQuaternion(basis));
+            t.scale = scale;
+            t.version++;
+            node.Get<Components::Parent>().entity.Set(target);
+        };
+
+        std::vector<EntityBase> stack = childrenOf[root.id];
+        while (!stack.empty())
+        {
+            World::Entity node = stack.back();
+            stack.pop_back();
+            const char* name = node.Has<Components::Name>() ? node.Get<Components::Name>().name : "";
+            uint corner, part;
+            if (Classify(name, corner, part))
+            {
+                World::Entity target = corner == 4 ? holder : parts[corner][part];
+                if (!target.IsValid())
+                {
+                    notOnCar.push_back(name);       // e.g. front driveshafts on a 2WD car: ride on the chassis
+                    target = holder;
+                }
+                attach(node, target);
+                found[corner][part] = true;
+                matched++;
+                continue;
+            }
+            if (node.Has<Components::Instance>())
+            {
+                if (unknown.size() < 8)
+                    unknown.push_back(name);
+                unmatchedMeshes++;
+                attach(node, holder);
+                continue;
+            }
+            for (auto& c : childrenOf[node.id])
+                stack.push_back(c);
+        }
+
+        // what is left of the import tree: the root and the unrecognised empty nodes
+        for (auto& e : CollectHierarchy(root))
+            World::Entity(e).Release();
+
+        std::vector<String> missing;
+        for (uint c = 0; c < 4; c++)
+            for (uint p = 0; p < 10; p++)
+                if (parts[c][p].IsValid() && !found[c][p])
+                    missing.push_back(RCBuggyPartName(c, p));
+        if (!found[4][0])
+            missing.push_back("Chassis");
+
+        auto join = [](const std::vector<String>& v)
+        {
+            String s;
+            for (auto& x : v)
+                s += (s.empty() ? "" : ", ") + x;
+            return s;
+        };
+        report = std::format("{}: {} part groups attached ({} old entities replaced).",
+            std::filesystem::path(path.c_str()).filename().string(), matched, removed);
+        if (!missing.empty())
+            report += std::format("\nNo node for: {}", join(missing).c_str());
+        if (!notOnCar.empty())
+            report += std::format("\nNot on this car, put on the chassis: {}", join(notOnCar).c_str());
+        if (unmatchedMeshes)
+            report += std::format("\n{} mesh(es) under no part node, put on the chassis: {}{}", unmatchedMeshes, join(unknown).c_str(), unmatchedMeshes > unknown.size() ? ", ..." : "");
+        IOs::Log("RC visual: {}", report.c_str());
+
+        world.StructureChanged();
+        editorState.dirtyHierarchy = true;
+        return true;
+    }
+
+    static World::Entity pendingCar;
+
+    void Dialog(World::Entity car)
+    {
+        pendingCar = car;
+        namespace fs = std::filesystem;
+        fs::path dir = lastPath.empty() ? fs::path(project.SourceDirAbs().c_str()) : fs::path(lastPath.c_str()).parent_path();
+        std::error_code ec;
+        if (lastPath.empty() && fs::is_directory(dir / "RC", ec))
+            dir /= "RC";
+        fileBrowserWindow.OpenLoad(dir.string(), { ".fbx", ".gltf", ".glb", ".obj" }, [](String path)
+            {
+                if (path.empty() || !pendingCar.IsValid())
+                    return;
+                lastPath = path;
+                Load(pendingCar, path, status);
+            });
+    }
+}
+
 // Same preset on root and every descendant that renders a mesh (has an Instance).
 void SetPhysicsPresetRecursive(World::Entity root, uint motionType, uint shapeType)
 {
@@ -2653,6 +2900,12 @@ namespace Components
     // RCBuggy: the setup sheet, plus derived numbers and the live state of the selected car.
     static void RCBuggyPropertyDraw(char* p)
     {
+        if (ImGui::Button("Load visual..."))
+            RCBuggyVisual::Dialog(RCBuggyChassisOf(editorState.selectedObject));
+        ImGui::SetItemTooltip("Import a car model (fbx, gltf ...) and hang its meshes on the moving parts, replacing\nthe current ones. Nodes are matched by name: \"Chassis\", \"Front Left Wheel\", \"Rear Right Hub Carrier\" ...\n(the part entities' names). Meshes in place, in the car's model frame.");
+        if (!RCBuggyVisual::status.empty())
+            ImGui::TextWrapped("%s", RCBuggyVisual::status.c_str());
+
         DefaultPropertyDraw(RCBuggy::mask, p);
 
         ImGui::Spacing();
