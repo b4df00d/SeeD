@@ -120,7 +120,6 @@ namespace Components
         float unsprungMassFront = 60.0f;    // g per corner: wheel, tire, hub, half the arm and shock
         float unsprungMassRear = 85.0f;
     };
-    static void RCBuggyPropertyDraw(char* p);
 
     // CAD hardpoints, metres, right side, chassis model frame (see the top of this file). Defaults
     // were measured off a Team Associated B5M model (BuggyRef.blend) -- an older car, same layout.
@@ -2192,61 +2191,6 @@ void RCBuggySim::Manager::Off()
     Shutdown();
     world.GetSystem<Physics>().physicsSystem.SetContactListener(nullptr);
     world.GetSystem<Physics>().shapeOverride = nullptr;
-}
-
-namespace Components
-{
-    static void RCBuggyPropertyDraw(char* p)
-    {
-        DefaultPropertyDraw(RCBuggy::mask, p);
-
-        ImGui::Spacing();
-        ImGui::SeparatorText("derived");
-
-        const RCBuggy& s = *(const RCBuggy*)p;
-        double pinion = s.pinion > 0 ? (double)s.pinion : 32.0;
-        double spur = s.spur > 0 ? (double)s.spur : 69.0;
-        double fdr = spur / pinion * (s.transmissionRatio > 0 ? s.transmissionRatio : 2.6);
-        double turns = s.motorTurns > 0 ? s.motorTurns : 17.5;
-        double kv = 38500.0 / turns * (1.0 + 0.006 * (isfinite(s.motorTiming) ? s.motorTiming : 0));
-        ImGui::Text("FDR %.2f, motor ~%.0f kV", fdr, kv);
-
-        World::Entity ent = editorState.selectedObject;
-        RCBuggySim::Runtime* rt = ent.IsValid() ? world.GetSystem<RCBuggySim::Manager>().Find(ent) : nullptr;
-        if (rt == nullptr || !rt->built)
-        {
-            ImGui::TextDisabled("no car built");
-            ImGui::SetItemTooltip("Needs Transform, a Dynamic RigidBody, a CollisionShape, RCBuggy and RCBuggyGeometry\non the same entity. The log says what failed.");
-            return;
-        }
-        const RCBuggySim::Params& P = rt->P;
-        double rollout = 2 * RCBuggySim::pi * P.end[1].radius / P.gearTotal * 1000.0;
-        double topSpeed = P.batteryVoltage * P.kvRad / P.gearTotal * P.end[1].radius * 3.6;
-        ImGui::Text("rollout %.1f mm/motor rev, no-load top speed %.0f km/h", rollout, topSpeed);
-        for (int end = 0; end < 2; end++)
-        {
-            const RCBuggySim::EndParams& E = P.end[end];
-            double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
-            double sprung = E.staticLoad / 9.81 - E.unsprungMass;
-            double freq = sprung > 0 ? sqrt(wheelRate / sprung) / (2 * RCBuggySim::pi) : 0;
-            double zeta = sprung > 0 ? E.dampLinear * E.motionRatio * E.motionRatio / (2 * sqrt(wheelRate * sprung)) : 0;
-            ImGui::Text("%s: camber link %.1f mm%s, motion ratio %.2f, preload %.1f N, %.1f Hz, damping %.2f",
-                end == 0 ? "front" : "rear", E.table.camberLinkLength * 1000.0,
-                end == 0 ? std::format(", steering link {:.1f} mm", E.table.tieRodLength * 1000.0).c_str() : "",
-                E.motionRatio, E.springForceStatic, freq, zeta);
-        }
-        ImGui::Text("full lock: inside %.1f deg, outside %.1f deg", P.end[0].table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -P.end[0].table.steerAtFullLock[1] * 180 / RCBuggySim::pi);
-
-        ImGui::SeparatorText("live");
-        ImGui::Text("%.1f km/h, motor %.0f rpm, %.0f A%s", rt->forwardSpeed * 3.6f, rt->motorRPM, rt->motorCurrent, rt->slipping ? ", slipper slipping" : "");
-        const char* names[4] = { "FL", "FR", "RL", "RR" };
-        for (int i = 0; i < 4; i++)
-        {
-            const RCBuggySim::Corner& c = rt->corner[i];
-            ImGui::Text("%s %s %5.1f N  travel %+5.1f mm  camber %+5.1f  slip %+5.2f / %+5.1f deg", names[i], c.contact ? "on " : "air",
-                c.load, c.travel, c.camber, c.slipRatio, c.slipAngle * 180.0f / 3.14159265f);
-        }
-    }
 }
 
 // =================================================================================================

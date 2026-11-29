@@ -988,8 +988,7 @@ public:
     // (Process -> Write -> AssetLibrary) so it gets meshlet-ized identically (8-bit meshlet indices,
     // SNORM16 quantized positions -- no new mesh format code). Grid is centered on the origin so the
     // quadtree (World.h Systems::TerrainStreaming) can position/scale instances of it directly.
-    // Called from the "Build Grid Mesh" editor button (Components::TerrainPropertyDraw, defined
-    // below) and re-running it replaces the terrain's Handle<Mesh>.
+    // Called from the "Build Grid Mesh" editor button (Components::TerrainPropertyDraw, Editor.h) and re-running it replaces the terrain's Handle<Mesh>.
     Components::Handle<Components::Mesh> BuildTerrainGridMesh(float spacing, float size)
     {
         ZoneScoped;
@@ -3221,7 +3220,7 @@ public :
     // One "#pragma <stage> <PublicName> <entry...> [defines]" line: how a .hlsl declares the
     // shader variations it holds. <PublicName> is what goes after '|' in a shader asset path
     // ("src\Shaders\mesh.hlsl|DefaultG"). Parse() below compiles from these, and the editor's
-    // shader picker (Components::ShaderPropertyDraw, UI.h) lists from them -- one reader for both,
+    // shader picker (Components::ShaderPropertyDraw, Editor.h) lists from them -- one reader for both,
     // so the picker can never offer a variation the compiler wouldn't find.
     struct Variation
     {

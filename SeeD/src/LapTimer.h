@@ -12,45 +12,21 @@ namespace Components
     // The origin sits on the floor: it is also where a car reset to this gate is put back.
     struct StartLine : ComponentBase<StartLine>
     {
-        float width = 4.0f;     // m, across the track (local X)
-        float height = 2.0f;    // m, above the entity origin (local Y)
-        float below = 0.5f;     // m, under the entity origin: a car's reference point can dip under the floor
+        float width = 4.0f;     // across the track (local X), centred on the entity. Metres, scale is ignored @drag(0.05, 0.1, 1000) @format(%.2f m)
+        float height = 2.0f;    // above the entity origin (local Y). Drive through along the entity's local +Z (the arrow) for a lap to count @drag(0.05, 0.1, 1000) @format(%.2f m)
+        float below = 0.5f;     // under the entity origin: a car whose reference point dips under the floor (suspension, landing a jump) still crosses @drag(0.01, 0, 100) @format(%.2f m)
     };
-    static void StartLinePropertyDraw(char* p)
-    {
-        StartLine* line = (StartLine*)p;
-        ImGui::DragFloat("width", &line->width, 0.05f, 0.1f, 1000.0f, "%.2f m");
-        ImGui::SetItemTooltip("Gate width across the track (local X), centred on the entity. Metres, scale is ignored.");
-        ImGui::DragFloat("height", &line->height, 0.05f, 0.1f, 1000.0f, "%.2f m");
-        ImGui::SetItemTooltip("Gate height above the entity origin (local Y). Metres, scale is ignored.\n"
-                              "Drive through it along the entity's local +Z (the arrow) for a lap to count.");
-        ImGui::DragFloat("below", &line->below, 0.01f, 0.0f, 100.0f, "%.2f m");
-        ImGui::SetItemTooltip("The gate also reaches this far under the entity origin (the floor), so a car whose\n"
-                              "reference point dips under it (suspension, landing a jump) still crosses it.");
-    }
 
     // A gate a lap must go through, in index order, between two crossings of the StartLine: a lap that
     // skipped one (a shortcut) does not count. Same shape as a StartLine. The track generator (Track.h)
     // places them every Track::checkpointSpacing metres. No checkpoint at all = only the start line counts.
     struct Checkpoint : ComponentBase<Checkpoint>
     {
-        uint index = 1;         // order along the lap, 1 = first after the start line
-        float width = 4.0f;     // m, across the track (local X)
-        float height = 2.0f;    // m, above the entity origin (local Y)
-        float below = 0.5f;     // m, under the entity origin (see StartLine::below)
+        uint index = 1;         // order along the lap, 1 = first after the start line @drag(0.1, 1, 10000)
+        float width = 4.0f;     // across the track (local X) @drag(0.05, 0.1, 1000) @format(%.2f m)
+        float height = 2.0f;    // above the entity origin (local Y) @drag(0.05, 0.1, 1000) @format(%.2f m)
+        float below = 0.5f;     // under the entity origin (see StartLine::below) @drag(0.01, 0, 100) @format(%.2f m)
     };
-    static void CheckpointPropertyDraw(char* p)
-    {
-        Checkpoint* cp = (Checkpoint*)p;
-        int index = (int)cp->index;
-        if (ImGui::DragInt("index", &index, 0.1f, 1, 10000))
-            cp->index = (uint)index;
-        ImGui::SetItemTooltip("Order along the lap: 1 is the first one after the start line.");
-        ImGui::DragFloat("width", &cp->width, 0.05f, 0.1f, 1000.0f, "%.2f m");
-        ImGui::DragFloat("height", &cp->height, 0.05f, 0.1f, 1000.0f, "%.2f m");
-        ImGui::DragFloat("below", &cp->below, 0.01f, 0.0f, 100.0f, "%.2f m");
-        ImGui::SetItemTooltip("The gate also reaches this far under the entity origin (the floor).");
-    }
 }
 
 // A start line or checkpoint gate in world space.

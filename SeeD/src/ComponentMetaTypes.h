@@ -68,6 +68,40 @@ struct MemberInfoParse
     String dataType;
     String dataTemplateType;
     String dataCount;
+    String comment;     // the field's trailing // comment, plus @tags from comment-only lines just above it
+};
+
+// How DefaultPropertyDraw shows one member, from tags in the field's comment:
+//     float density = 0.05f; // extinction at the center, 1/m @drag(0.001, 0, 100) @log @format(%.4f)
+// The comment text left once the tags are taken out is the member's tooltip. A comment-only line
+// holding tags applies them to the next field (handy for @group). Tags:
+//   @range(lo, hi)          slider (scalars), clamped drag (vectors)
+//   @drag(speed[, lo, hi])  drag with that speed, clamped when lo/hi are given
+//   @log  @format(fmt)      logarithmic, display format ("%.2f m")
+//   @color  @hdr            float3/float4 color picker; @hdr: unclamped float color
+//   @enum(a, b, c)          combo, the value is the index (int, uint and enum fields)
+//   @values(64, 128, 256)   combo of those integer values
+//   @group(Name[, closed])  collapsing header; this member and the next ones until another @group.
+//                           A group named again later gets those members too. @group() = no group
+//   @showIf(cond)  @enableIf(cond)   cond: member, !member, member==N, member!=N (same component)
+//   @hidden                 not drawn
+//   @text                   char array as an input text
+//   @overrides              uint bit mask: every member after it gets a checkbox driving its bit
+//                           (bit i = i-th member after it), and is only editable when set
+//   @tooltip(text)          tooltip, for a comment-only line (a trailing comment is one already)
+struct MemberUI
+{
+    String tooltip;
+    String group;
+    bool groupSet = false;      // this member names a group (else it inherits the previous member's)
+    bool groupClosed = false;
+    bool hasRange = false, hasDrag = false;
+    float lo = 0.0f, hi = 0.0f, speed = 1.0f;
+    bool log = false, color = false, hdr = false, hidden = false, text = false, overrides = false;
+    String format;
+    std::vector<String> enumNames;
+    std::vector<int> values;
+    String showIf, enableIf;
 };
 struct ComponentInfoParse
 {
@@ -84,6 +118,8 @@ struct MemberInfo
     int dataCount;
     int offset;
     int size;   // exact byte span of the member (the WHOLE array for array members)
+    const char* comment = "";   // tooltip + @tags, parsed into ui on first draw (ParseMemberUI)
+    MemberUI ui;
 };
 struct ComponentInfo
 {
@@ -92,18 +128,139 @@ struct ComponentInfo
     void (*PropertyDraw)(char*);
     uint align;        // alignof the component struct, to tell real tail padding from a missing field
     std::vector<MemberInfo> members;
+    bool uiParsed = false;  // members[].ui filled (ParseComponentUI)
 };
+
+// "a, b(c, d), e" -> { "a", "b(c, d)", "e" }: splits on commas outside parentheses, trims.
+static std::vector<String> MetaSplitArgs(const String& args)
+{
+    std::vector<String> out;
+    String cur;
+    int depth = 0;
+    for (char c : args)
+    {
+        if (c == '(') depth++;
+        else if (c == ')') depth--;
+        if (c == ',' && depth == 0)
+        {
+            out.push_back(cur);
+            cur = String("");
+            continue;
+        }
+        cur += c;
+    }
+    out.push_back(cur);
+    for (auto& s : out)
+    {
+        size_t a = s.find_first_not_of(" \t");
+        size_t b = s.find_last_not_of(" \t");
+        s = (a == String::npos) ? String("") : String(s.substr(a, b - a + 1));
+    }
+    return out;
+}
+
+// Splits a member comment into its @tags and the remaining text (the tooltip). See MemberUI.
+static MemberUI ParseMemberUI(const char* comment)
+{
+    MemberUI ui;
+    String text;
+    String c = comment ? String(comment) : String("");
+    size_t i = 0;
+    while (i < c.size())
+    {
+        bool tagStart = c[i] == '@' && i + 1 < c.size() && isalpha((unsigned char)c[i + 1]) && (i == 0 || c[i - 1] == ' ' || c[i - 1] == '\t');
+        if (!tagStart)
+        {
+            text += c[i++];
+            continue;
+        }
+        size_t nameEnd = i + 1;
+        while (nameEnd < c.size() && isalnum((unsigned char)c[nameEnd])) nameEnd++;
+        String name = String(c.substr(i + 1, nameEnd - i - 1));
+        String args;
+        bool hasArgs = false;
+        i = nameEnd;
+        if (i < c.size() && c[i] == '(')
+        {
+            int depth = 0;
+            size_t start = i + 1;
+            for (; i < c.size(); i++)
+            {
+                if (c[i] == '(') depth++;
+                else if (c[i] == ')' && --depth == 0) break;
+            }
+            args = String(c.substr(start, i - start));
+            hasArgs = true;
+            if (i < c.size()) i++;  // the closing ')'
+        }
+        std::vector<String> a = hasArgs ? MetaSplitArgs(args) : std::vector<String>{};
+        auto num = [&](uint k) { return k < a.size() ? (float)atof(a[k].c_str()) : 0.0f; };
+
+        if (name == "range" && a.size() >= 2) { ui.hasRange = true; ui.lo = num(0); ui.hi = num(1); }
+        else if (name == "drag" && a.size() >= 1)
+        {
+            ui.hasDrag = true;
+            ui.speed = num(0);
+            if (a.size() >= 3) { ui.hasRange = true; ui.lo = num(1); ui.hi = num(2); }
+        }
+        else if (name == "log") ui.log = true;
+        else if (name == "format") ui.format = args;
+        else if (name == "color") ui.color = true;
+        else if (name == "hdr") { ui.color = true; ui.hdr = true; }
+        else if (name == "enum") ui.enumNames = a;
+        else if (name == "values") { for (auto& v : a) ui.values.push_back(atoi(v.c_str())); }
+        else if (name == "group")
+        {
+            ui.groupSet = true;
+            ui.group = a.empty() ? String("") : a[0];
+            ui.groupClosed = a.size() >= 2 && a[1] == "closed";
+        }
+        else if (name == "showIf") ui.showIf = args;
+        else if (name == "enableIf") ui.enableIf = args;
+        else if (name == "hidden") ui.hidden = true;
+        else if (name == "text") ui.text = true;
+        else if (name == "overrides") ui.overrides = true;
+        else if (name == "tooltip") ui.tooltip = args;
+        else text += String("@" + name + (hasArgs ? String("(" + args + ")") : String("")));  // not a tag: keep it as text
+    }
+    size_t a = text.find_first_not_of(" \t");
+    size_t b = text.find_last_not_of(" \t");
+    String trimmed = (a == String::npos) ? String("") : String(text.substr(a, b - a + 1));
+    if (!trimmed.empty())
+        ui.tooltip = ui.tooltip.empty() ? trimmed : String(ui.tooltip + "\n" + trimmed);
+    return ui;
+}
+
+// Fills members[].ui once: tags, then the group each member falls in (inherited from the previous
+// member until one names another).
+static void ParseComponentUI(ComponentInfo& cmp)
+{
+    if (cmp.uiParsed)
+        return;
+    String group;
+    bool closed = false;
+    for (auto& m : cmp.members)
+    {
+        m.ui = ParseMemberUI(m.comment);
+        if (m.ui.groupSet)
+        {
+            group = m.ui.group;
+            closed = m.ui.groupClosed;
+        }
+        m.ui.group = group;
+        m.ui.groupClosed = closed;
+    }
+    cmp.uiParsed = true;
+}
 std::vector<ComponentInfo> knownComponents;
 
 // Autogenerated in ComponentMetaData.h, which Main.cpp includes after the last engine header (it
 // needs every component declared). Forward-declared so the callers that come before it compile.
 void InitKnownComponents();
 
-// Draws every reflected member of a component via the metadata above -- the same rendering the
-// property window falls back to when a component has no custom PropertyDraw. Defined in UI.h
-// (needs AssetLibrary/fileBrowserWindow); forward-declared here so a custom PropertyDraw (e.g.
-// Instance's, in World.h) can call it to get the default rendering alongside its own controls.
-void DefaultPropertyDraw(Components::Mask mask, char* data);
+// The property window draws a component with DefaultPropertyDraw (Editor.h), from the members' tags
+// (MemberUI above), unless it has a custom "<Name>PropertyDraw(char*)" -- those live in Editor.h too,
+// after every system, and usually call DefaultPropertyDraw for the fields around their own buttons.
 
 // ============================================================================
 // Generator
@@ -132,7 +289,7 @@ static bool MetaStartsWith(const String& s, const char* prefix)
 // Blanks out comments and string/char literal CONTENTS in one line. blockComment carries the
 // /* */ state across lines. Doing literals in the same pass matters twice: a "//" inside a string
 // must not start a comment, and a brace inside a literal must not move the struct brace depth.
-static String MetaClean(const String& line, bool& blockComment)
+static String MetaClean(const String& line, bool& blockComment, String* comment = nullptr)
 {
     String out;
     for (size_t i = 0; i < line.size(); i++)
@@ -145,7 +302,11 @@ static String MetaClean(const String& line, bool& blockComment)
             continue;
         }
         if (c == '/' && next == '/')
+        {
+            if (comment)
+                *comment = String(line.substr(i + 2));
             break;
+        }
         if (c == '/' && next == '*') { blockComment = true; i++; continue; }
         if (c == '"' || c == '\'')
         {
@@ -204,6 +365,32 @@ static String MetaPropertyDrawTarget(const String& line)
     if (funcName.size() <= suffix.size() || funcName.compare(funcName.size() - suffix.size(), suffix.size(), suffix) != 0)
         return String("");
     return String(funcName.substr(0, funcName.size() - suffix.size()));
+}
+
+// " @group(Fog) @log" out of "local fog, 1/m @group(Fog) @log": the @tags of a comment, text dropped.
+static String MetaExtractTags(const String& comment)
+{
+    String out;
+    for (size_t i = 0; i < comment.size(); i++)
+    {
+        if (comment[i] != '@' || i + 1 >= comment.size() || !isalpha((unsigned char)comment[i + 1]) ||
+            (i > 0 && comment[i - 1] != ' ' && comment[i - 1] != '\t'))
+            continue;
+        size_t end = i + 1;
+        while (end < comment.size() && isalnum((unsigned char)comment[end])) end++;
+        if (end < comment.size() && comment[end] == '(')
+        {
+            int depth = 0;
+            for (; end < comment.size(); end++)
+            {
+                if (comment[end] == '(') depth++;
+                else if (comment[end] == ')' && --depth == 0) { end++; break; }
+            }
+        }
+        out += " " + String(comment.substr(i, end - i));
+        i = end - 1;
+    }
+    return out;
 }
 
 enum class MetaFieldParse
@@ -361,9 +548,11 @@ uint ParseHeaderComponents(String path, std::vector<ComponentInfoParse>& cmpInfo
     bool blockComment = false;
     String currentNamespace;
     String rawLine;
+    String comment;
     while (getline(fin, rawLine))
     {
-        String line = MetaClean(rawLine, blockComment);
+        comment = String("");
+        String line = MetaClean(rawLine, blockComment, &comment);
 
         String ns = MetaNamespaceOpened(line);
         if (!ns.empty())
@@ -402,6 +591,7 @@ uint ParseHeaderComponents(String path, std::vector<ComponentInfoParse>& cmpInfo
             uint depth = 0;
             bool entered = false;
             uint guard = 0;
+            String pendingTags; // @tags from comment-only lines, for the next field
             while (true)
             {
                 uint depthBefore = depth;
@@ -418,7 +608,13 @@ uint ParseHeaderComponents(String path, std::vector<ComponentInfoParse>& cmpInfo
                     String reason;
                     MetaFieldParse res = MetaParseField(line, info, reason);
                     if (res == MetaFieldParse::field)
+                    {
+                        info.comment = MetaTrim(pendingTags + " " + comment);
+                        pendingTags = String("");
                         cmpInfo.members.push_back(info);
+                    }
+                    else if (MetaTrim(line).empty())
+                        pendingTags += MetaExtractTags(comment);  // a comment-only line: its tags (not its text) go to the next field
                     else if (res == MetaFieldParse::unsupported)
                         IOs::Log("Component metadata: {}.{} ({}) skipped -- {}", cmpName.c_str(), MetaTrim(line).c_str(), fileName.c_str(), reason.c_str());
                 }
@@ -432,7 +628,8 @@ uint ParseHeaderComponents(String path, std::vector<ComponentInfoParse>& cmpInfo
                 }
                 if (!getline(fin, rawLine))
                     break;
-                line = MetaClean(rawLine, blockComment);
+                comment = String("");
+                line = MetaClean(rawLine, blockComment, &comment);
             }
         }
         else if (currentNamespace == "Components")
@@ -459,8 +656,22 @@ String FormatMetaData(ComponentInfoParse& cmpInfo)
     for (uint i = 0; i < cmpInfo.members.size(); i++)
     {
         auto& m = cmpInfo.members[i];
-        out += std::format("\t\t\t{{ \"{0}\", PropertyTypes::_{1}, {2}, {3}, offsetof(Components::{4}, {0}), sizeof(Components::{4}::{0}) }},\n",
-            m.name.c_str(), m.dataType.c_str(), m.dataTemplateType.c_str(), m.dataCount.c_str(), cmpInfo.name.c_str());
+        // The comment (tooltip + @tags) as a C string literal, only when there is one.
+        String comment;
+        if (!m.comment.empty())
+        {
+            comment = ", \"";
+            for (char c : m.comment)
+            {
+                if (c == '"' || c == '\\')
+                    comment += '\\';
+                if (c != '\t' && c != '\r')
+                    comment += c;
+            }
+            comment += "\"";
+        }
+        out += std::format("\t\t\t{{ \"{0}\", PropertyTypes::_{1}, {2}, {3}, offsetof(Components::{4}, {0}), sizeof(Components::{4}::{0}){5} }},\n",
+            m.name.c_str(), m.dataType.c_str(), m.dataTemplateType.c_str(), m.dataCount.c_str(), cmpInfo.name.c_str(), comment.c_str());
     }
 
     out += "\t\t}\n \t}";

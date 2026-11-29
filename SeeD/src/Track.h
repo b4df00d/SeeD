@@ -29,68 +29,68 @@ namespace Components
     struct Track : ComponentBase<Track>
     {
         // ---- centerline: the clicked points, track local XZ, metres
-        uint pointCount = 0;
-        float pointX[TRACK_MAX_POINTS] = {};
-        float pointZ[TRACK_MAX_POINTS] = {};
-        float pointWidth[TRACK_MAX_POINTS] = {};     // road width multiplier at that point, 1 = trackWidth
+        uint pointCount = 0; // @hidden
+        float pointX[TRACK_MAX_POINTS] = {}; // @hidden
+        float pointZ[TRACK_MAX_POINTS] = {}; // @hidden
+        float pointWidth[TRACK_MAX_POINTS] = {};     // road width multiplier at that point, 1 = trackWidth @hidden
         bool closed = false;                            // loops back to the first point (left open while drawing)
-        // ---- road
-        float trackWidth = 2.0f;
+        // ---- road @group(Road)
+        float trackWidth = 2.0f; // @drag(0.01, 0.3, 20) @format(%.2f m)
         bool autoCorners = true;                       // round every clicked corner so the road never folds
-        float cornerRadius = 1.0f;                     // min centerline radius, raised to half width + border + clearance
-        float step = 0.25f;                             // sample step along the centerline
-        float roadHeight = 0.002f;                       // road surface above the floor
-        float uvTile = 1.0f;                           // metres per UV tile
-        float sectionLength = 10.0f;                    // road / border meshes are cut every sectionLength metres
-        // ---- borders and walls
-        uint borderType = 0;                        // 0 batten, 1 rope, 2 none
-        float borderWidth = 0.05f;
-        float borderHeight = 0.05f;
-        uint wallMode = 1;                          // 0 follow the road edges, 1 shared cells (flood fill)
-        float wallDistance = 0.5f;                     // shared cells: max free space between road edge and wall
-        float wallAngle = 120.0f;                        // shared cells: degrees, bends turning more get a divider wall
-        float wallResolution = 0.03f;                   // shared cells: flood fill grid cell size
-        uint wallSmooth = 4;                        // shared cells: smoothing passes on the wall lines
-        float clearance = 0.05f;                        // extra gap required between neighbouring sections
-        // ---- curbs
+        float cornerRadius = 1.0f;                     // min centerline radius, raised to half width + border + clearance @drag(0.01, 0.1, 50) @format(%.2f m)
+        float step = 0.25f;                             // sample step along the centerline @drag(0.005, 0.05, 2) @format(%.3f m)
+        float roadHeight = 0.002f;                       // road surface above the floor @drag(0.0005, 0, 0.1) @format(%.4f m)
+        float uvTile = 1.0f;                           // metres per UV tile @drag(0.01, 0.01, 20) @format(%.2f m)
+        float sectionLength = 10.0f;                    // road / border meshes are cut every sectionLength metres @drag(0.1, 1, 100) @format(%.1f m)
+        // ---- borders and walls @group(Borders and walls)
+        uint borderType = 0;                        // @enum(Batten, Rope, None)
+        float borderWidth = 0.05f; // @drag(0.001, 0.005, 1) @format(%.3f m)
+        float borderHeight = 0.05f; // @drag(0.001, 0.005, 1) @format(%.3f m)
+        uint wallMode = 1;                          // Follow road: a border on both road edges. Shared cells: flood fill around the track, walls on the outer limit and shared walls where different parts of the track meet @enum(Follow road, Shared cells)
+        float wallDistance = 0.5f;                     // shared cells: max free space between road edge and wall @drag(0.01, 0, 10) @format(%.2f m) @showIf(wallMode==1)
+        float wallAngle = 120.0f;                        // shared cells: degrees, bends turning more get a divider wall @drag(0.5, 60, 179) @format(%.1f deg) @showIf(wallMode==1)
+        float wallResolution = 0.03f;                   // shared cells: flood fill grid cell size @drag(0.001, 0.005, 0.25) @format(%.3f m) @showIf(wallMode==1)
+        uint wallSmooth = 4;                        // shared cells: smoothing passes on the wall lines @range(0, 50) @showIf(wallMode==1)
+        float clearance = 0.05f;                        // extra gap required between neighbouring sections @drag(0.005, 0, 2) @format(%.3f m)
+        // ---- curbs @group(Curbs, closed)
         bool curbs = true;
-        uint curbStyle = 1;                         // 0 red/white stripes, 1 marker discs
-        float curbRadius = 2.5f;                       // corners tighter than this get an inner curb
-        float curbWidth = 0.25f;
-        float curbHeight = 0.012f;
-        float curbExtend = 0.4f;
-        float curbStripe = 0.25f;
-        float discDiameter = 0.25f;
-        float discHeight = 0.018f;
-        float discTopDiameter = 0.025f;
-        float discGap = 0.0f;
-        float discOffset = 0.0f;
-        uint discSegments = 16;
-        // ---- floor, start line, physics
+        uint curbStyle = 1;                         // @enum(Red/white stripes, Marker discs)
+        float curbRadius = 2.5f;                       // corners tighter than this get an inner curb @drag(0.01, 0.2, 50) @format(%.2f m)
+        float curbWidth = 0.25f; // @drag(0.005, 0.02, 2) @format(%.3f m) @showIf(curbStyle==0)
+        float curbHeight = 0.012f; // @drag(0.001, 0.001, 0.2) @format(%.3f m) @showIf(curbStyle==0)
+        float curbExtend = 0.4f; // @drag(0.01, 0, 10) @format(%.2f m)
+        float curbStripe = 0.25f; // @drag(0.005, 0.02, 2) @format(%.3f m) @showIf(curbStyle==0)
+        float discDiameter = 0.25f; // @drag(0.005, 0.05, 2) @format(%.3f m) @showIf(curbStyle==1)
+        float discHeight = 0.018f; // @drag(0.001, 0.002, 0.2) @format(%.3f m) @showIf(curbStyle==1)
+        float discTopDiameter = 0.025f; // @drag(0.001, 0.002, 0.5) @format(%.3f m) @showIf(curbStyle==1)
+        float discGap = 0.0f; // edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping) @drag(0.005, -0.5, 1) @format(%.3f m) @showIf(curbStyle==1)
+        float discOffset = 0.0f; // outer disc edge relative to the inner track limit (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==1)
+        uint discSegments = 16; // @range(6, 64) @showIf(curbStyle==1)
+        // ---- floor, start line, physics @group(Floor and physics, closed)
         bool floorCarpet = true;
-        float floorMargin = 1.0f;
-        bool startLine = true;
+        float floorMargin = 1.0f; // @drag(0.05, 0, 50) @format(%.2f m)
+        bool startLine = true; // a white line at the first point, and the lap timer's gate
         bool colliders = true;
-        float friction = 0.2f;
+        float friction = 0.2f; // @drag(0.01, 0, 2) @format(%.2f)
         // ---- jumps, placed along the centerline
-        uint jumpCount = 0;
-        float jumpDistance[TRACK_MAX_JUMPS] = {};    // metres along the centerline from the first point
-        float jumpOffset[TRACK_MAX_JUMPS] = {};      // metres to the left of the centerline
-        uint jumpType[TRACK_MAX_JUMPS] = {};         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps
-        float jumpWidth[TRACK_MAX_JUMPS] = {};       // 0 = the road width at that point
-        float jumpHeight[TRACK_MAX_JUMPS] = {};
-        float jumpUpLength[TRACK_MAX_JUMPS] = {};
-        float jumpTopLength[TRACK_MAX_JUMPS] = {};
-        float jumpDownLength[TRACK_MAX_JUMPS] = {};
-        float jumpGap[TRACK_MAX_JUMPS] = {};
-        float jumpBumpLength[TRACK_MAX_JUMPS] = {};
-        uint jumpBumpCount[TRACK_MAX_JUMPS] = {};    // whoops: bumps, steps: risers
-        uint jumpSegments[TRACK_MAX_JUMPS] = {};
-        bool jumpSmooth[TRACK_MAX_JUMPS] = {};
-        bool jumpReverse[TRACK_MAX_JUMPS] = {};
-        bool jumpTape[TRACK_MAX_JUMPS] = {};
-        float jumpTapeWidth[TRACK_MAX_JUMPS] = {};
-        // ---- materials
+        uint jumpCount = 0; // @hidden
+        float jumpDistance[TRACK_MAX_JUMPS] = {};    // metres along the centerline from the first point @hidden
+        float jumpOffset[TRACK_MAX_JUMPS] = {};      // metres to the left of the centerline @hidden
+        uint jumpType[TRACK_MAX_JUMPS] = {};         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps @hidden
+        float jumpWidth[TRACK_MAX_JUMPS] = {};       // 0 = the road width at that point @hidden
+        float jumpHeight[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpUpLength[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpTopLength[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpDownLength[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpGap[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpBumpLength[TRACK_MAX_JUMPS] = {}; // @hidden
+        uint jumpBumpCount[TRACK_MAX_JUMPS] = {};    // whoops: bumps, steps: risers @hidden
+        uint jumpSegments[TRACK_MAX_JUMPS] = {}; // @hidden
+        bool jumpSmooth[TRACK_MAX_JUMPS] = {}; // @hidden
+        bool jumpReverse[TRACK_MAX_JUMPS] = {}; // @hidden
+        bool jumpTape[TRACK_MAX_JUMPS] = {}; // @hidden
+        float jumpTapeWidth[TRACK_MAX_JUMPS] = {}; // @hidden
+        // ---- materials @group(Materials, closed)
         Handle<Material> roadMaterial;
         Handle<Material> floorMaterial;
         Handle<Material> borderMaterial;
@@ -100,17 +100,17 @@ namespace Components
         Handle<Material> discMaterial;
         Handle<Material> tapeMaterial;
         // ---- names the generated mesh assets (Track<id>_<piece>), made unique per track by the builder
-        uint trackId = 0;
+        uint trackId = 0; // @hidden
         // ---- lap checkpoints (Components::Checkpoint gates, LapTimer.h), every checkpointSpacing metres
-        bool checkpoints = true;
-        float checkpointSpacing = 10.0f;
+        bool checkpoints = true; // checkpoint gates along the track: a lap only counts when the car went through all of them, in order @group(Floor and physics)
+        float checkpointSpacing = 10.0f; // @drag(0.1, 1, 1000) @format(%.1f m)
         // ---- reference image under the 2D editor (a photo / plan of the real track), track local XZ
-        Handle<Texture> referenceImage;
-        float referenceX = 0.0f;                       // image centre
-        float referenceZ = 0.0f;
-        float referenceSize = 30.0f;                    // image width, metres
-        float referenceRotation = 0.0f;                // degrees
-        float referenceOpacity = 0.5f;
+        Handle<Texture> referenceImage; // @hidden
+        float referenceX = 0.0f;                       // image centre @hidden
+        float referenceZ = 0.0f; // @hidden
+        float referenceSize = 30.0f;                    // image width, metres @hidden
+        float referenceRotation = 0.0f;                // degrees @hidden
+        float referenceOpacity = 0.5f; // @hidden
 
         // The add-on's defaults, except marker discs, shared cell walls and a 1 m corner radius.
         // No points, no materials: MakeTrack (below) creates those.
@@ -149,33 +149,33 @@ namespace Components
     // length, Z = hall width, Y up. Everything generated is transient, like the track's pieces.
     struct Gym : ComponentBase<Gym>
     {
-        float length = 28.0f;
-        float width = 16.0f;
-        float height = 7.0f;
-        float wallThickness = 0.25f;
-        uint windowSide = 0;                        // 0 +Z wall, 1 -Z wall, 2 both, 3 none
-        float windowBottom = 4.8f;
-        float windowTop = 6.7f;
-        float paneWidth = 2.2f;
-        bool lines = true;                             // handball / basketball / volleyball / badminton court lines
-        float lineWidth = 0.05f;
+        float length = 28.0f; // along the gym's local X @group(Hall) @drag(0.05, 4, 200) @format(%.2f m)
+        float width = 16.0f; // along the gym's local Z @drag(0.05, 4, 200) @format(%.2f m)
+        float height = 7.0f; // @drag(0.05, 2.5, 50) @format(%.2f m)
+        float wallThickness = 0.25f; // @drag(0.01, 0.02, 2) @format(%.2f m)
+        uint windowSide = 0;                        // @enum(+Z wall, -Z wall, Both, None)
+        float windowBottom = 4.8f; // @drag(0.05, 0.2, 50) @format(%.2f m)
+        float windowTop = 6.7f; // @drag(0.05, 0.5, 50) @format(%.2f m)
+        float paneWidth = 2.2f; // @drag(0.05, 0.5, 20) @format(%.2f m)
+        bool lines = true;                             // handball / basketball / volleyball / badminton court lines @group(Equipment)
+        float lineWidth = 0.05f; // @drag(0.001, 0.01, 0.5) @format(%.3f m)
         bool hoops = true;                             // basketball hoops on the end walls
         bool sideHoops = true;                         // and on the long walls
         bool benches = true;
-        uint benchesPerWall = 4;
-        bool doors = true;
-        bool handballGoals = true;
-        bool ceiling = true;                           // ceiling, beams and light fixtures
-        float beamSpacing = 4.0f;
+        uint benchesPerWall = 4; // @range(0, 20)
+        bool doors = true; // @group(Hall)
+        bool handballGoals = true; // @group(Equipment)
+        bool ceiling = true;                           // ceiling, beams and light fixtures @group(Ceiling and lights)
+        float beamSpacing = 4.0f; // @drag(0.05, 1, 50) @format(%.2f m)
         bool lamps = true;                             // a point light under every fixture
-        float lampPower = 300.0f;                        // watts (radiant power, Light::color.w)
+        float lampPower = 300.0f;                        // watts (radiant power, Light::color.w) @drag(1, 0, 100000) @format(%.0f W)
         bool sun = false;                               // a directional light through the windows: the FIRST directional light also drives the sky
-        float sunStrength = 5.0f;
-        float sunElevation = 35.0f;                     // degrees
-        float sunAzimuth = 30.0f;                       // degrees, along the window wall (0 = straight in)
-        bool colliders = true;
-        uint gymId = 0;
-        Handle<Material> floorMaterial;
+        float sunStrength = 5.0f; // @drag(0.05, 0, 1000) @format(%.2f)
+        float sunElevation = 35.0f;                     // degrees @drag(0.25, 1, 89) @format(%.1f deg)
+        float sunAzimuth = 30.0f;                       // degrees, along the window wall (0 = straight in) @drag(0.25, -80, 80) @format(%.1f deg)
+        bool colliders = true; // @group(Hall)
+        uint gymId = 0; // @hidden
+        Handle<Material> floorMaterial; // @group(Materials, closed)
         Handle<Material> wallMaterial;
         Handle<Material> ceilingMaterial;
         Handle<Material> beamMaterial;
@@ -194,10 +194,6 @@ namespace Components
         Handle<Material> lightMaterial;
     };
 
-    static void GymPropertyDraw(char* p);
-
-    // Defined at the end of this file (needs the editor window).
-    static void TrackPropertyDraw(char* p);
 }
 
 // =================================================================================================
@@ -4043,148 +4039,6 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
 }
 
 // =================================================================================================
-//  Property window
-// =================================================================================================
-namespace Components
-{
-    static void TrackPropertyDraw(char* p)
-    {
-        Track& t = *(Track*)p;
-        World::Entity ent = editorState.selectedObject;
-        bool isSelected = ent.IsValid() && ent.Has<Track>() && &ent.Get<Track>() == &t;
-
-        if (isSelected)
-        {
-            if (ImGui::Button("Open track editor"))
-                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
-            ImGui::SameLine();
-            if (ImGui::Button("Rebuild"))
-                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
-            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build)
-                ImGui::TextDisabled("%s", rec->build->message.c_str());
-        }
-        ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
-        ImGui::Checkbox("closed loop", &t.closed);
-
-        auto combo = [](const char* label, uint& v, const char* items)
-        {
-            int i = (int)v;
-            if (ImGui::Combo(label, &i, items))
-                v = (uint)i;
-        };
-
-        if (ImGui::CollapsingHeader("Road", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            ImGui::DragFloat("track width", &t.trackWidth, 0.01f, 0.3f, 20.0f, "%.2f m");
-            ImGui::Checkbox("auto round corners", &t.autoCorners);
-            ImGui::SetItemTooltip("Round every clicked corner (hairpins included) with an arc large enough that the road never folds.");
-            ImGui::DragFloat("min corner radius", &t.cornerRadius, 0.01f, 0.1f, 50.0f, "%.2f m");
-            ImGui::SetItemTooltip("Centerline radius of the corners, raised to half width + border + clearance when smaller.");
-            ImGui::DragFloat("sample step", &t.step, 0.005f, 0.05f, 2.0f, "%.3f m");
-            ImGui::DragFloat("road height", &t.roadHeight, 0.0005f, 0.0f, 0.1f, "%.4f m");
-            ImGui::DragFloat("UV tile", &t.uvTile, 0.01f, 0.01f, 20.0f, "%.2f m");
-            ImGui::DragFloat("section length", &t.sectionLength, 0.1f, 1.0f, 100.0f, "%.1f m");
-            ImGui::SetItemTooltip("Road and border meshes are cut every this many metres.");
-        }
-        if (ImGui::CollapsingHeader("Borders and walls", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            combo("border", t.borderType, "Batten\0Rope\0None\0");
-            ImGui::DragFloat("border width", &t.borderWidth, 0.001f, 0.005f, 1.0f, "%.3f m");
-            ImGui::DragFloat("border height", &t.borderHeight, 0.001f, 0.005f, 1.0f, "%.3f m");
-            combo("walls", t.wallMode, "Follow road\0Shared cells\0");
-            ImGui::SetItemTooltip("Follow road: a border on both road edges.\nShared cells: flood fill around the track, walls on the outer limit and shared walls where different parts of the track meet.");
-            if (t.wallMode == TrackGen::wallCells)
-            {
-                ImGui::DragFloat("wall distance", &t.wallDistance, 0.01f, 0.0f, 10.0f, "%.2f m");
-                ImGui::SetItemTooltip("Maximum free space between the road edge and a wall. Shared walls sit half-way where parts are closer.");
-                ImGui::DragFloat("divider angle", &t.wallAngle, 0.5f, 60.0f, 179.0f, "%.1f deg");
-                ImGui::SetItemTooltip("Inside a bend turning more than this, the two legs get a divider wall up to the centre of the bend.");
-                ImGui::DragFloat("wall resolution", &t.wallResolution, 0.001f, 0.005f, 0.25f, "%.3f m");
-                int smooth = (int)t.wallSmooth;
-                if (ImGui::SliderInt("wall smoothing", &smooth, 0, 50))
-                    t.wallSmooth = (uint)smooth;
-            }
-            ImGui::DragFloat("clearance", &t.clearance, 0.005f, 0.0f, 2.0f, "%.3f m");
-        }
-        if (ImGui::CollapsingHeader("Curbs"))
-        {
-            ImGui::Checkbox("curbs", &t.curbs);
-            combo("curb style", t.curbStyle, "Red/white stripes\0Marker discs\0");
-            ImGui::DragFloat("below radius", &t.curbRadius, 0.01f, 0.2f, 50.0f, "%.2f m");
-            ImGui::SetItemTooltip("Corners tighter than this radius get an inner curb.");
-            ImGui::DragFloat("extend", &t.curbExtend, 0.01f, 0.0f, 10.0f, "%.2f m");
-            if (t.curbStyle == TrackGen::curbStripes)
-            {
-                ImGui::DragFloat("curb width", &t.curbWidth, 0.005f, 0.02f, 2.0f, "%.3f m");
-                ImGui::DragFloat("curb height", &t.curbHeight, 0.001f, 0.001f, 0.2f, "%.3f m");
-                ImGui::DragFloat("stripe length", &t.curbStripe, 0.005f, 0.02f, 2.0f, "%.3f m");
-            }
-            else
-            {
-                ImGui::DragFloat("disc diameter", &t.discDiameter, 0.005f, 0.05f, 2.0f, "%.3f m");
-                ImGui::DragFloat("disc height", &t.discHeight, 0.001f, 0.002f, 0.2f, "%.3f m");
-                ImGui::DragFloat("disc top diameter", &t.discTopDiameter, 0.001f, 0.002f, 0.5f, "%.3f m");
-                ImGui::DragFloat("disc gap", &t.discGap, 0.005f, -0.5f, 1.0f, "%.3f m");
-                ImGui::SetItemTooltip("Edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping).");
-                ImGui::DragFloat("disc overhang", &t.discOffset, 0.005f, -1.0f, 1.0f, "%.3f m");
-                ImGui::SetItemTooltip("Outer disc edge relative to the inner track limit (0 = flush, positive = sticks out).");
-                int segs = (int)t.discSegments;
-                if (ImGui::SliderInt("disc segments", &segs, 6, 64))
-                    t.discSegments = (uint)segs;
-            }
-        }
-        if (ImGui::CollapsingHeader("Floor, start line, checkpoints, physics"))
-        {
-            ImGui::Checkbox("floor carpet", &t.floorCarpet);
-            ImGui::DragFloat("floor margin", &t.floorMargin, 0.05f, 0.0f, 50.0f, "%.2f m");
-            ImGui::Checkbox("start line", &t.startLine);
-            ImGui::SetItemTooltip("A white line at the first point, and the lap timer's gate.");
-            ImGui::Checkbox("checkpoints", &t.checkpoints);
-            ImGui::SetItemTooltip("Checkpoint gates along the track: a lap only counts when the car went through all of them, in order.");
-            ImGui::DragFloat("checkpoint spacing", &t.checkpointSpacing, 0.1f, 1.0f, 1000.0f, "%.1f m");
-            ImGui::Checkbox("colliders", &t.colliders);
-            ImGui::DragFloat("friction", &t.friction, 0.01f, 0.0f, 2.0f, "%.2f");
-        }
-        if (ImGui::CollapsingHeader("Jumps"))
-        {
-            for (uint j = 0; j < t.jumpCount; j++)
-            {
-                char label[64];
-                snprintf(label, sizeof(label), "Jump %u", j);
-                if (ImGui::TreeNode(label))
-                {
-                    TrackDrawJumpParams(t, j);
-                    if (ImGui::Button("delete"))
-                    {
-                        TrackDeleteJump(t, j);
-                        ImGui::TreePop();
-                        break;
-                    }
-                    ImGui::TreePop();
-                }
-            }
-            if (t.jumpCount < TRACK_MAX_JUMPS && ImGui::Button("add jump"))
-            {
-                uint j = t.jumpCount++;
-                t.ResetJump(j);
-            }
-        }
-        if (ImGui::CollapsingHeader("Materials"))
-        {
-            Handle<Material>* mats[TrackGen::matCount] = { &t.roadMaterial, &t.floorMaterial, &t.borderMaterial, &t.ropeMaterial,
-                                                           &t.curbRedMaterial, &t.curbWhiteMaterial, &t.discMaterial, &t.tapeMaterial };
-            for (uint m = 0; m < TrackGen::matCount; m++)
-            {
-                ImGui::PushID((int)m);
-                ImGui::TextDisabled("%s", TrackGen::materialNames[m]);
-                UIHelpers::DrawHandle(*(EntityBase*)mats[m], Material::mask);
-                ImGui::PopID();
-            }
-        }
-    }
-}
-
-// =================================================================================================
 //  3D gizmo: the selected track's points in the viewport (called by Editor.h's Guizmo window)
 //  LMB drag a point to move it on the track's ground plane, drag a segment to insert one,
 //  RMB or Del on a point deletes it. Shares the 2D editor's undo.
@@ -4468,97 +4322,3 @@ static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, floa
     return true;
 }
 
-namespace Components
-{
-    static void GymPropertyDraw(char* p)
-    {
-        Gym& g = *(Gym*)p;
-        World::Entity ent = editorState.selectedObject;
-        bool isSelected = ent.IsValid() && ent.Has<Gym>() && &ent.Get<Gym>() == &g;
-
-        if (isSelected)
-        {
-            static float margin = 1.5f;
-            World::Entity track = trackEditorWindow.target;
-            if (!track.IsValid() || !track.Has<Track>())
-            {
-                track = world.First(Track::mask | Transform::mask);
-            }
-            ImGui::BeginDisabled(!track.IsValid());
-            if (ImGui::Button("Fit around track"))
-                FitGymAroundTrack(ent, track, margin);
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Centre the gym on the track (the one in the Track Editor, else the first one) and size it to its bounds plus the margin.");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(80.0f);
-            ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
-            ImGui::SameLine();
-            if (ImGui::Button("Rebuild"))
-                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent, true);
-            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent, true); rec && rec->build)
-                ImGui::TextDisabled("%s", rec->build->message.c_str());
-        }
-
-        auto combo = [](const char* label, uint& v, const char* items)
-        {
-            int i = (int)v;
-            if (ImGui::Combo(label, &i, items))
-                v = (uint)i;
-        };
-        if (ImGui::CollapsingHeader("Hall", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            ImGui::DragFloat("length", &g.length, 0.05f, 4.0f, 200.0f, "%.2f m");
-            ImGui::SetItemTooltip("Along the gym's local X.");
-            ImGui::DragFloat("width", &g.width, 0.05f, 4.0f, 200.0f, "%.2f m");
-            ImGui::SetItemTooltip("Along the gym's local Z.");
-            ImGui::DragFloat("height", &g.height, 0.05f, 2.5f, 50.0f, "%.2f m");
-            ImGui::DragFloat("wall thickness", &g.wallThickness, 0.01f, 0.02f, 2.0f, "%.2f m");
-            combo("windows", g.windowSide, "+Z wall\0-Z wall\0Both\0None\0");
-            ImGui::DragFloat("window bottom", &g.windowBottom, 0.05f, 0.2f, 50.0f, "%.2f m");
-            ImGui::DragFloat("window top", &g.windowTop, 0.05f, 0.5f, 50.0f, "%.2f m");
-            ImGui::DragFloat("pane width", &g.paneWidth, 0.05f, 0.5f, 20.0f, "%.2f m");
-            ImGui::Checkbox("doors", &g.doors);
-            ImGui::Checkbox("colliders", &g.colliders);
-        }
-        if (ImGui::CollapsingHeader("Equipment", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            ImGui::Checkbox("court lines", &g.lines);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(100.0f);
-            ImGui::DragFloat("line width", &g.lineWidth, 0.001f, 0.01f, 0.5f, "%.3f m");
-            ImGui::Checkbox("end wall hoops", &g.hoops);
-            ImGui::SameLine();
-            ImGui::Checkbox("side wall hoops", &g.sideHoops);
-            ImGui::Checkbox("handball goals", &g.handballGoals);
-            ImGui::Checkbox("benches", &g.benches);
-            int benches = (int)g.benchesPerWall;
-            if (ImGui::SliderInt("benches per wall", &benches, 0, 20))
-                g.benchesPerWall = (uint)benches;
-        }
-        if (ImGui::CollapsingHeader("Ceiling and lights", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            ImGui::Checkbox("ceiling", &g.ceiling);
-            ImGui::SetItemTooltip("Ceiling, beams and light fixtures.");
-            ImGui::DragFloat("beam spacing", &g.beamSpacing, 0.05f, 1.0f, 50.0f, "%.2f m");
-            ImGui::Checkbox("point lights", &g.lamps);
-            ImGui::SetItemTooltip("A point light just under every ceiling fixture.");
-            ImGui::DragFloat("point light power", &g.lampPower, 1.0f, 0.0f, 100000.0f, "%.0f W");
-            ImGui::Checkbox("sun", &g.sun);
-            ImGui::SetItemTooltip("A directional light through the window band.\nThe FIRST directional light of the scene also drives the sky: leave this off when the scene has its own sun.");
-            ImGui::DragFloat("sun strength", &g.sunStrength, 0.05f, 0.0f, 1000.0f, "%.2f");
-            ImGui::DragFloat("sun elevation", &g.sunElevation, 0.25f, 1.0f, 89.0f, "%.1f deg");
-            ImGui::DragFloat("sun angle along wall", &g.sunAzimuth, 0.25f, -80.0f, 80.0f, "%.1f deg");
-        }
-        if (ImGui::CollapsingHeader("Materials"))
-        {
-            Handle<Material>* mats = &g.floorMaterial;
-            for (uint m = 0; m < TrackGen::gymMatCount; m++)
-            {
-                ImGui::PushID((int)m);
-                ImGui::TextDisabled("%s", TrackGen::gymMaterialNames[m]);
-                UIHelpers::DrawHandle(*(EntityBase*)&mats[m], Material::mask);
-                ImGui::PopID();
-            }
-        }
-    }
-}

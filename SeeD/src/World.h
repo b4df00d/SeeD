@@ -155,9 +155,6 @@ namespace Components
         #define ECS_SHADER_PATH 256
         char path[ECS_SHADER_PATH] = {};
     };
-    // Defined in UI.h: the picker lists the "#pragma <stage> <PublicName> ..." variations of a
-    // .hlsl, which only ShaderLoader (Loading.h) knows how to read.
-    static void ShaderPropertyDraw(char* p);
 
     struct Mesh : ComponentBase<Mesh>
     {
@@ -177,64 +174,64 @@ namespace Components
     struct Material : ComponentBase<Material>
     {
         Handle<Shader> shader;
-        // texture slots, each multiplies its parameter
+        // texture slots, each multiplies its parameter @group(Textures)
         Handle<Texture> baseColorTexture;         // rgb base_color (sRGB), a geometry_opacity
         Handle<Texture> specularRoughnessTexture; // r
         Handle<Texture> baseMetalnessTexture;     // r
         Handle<Texture> normalTexture;            // tangent space
         Handle<Texture> emissionTexture;          // rgb emission_color (sRGB)
-        // base
-        float baseWeight = 1.0f;
-        float3 baseColor = float3(0.8f, 0.8f, 0.8f);
-        float baseDiffuseRoughness = 0.0f;
-        float baseMetalness = 0.0f;
-        // specular
-        float specularWeight = 1.0f;
-        float3 specularColor = float3(1.0f, 1.0f, 1.0f);
-        float specularRoughness = 0.3f;
-        float specularRoughnessAnisotropy = 0.0f;
-        float specularIor = 1.5f;
-        // transmission
-        float transmissionWeight = 0.0f;
-        float3 transmissionColor = float3(1.0f, 1.0f, 1.0f);
-        float transmissionDepth = 0.0f;
-        float3 transmissionScatter = float3(0.0f, 0.0f, 0.0f);
-        float transmissionScatterAnisotropy = 0.0f;
-        float transmissionDispersionScale = 0.0f;
-        float transmissionDispersionAbbeNumber = 20.0f;
-        // subsurface
-        float subsurfaceWeight = 0.0f;
-        float3 subsurfaceColor = float3(0.8f, 0.8f, 0.8f);
-        float subsurfaceRadius = 1.0f;
-        float3 subsurfaceRadiusScale = float3(1.0f, 0.5f, 0.25f);
-        float subsurfaceScatterAnisotropy = 0.0f;
-        // coat
-        float coatWeight = 0.0f;
-        float3 coatColor = float3(1.0f, 1.0f, 1.0f);
-        float coatRoughness = 0.0f;
-        float coatRoughnessAnisotropy = 0.0f;
-        float coatIor = 1.6f;
-        float coatDarkening = 1.0f;
-        // fuzz
-        float fuzzWeight = 0.0f;
-        float3 fuzzColor = float3(1.0f, 1.0f, 1.0f);
-        float fuzzRoughness = 0.5f;
-        // thin film
-        float thinFilmWeight = 0.0f;
-        float thinFilmThickness = 0.5f; // micrometers
-        float thinFilmIor = 1.4f;
-        // emission
-        float emissionLuminance = 0.0f; // nits (cd/m^2)
-        float3 emissionColor = float3(1.0f, 1.0f, 1.0f);
-        // geometry
-        float geometryOpacity = 1.0f;
+        // @group(Base)
+        float baseWeight = 1.0f; // @range(0, 1)
+        float3 baseColor = float3(0.8f, 0.8f, 0.8f); // @color
+        float baseDiffuseRoughness = 0.0f; // @range(0, 1)
+        float baseMetalness = 0.0f; // @range(0, 1)
+        // @group(Specular)
+        float specularWeight = 1.0f; // @range(0, 1)
+        float3 specularColor = float3(1.0f, 1.0f, 1.0f); // @color
+        float specularRoughness = 0.3f; // @range(0, 1)
+        float specularRoughnessAnisotropy = 0.0f; // @range(0, 1)
+        float specularIor = 1.5f; // @range(1, 3)
+        // @group(Transmission, closed)
+        float transmissionWeight = 0.0f; // @range(0, 1)
+        float3 transmissionColor = float3(1.0f, 1.0f, 1.0f); // @color
+        float transmissionDepth = 0.0f; // @range(0, 1)
+        float3 transmissionScatter = float3(0.0f, 0.0f, 0.0f); // @color
+        float transmissionScatterAnisotropy = 0.0f; // @range(-1, 1)
+        float transmissionDispersionScale = 0.0f; // @range(0, 1)
+        float transmissionDispersionAbbeNumber = 20.0f; // @range(9, 91)
+        // @group(Subsurface, closed)
+        float subsurfaceWeight = 0.0f; // @range(0, 1)
+        float3 subsurfaceColor = float3(0.8f, 0.8f, 0.8f); // @color
+        float subsurfaceRadius = 1.0f; // @range(0, 1)
+        float3 subsurfaceRadiusScale = float3(1.0f, 0.5f, 0.25f); // @color
+        float subsurfaceScatterAnisotropy = 0.0f; // @range(-1, 1)
+        // @group(Coat, closed)
+        float coatWeight = 0.0f; // @range(0, 1)
+        float3 coatColor = float3(1.0f, 1.0f, 1.0f); // @color
+        float coatRoughness = 0.0f; // @range(0, 1)
+        float coatRoughnessAnisotropy = 0.0f; // @range(0, 1)
+        float coatIor = 1.6f; // @range(1, 3)
+        float coatDarkening = 1.0f; // @range(0, 1)
+        // @group(Fuzz, closed)
+        float fuzzWeight = 0.0f; // @range(0, 1)
+        float3 fuzzColor = float3(1.0f, 1.0f, 1.0f); // @color
+        float fuzzRoughness = 0.5f; // @range(0, 1)
+        // @group(Thin film, closed)
+        float thinFilmWeight = 0.0f; // @range(0, 1)
+        float thinFilmThickness = 0.5f; // micrometers @range(0, 1)
+        float thinFilmIor = 1.4f; // @range(1, 3)
+        // @group(Emission, closed)
+        float emissionLuminance = 0.0f; // nits (cd/m^2) @drag(1, 0, 1000000)
+        float3 emissionColor = float3(1.0f, 1.0f, 1.0f); // @hdr
+        // @group(Geometry)
+        float geometryOpacity = 1.0f; // @range(0, 1)
         bool geometryThinWalled = false;
         // engine
-        float normalScale = 1.0f;
-        float alphaCutoff = 0.0f;  // 0 = opaque; else alpha-tested (cutout shader, discard below it)
-        bool doubleSided = false;   // CULL_NONE + no meshlet cone culling
+        float normalScale = 1.0f; // @range(0, 2)
+        float alphaCutoff = 0.0f;  // 0 = opaque; else alpha-tested (cutout shader, discard below it). The cutout shader is picked at import: changing this alone does not switch the PSO @range(0, 1)
+        bool doubleSided = false;   // CULL_NONE + no meshlet cone culling. Re-buckets the meshlets: instances already loaded draw correctly only after a reload
         bool noRayTracing = false;  // instances using this material are left out of the TLAS (culling.hlsl)
-        uint hazeLayer = 0;     // HazeLayer index splatted into the haze map, 0 = none
+        uint hazeLayer = 0;     // HazeLayer index splatted into the haze map, 0 = none @range(0, 15)
     };
     // Pre-OpenPBR materials stored "parameters[24]" + "textures[7]", by index:
     // 0,1,2 albedo | 3 roughness | 4 metalness | 5 normal scale | 6 cutout | 7,8,9 emissive RGB |
@@ -265,113 +262,6 @@ namespace Components
         m.hazeLayer = (uint)parameters[11];
         m.noRayTracing = parameters[12] != 0.0f;
     }
-    static void MaterialPropertyDraw(char* mat)
-    {
-        Material* m = (Material*)mat;
-        uint pushID = 0;
-        auto texture = [&](Handle<Texture>& t)
-        {
-            ImGui::PushID(pushID++);
-            UIHelpers::DrawHandle(*(EntityBase*)&t, Texture::mask);
-            ImGui::PopID();
-        };
-        auto color = [](const char* name, float3& c, ImGuiColorEditFlags flags = 0)
-        {
-            float v[3] = { c.x, c.y, c.z };
-            if (ImGui::ColorEdit3(name, v, flags))
-                c = float3(v[0], v[1], v[2]);
-        };
-        auto slider = [](const char* name, float& v, float min = 0.0f, float max = 1.0f)
-        {
-            ImGui::SliderFloat(name, &v, min, max);
-        };
-
-        ImGui::PushID(pushID++);
-        UIHelpers::DrawHandle(*(EntityBase*)&m->shader, Shader::mask);
-        ImGui::PopID();
-
-        if (ImGui::CollapsingHeader("Base", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            slider("base weight", m->baseWeight);
-            texture(m->baseColorTexture);
-            color("base color", m->baseColor);
-            slider("diffuse roughness", m->baseDiffuseRoughness);
-            texture(m->baseMetalnessTexture);
-            slider("metalness", m->baseMetalness);
-        }
-        if (ImGui::CollapsingHeader("Specular", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            slider("specular weight", m->specularWeight);
-            color("specular color", m->specularColor);
-            texture(m->specularRoughnessTexture);
-            slider("roughness", m->specularRoughness);
-            slider("anisotropy", m->specularRoughnessAnisotropy);
-            slider("ior", m->specularIor, 1.0f, 3.0f);
-        }
-        if (ImGui::CollapsingHeader("Transmission"))
-        {
-            slider("transmission weight", m->transmissionWeight);
-            color("transmission color", m->transmissionColor);
-            slider("depth", m->transmissionDepth);
-            color("scatter", m->transmissionScatter);
-            slider("scatter anisotropy", m->transmissionScatterAnisotropy, -1.0f, 1.0f);
-            slider("dispersion scale", m->transmissionDispersionScale);
-            slider("abbe number", m->transmissionDispersionAbbeNumber, 9.0f, 91.0f);
-        }
-        if (ImGui::CollapsingHeader("Subsurface"))
-        {
-            slider("subsurface weight", m->subsurfaceWeight);
-            color("subsurface color", m->subsurfaceColor);
-            slider("radius", m->subsurfaceRadius);
-            color("radius scale", m->subsurfaceRadiusScale);
-            slider("subsurface anisotropy", m->subsurfaceScatterAnisotropy, -1.0f, 1.0f);
-        }
-        if (ImGui::CollapsingHeader("Coat"))
-        {
-            slider("coat weight", m->coatWeight);
-            color("coat color", m->coatColor);
-            slider("coat roughness", m->coatRoughness);
-            slider("coat anisotropy", m->coatRoughnessAnisotropy);
-            slider("coat ior", m->coatIor, 1.0f, 3.0f);
-            slider("darkening", m->coatDarkening);
-        }
-        if (ImGui::CollapsingHeader("Fuzz"))
-        {
-            slider("fuzz weight", m->fuzzWeight);
-            color("fuzz color", m->fuzzColor);
-            slider("fuzz roughness", m->fuzzRoughness);
-        }
-        if (ImGui::CollapsingHeader("Thin film"))
-        {
-            slider("thin film weight", m->thinFilmWeight);
-            slider("thickness (um)", m->thinFilmThickness);
-            slider("thin film ior", m->thinFilmIor, 1.0f, 3.0f);
-        }
-        if (ImGui::CollapsingHeader("Emission"))
-        {
-            ImGui::DragFloat("luminance (nits)", &m->emissionLuminance, 1.0f, 0.0f, 1e6f);
-            texture(m->emissionTexture);
-            color("emission color", m->emissionColor, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-        }
-        if (ImGui::CollapsingHeader("Geometry", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            slider("opacity", m->geometryOpacity);
-            ImGui::Checkbox("thin walled", &m->geometryThinWalled);
-            texture(m->normalTexture);
-            slider("normal scale", m->normalScale, 0.0f, 2.0f);
-            // the cutout shader is picked at import: changing this alone doesn't switch the PSO
-            slider("alpha cutoff", m->alphaCutoff);
-            // Re-buckets the material's meshlets (sidedness picks the PSO cull mode): instances already
-            // loaded keep their old bucket's capacity, so they only draw correctly after a reload.
-            ImGui::Checkbox("double sided", &m->doubleSided);
-            // Read by culling.hlsl every frame: instances using this material get a null BLAS
-            ImGui::Checkbox("no ray tracing", &m->noRayTracing);
-            int hazeLayer = (int)m->hazeLayer;
-            if (ImGui::SliderInt("haze layer", &hazeLayer, 0, HLSL::HazeLayerCount - 1))
-                m->hazeLayer = (uint)hazeLayer;
-        }
-    }
-
     struct Transform : ComponentBase<Transform>
     {
         float3 position = float3(0.0f, 0.0f, 0.0f);
@@ -416,57 +306,6 @@ namespace Components
         BitFlags<Flags> flags;
     };
     bool State::transient = true;
-    // `flags` is a BitFlags<Flags>, which the metadata can only describe as _raw -- so
-    // DefaultPropertyDraw shows nothing at all for this component. One checkbox per bit instead.
-    //
-    // Two things this window cannot change, both by design:
-    //  - State is a transient COMPONENT (State::transient above), so nothing edited here is written
-    //    to the .seed -- these bits are runtime scratch, they always come back at their default.
-    //  - a dirty bit unchecked here is ORed straight back on: the property window sets
-    //    instanceDirty|physicsDirty|constraintDirty whenever a drawer changed its component's bytes
-    //    (Editor.h, right after the PropertyDraw call), and unchecking one IS such a change. So the
-    //    dirty checkboxes are for RAISING a bit (forcing a re-sync); clearing is the consumer's job
-    //    and happens on its own next frame.
-    static void StatePropertyDraw(char* p)
-    {
-        State* state = (State*)p;
-
-        struct FlagRow { State::Flags bit; const char* name; const char* tooltip; };
-        const FlagRow rows[] =
-        {
-            { State::Flags::loaded,          "loaded",          "Set by MainView::UpdateInstances (Renderer.h) the first frame the instance is fully uploaded (mesh, material and shader all resolved)." },
-            { State::Flags::instanceDirty,   "instanceDirty",   "Re-upload the instance. Cleared by MainView::UpdateInstances (Renderer.h), its only reader." },
-            { State::Flags::BLAS,            "BLAS",            "Declared but unused -- nothing in the engine reads it today." },
-            { State::Flags::transient,       "transient",       "Regenerated every frame by a system (terrain quadtree instances, editor camera): SaveEntities skips the entity entirely, so it is never written to a .seed." },
-            { State::Flags::physicsDirty,    "physicsDirty",    "Re-apply the body properties, recreating the body when motionType changed. Cleared by Physics::Sync (Physic.h)." },
-            { State::Flags::constraintDirty, "constraintDirty", "Rebuild the constraint. Cleared by Physics::SyncConstraints, which runs AFTER Sync -- which is why it cannot share physicsDirty." },
-        };
-
-        for (uint i = 0; i < ARRAYSIZE(rows); i++)
-        {
-            bool on = state->flags.IsSet(rows[i].bit);
-            if (ImGui::Checkbox(rows[i].name, &on))
-            {
-                if (on) state->flags.Set(rows[i].bit);
-                else    state->flags.Unset(rows[i].bit);
-            }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", rows[i].tooltip);
-        }
-
-        ImGui::Spacing();
-        // The same three bits the property window raises on any edit -- here without having to
-        // actually change something, to re-push an entity through the instance and physics syncs.
-        if (ImGui::Button("Force re-sync"))
-        {
-            state->flags.Set(State::Flags::instanceDirty);
-            state->flags.Set(State::Flags::physicsDirty);
-            state->flags.Set(State::Flags::constraintDirty);
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("raw 0x%02X", state->flags.ToRaw());
-    }
-
     struct Parent : ComponentBase<Parent>
     {
         Handle<Entity> entity;
@@ -507,130 +346,78 @@ namespace Components
             cameraOnly = 2,  // the camera follows the car, its aim stays on the point it had when the mode began
             count
         };
-        Mode mode = Mode::targetOnly;
-        float distance = 3.0f;      // behind the car
-        float height = 2.0f;        // above it
-        float lookAtHeight = 0.75f; // where on the car the rig aims, above its origin
-        float smoothTime = 0.05f;   // seconds for the spring to close the gap
+        Mode mode = Mode::targetOnly; // follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly)
+        float distance = 3.0f;      // behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)
+        float height = 2.0f;        // above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)
+        float lookAtHeight = 0.75f; // where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)
+        float smoothTime = 0.05f;   // seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)
         // Zoom: while following, the Camera's fovY is driven from the camera-to-car distance, in
         // METRES (not chassis multiples -- this is mostly for targetOnly, where that distance is
         // the camera's placement in the level). fovMin at distanceMin and closer, fovMax at
         // distanceMax and beyond, linear between: the car keeps roughly its size on screen as it
         // drives away. The Camera's own fovY comes back when following stops.
-        bool fovByDistance = true;
-        float distanceMin = 0.0f;
-        float distanceMax = 15.0f;
-        float fovMin = 90.0f;       // degrees
-        float fovMax = 30.0f;       // degrees
+        bool fovByDistance = true;  // drive the Camera's fovY from the camera-to-car distance while following
+        float distanceMin = 0.0f;   // camera-to-car distance where the fov reaches fovMin @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)
+        float distanceMax = 15.0f;  // camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)
+        float fovMin = 90.0f;       // vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
+        float fovMax = 30.0f;       // vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
     };
-    static void FollowCameraPropertyDraw(char* p)
-    {
-        FollowCamera* follow = (FollowCamera*)p;
-
-        static const char* modeNames[] = { "follow", "targetOnly", "cameraOnly" };
-        static_assert(ARRAYSIZE(modeNames) == (uint)FollowCamera::Mode::count);
-        int mode = (int)follow->mode;
-        if ((uint)mode >= (uint)FollowCamera::Mode::count)
-            mode = 0;
-        if (ImGui::Combo("mode", &mode, modeNames, ARRAYSIZE(modeNames)))
-            follow->mode = (FollowCamera::Mode)mode;
-        ImGui::SetItemTooltip("follow: the camera and its aim both follow the car.\n"
-                              "targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car.\n"
-                              "cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began.\n"
-                              "Delete the component to get the free-fly camera back.");
-
-        bool followsPosition = follow->mode != FollowCamera::Mode::targetOnly;
-        bool followsAim = follow->mode != FollowCamera::Mode::cameraOnly;
-
-        ImGui::BeginDisabled(!followsPosition);
-        ImGui::DragFloat("distance", &follow->distance, 0.05f, 0.5f, 20.0f);
-        ImGui::SetItemTooltip("How far behind the car the camera sits, in multiples of the chassis half length.");
-        ImGui::DragFloat("height", &follow->height, 0.05f, -2.0f, 20.0f);
-        ImGui::SetItemTooltip("How far above the car the camera sits, in multiples of the chassis half length.");
-        ImGui::EndDisabled();
-
-        ImGui::BeginDisabled(!followsAim);
-        ImGui::DragFloat("lookAtHeight", &follow->lookAtHeight, 0.05f, -2.0f, 20.0f);
-        ImGui::SetItemTooltip("Where on the car the camera aims, above its origin, in multiples of the chassis half length.");
-        ImGui::EndDisabled();
-
-        ImGui::DragFloat("smoothTime", &follow->smoothTime, 0.01f, 0.0f, 2.0f);
-        ImGui::SetItemTooltip("Seconds the spring takes to close the gap. 0 welds the camera to the car, 0.25 is a normal\n"
-                              "chase lag, past ~0.6 it starts feeling like the car is towing the camera on a rope.");
-
-        ImGui::Checkbox("fovByDistance", &follow->fovByDistance);
-        ImGui::SetItemTooltip("Drive the Camera's fovY from the camera-to-car distance (in metres) while following:\n"
-                              "fovMin at distanceMin and closer, fovMax at distanceMax and beyond, linear between.\n"
-                              "The Camera's own fovY comes back when following stops.");
-        ImGui::BeginDisabled(!follow->fovByDistance);
-        ImGui::DragFloatRange2("distance min/max", &follow->distanceMin, &follow->distanceMax, 0.1f, 0.0f, 10000.0f, "%.1f m", "%.1f m");
-        ImGui::SetItemTooltip("Camera-to-car distance, in metres, where the fov reaches fovMin (min) and fovMax (max).");
-        ImGui::DragFloatRange2("fov min/max", &follow->fovMin, &follow->fovMax, 0.25f, 1.0f, 170.0f, "%.1f deg", "%.1f deg");
-        ImGui::SetItemTooltip("Vertical fov, in degrees: fovMin when the car is near, fovMax when it is far.");
-        ImGui::EndDisabled();
-    }
-
     struct Prefab : ComponentBase<Prefab>
     {
         #define ECS_PREFAB_PATH 256
-        char file[ECS_PREFAB_PATH] = {};
-        float loadDistance = 50.0f;
+        char file[ECS_PREFAB_PATH] = {}; // @text
+        float loadDistance = 50.0f; // @drag(0.5, 0, 100000)
     };
-    static void PrefabPropertyDraw(char* p)
-    {
-        Prefab* prefab = (Prefab*)p;
-        ImGui::InputText("file", prefab->file, ECS_PREFAB_PATH);
-        ImGui::DragFloat("loadDistance", &prefab->loadDistance, 0.5f, 0.0f, 100000.0f);
-    }
-
     struct RenderSettingsVolume : ComponentBase<RenderSettingsVolume>
     {
-        uint  shape = 2;             // 0=Box (OBB from Transform), 1=Sphere, 2=Global/unbound
-        float radius = 10.0f;        // sphere radius (shape==Sphere)
-        float blendDistance = 5.0f;  // outward falloff band in world units (Box/Sphere)
-        float priority = 0.0f;       // higher = applied last = wins on overlap
+        uint  shape = 2;             // Box: OBB from the Transform. Global: unbound @enum(Box, Sphere, Global)
+        float radius = 10.0f;        // sphere radius @drag(0.1, 0, 100000) @showIf(shape==1)
+        float blendDistance = 5.0f;  // outward falloff band in world units @drag(0.1, 0, 100000) @showIf(shape!=2)
+        float priority = 0.0f;       // higher = applied last = wins on overlap @drag(0.1)
         // Every member after `overrides` can be overridden: its bit in `overrides` is its index after
         // `overrides` in the reflected member list (declaration order, see RenderSettingsOverrideBit).
         // The order below keeps the bits of files saved with the old hand-written enum: add new
         // settings at the END. 31 of the 32 bits are used.
-        uint  overrides = 0;
+        uint  overrides = 0; // @overrides
         // local fog (froxels), coefficients in 1/m at density 1 (fogAnisotropy/fogHeight/fogDensity are further down)
-        float3 fogScattering = float3(0.002f, 0.002f, 0.002f);
-        float3 fogAbsorption = float3(0.0f, 0.0f, 0.0f);
-        float specialNear = 0.25f;   // view distance (m) of the first froxel slice
-        float heightFalloff = 0.02f; // 1/m above fogHeight
-        float noiseFrequency = 0.2f;
-        float noiseThresholdLow = 0.5f;
-        float noiseThresholdHigh = 0.6f;
-        float animationSpeed = 0.00000002f;
-        // exposure / tonemapping
-        float expoMul = 1.0f;
-        float expoAdd = 0.0f;
-        float P = 1.0f;
-        float a = 1.0f;
-        float m = 0.22f;
-        float l = 0.4f;
-        float c = 1.33f;
-        float b = 0.0f;
-        uint  tonemapper = 3;        // HLSL::Tonemapper* (0=None 1=GT 2=ACES 3=AgX 4=AgX Punchy 5=PBR Neutral); not blended, the strongest-weighted volume wins
+        // @group(Fog)
+        float3 fogScattering = float3(0.002f, 0.002f, 0.002f); // 1/m @drag(0.0001, 0, 1) @format(%.6f)
+        float3 fogAbsorption = float3(0.0f, 0.0f, 0.0f); // 1/m @drag(0.0001, 0, 1) @format(%.6f)
+        float specialNear = 0.25f;   // view distance (m) of the first froxel slice @range(0.1, 1) @log @format(%.6f)
+        float heightFalloff = 0.02f; // 1/m above fogHeight @range(0, 0.2) @log @format(%.6f)
+        float noiseFrequency = 0.2f; // @range(0.001, 2) @log @format(%.6f)
+        float noiseThresholdLow = 0.5f; // @range(0, 1) @format(%.6f)
+        float noiseThresholdHigh = 0.6f; // @range(0, 1) @format(%.6f)
+        float animationSpeed = 0.00000002f; // @range(0, 0.0001) @log @format(%.6f)
+        // exposure / tonemapping @group(Exposition)
+        float expoMul = 1.0f; // @range(0, 16) @format(%.6f)
+        float expoAdd = 0.0f; // @range(-1, 1) @format(%.6f)
+        float P = 1.0f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float a = 1.0f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float m = 0.22f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float l = 0.4f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float c = 1.33f; // Gran Turismo curve @range(0, 3) @format(%.6f) @showIf(tonemapper==1)
+        float b = 0.0f; // Gran Turismo curve @range(0, 1) @format(%.6f) @showIf(tonemapper==1)
+        uint  tonemapper = 3;        // HLSL::Tonemapper*, not blended: the strongest-weighted volume wins @enum(None (clamp), Gran Turismo, ACES (Narkowicz), AgX, AgX Punchy, Khronos PBR Neutral)
+        // @group(Sky Atmosphere)
         // sky atmosphere (Hillaire 2020); lengths in km, coefficients in 1/km. Fitted to Blender 5.2's
         // default sky (Multiple Scattering, air/aerosol/ozone density 1): sun transmittance within 0.2%,
         // sky shape within ~5%. Hillaire's Earth values had a much clearer atmosphere (Mie 0.004, grey)
-        float  planetRadius = 6360.0f;
-        float  atmosphereHeight = 100.0f;
-        float3 rayleighScattering = float3(0.005802f, 0.013558f, 0.0309f);
-        float  rayleighScaleHeight = 8.0f;
-        float3 mieScattering = float3(0.014f, 0.017f, 0.020f); // Angstrom-like: haze scatters more in blue
-        float3 mieAbsorption = float3(0.0f, 0.0f, 0.0f);
-        float  mieScaleHeight = 1.2f;
-        float  mieAnisotropy = 0.8f;
-        float3 ozoneAbsorption = float3(0.00179f, 0.00117f, 0.000085f);
-        float3 groundAlbedo = float3(0.3f, 0.3f, 0.3f);
-        // more local fog, added after the sky settings
-        float fogAnisotropy = 0.6f;  // Henyey-Greenstein g
-        float fogHeight = 0.0f;      // world y (m) below which the density is full
-        float fogDensity = 0.0f;     // multiplies the height/noise density; 0: no local fog unless a volume asks for it
-        float3 skyLuminanceFactor = float3(1.08f, 1.09f, 1.14f); // sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky
+        float  planetRadius = 6360.0f; // km @range(100, 100000) @log @format(%.6f)
+        float  atmosphereHeight = 100.0f; // km @range(1, 1000) @log @format(%.6f)
+        float3 rayleighScattering = float3(0.005802f, 0.013558f, 0.0309f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float  rayleighScaleHeight = 8.0f; // km @range(0.1, 100) @log @format(%.6f)
+        float3 mieScattering = float3(0.014f, 0.017f, 0.020f); // 1/km, Angstrom-like: haze scatters more in blue @drag(0.0001, 0, 1) @format(%.6f)
+        float3 mieAbsorption = float3(0.0f, 0.0f, 0.0f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float  mieScaleHeight = 1.2f; // km @range(0.1, 100) @log @format(%.6f)
+        float  mieAnisotropy = 0.8f; // @range(-0.99, 0.99) @format(%.6f)
+        float3 ozoneAbsorption = float3(0.00179f, 0.00117f, 0.000085f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float3 groundAlbedo = float3(0.3f, 0.3f, 0.3f); // @drag(0.01, 0, 1) @format(%.6f)
+        // more local fog, added after the sky settings @group(Fog)
+        float fogAnisotropy = 0.6f;  // Henyey-Greenstein g @range(-0.99, 0.99) @format(%.6f)
+        float fogHeight = 0.0f;      // world y (m) below which the density is full @range(-1000, 10000) @format(%.6f)
+        float fogDensity = 0.0f;     // multiplies the height/noise density; 0: no local fog unless a volume asks for it @range(0, 100) @log @format(%.6f)
+        float3 skyLuminanceFactor = float3(1.08f, 1.09f, 1.14f); // sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky @drag(0.01, 0, 10) @format(%.6f) @group(Sky Atmosphere)
     };
     // The overridable members of RenderSettingsVolume: every reflected member after `overrides`.
     // Member i of the returned range owns bit (1u << i) of `overrides`.
@@ -656,182 +443,33 @@ namespace Components
         seedAssert(false); // not an overridable member
         return 0;
     }
-    static void RenderSettingsVolumePropertyDraw(char* p)
-    {
-        RenderSettingsVolume* v = (RenderSettingsVolume*)p;
-
-        const char* shapes[] = { "Box", "Sphere", "Global" };
-        ImGui::Combo("shape", (int*)&v->shape, shapes, IM_ARRAYSIZE(shapes));
-        if (v->shape == 1) ImGui::DragFloat("radius", &v->radius, 0.1f, 0.0f, 100000.0f);
-        if (v->shape != 2) ImGui::DragFloat("blendDistance", &v->blendDistance, 0.1f, 0.0f, 100000.0f);
-        ImGui::DragFloat("priority", &v->priority, 0.1f);
-
-        // checkbox toggles the override bit; slider is only editable while overridden.
-        auto row = [&](const char* label, float* val, float lo, float hi, ImGuiSliderFlags flags)
-        {
-            uint bit = RenderSettingsOverrideBit(v, val);
-            bool on = (v->overrides & bit) != 0;
-            ImGui::PushID(label);
-            if (ImGui::Checkbox("##override", &on))
-                v->overrides = on ? (v->overrides | bit) : (v->overrides & ~bit);
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!on);
-            ImGui::SliderFloat(label, val, lo, hi, "%.6f", flags);
-            ImGui::EndDisabled();
-            ImGui::PopID();
-        };
-        auto row3 = [&](const char* label, float3* val, float speed, float lo, float hi)
-        {
-            uint bit = RenderSettingsOverrideBit(v, val);
-            bool on = (v->overrides & bit) != 0;
-            ImGui::PushID(label);
-            if (ImGui::Checkbox("##override", &on))
-                v->overrides = on ? (v->overrides | bit) : (v->overrides & ~bit);
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!on);
-            float f[3];
-            store(*val, f);
-            if (ImGui::DragFloat3(label, f, speed, lo, hi, "%.6f"))
-                *val = float3(f[0], f[1], f[2]);
-            ImGui::EndDisabled();
-            ImGui::PopID();
-        };
-
-        if (ImGui::CollapsingHeader("Sky Atmosphere", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            row("planetRadius (km)",         &v->planetRadius,        100,    100000, ImGuiSliderFlags_Logarithmic);
-            row("atmosphereHeight (km)",     &v->atmosphereHeight,    1,      1000,   ImGuiSliderFlags_Logarithmic);
-            row3("rayleighScattering (1/km)", &v->rayleighScattering,  0.0001f, 0,     1);
-            row("rayleighScaleHeight (km)",  &v->rayleighScaleHeight, 0.1f,   100,    ImGuiSliderFlags_Logarithmic);
-            row3("mieScattering (1/km)",      &v->mieScattering,       0.0001f, 0,     1);
-            row3("mieAbsorption (1/km)",      &v->mieAbsorption,       0.0001f, 0,     1);
-            row("mieScaleHeight (km)",       &v->mieScaleHeight,      0.1f,   100,    ImGuiSliderFlags_Logarithmic);
-            row("mieAnisotropy",             &v->mieAnisotropy,       -0.99f, 0.99f,  0);
-            row3("ozoneAbsorption (1/km)",    &v->ozoneAbsorption,     0.0001f, 0,     1);
-            row3("groundAlbedo",              &v->groundAlbedo,        0.01f,  0,      1);
-            row3("skyLuminanceFactor",        &v->skyLuminanceFactor,  0.01f,  0,      10);
-        }
-        if (ImGui::CollapsingHeader("Fog", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            row("fogDensity",         &v->fogDensity,         0.0f,  100.0f, ImGuiSliderFlags_Logarithmic);
-            row3("fogScattering (1/m)", &v->fogScattering,     0.0001f, 0,     1);
-            row3("fogAbsorption (1/m)", &v->fogAbsorption,     0.0001f, 0,     1);
-            row("fogAnisotropy",      &v->fogAnisotropy,      -0.99f, 0.99f,  0);
-            row("fogHeight (m)",      &v->fogHeight,          -1000,  10000,  0);
-            row("specialNear",        &v->specialNear,        0.1f,   1,      ImGuiSliderFlags_Logarithmic);
-            row("heightFalloff",      &v->heightFalloff,      0,      0.2f,   ImGuiSliderFlags_Logarithmic);
-            row("noiseFrequency",     &v->noiseFrequency,     0.001f, 2,      ImGuiSliderFlags_Logarithmic);
-            row("noiseThresholdLow",  &v->noiseThresholdLow,  0,      1,      0);
-            row("noiseThresholdHigh", &v->noiseThresholdHigh, 0,      1,      0);
-            row("animationSpeed",     &v->animationSpeed,     0,      0.0001f, ImGuiSliderFlags_Logarithmic);
-        }
-        if (ImGui::CollapsingHeader("Exposition", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            row("expoMul", &v->expoMul, 0,  16, 0);
-            row("expoAdd", &v->expoAdd, -1, 1, 0);
-
-            // same checkbox + disabled-widget pattern as row(), with a combo instead of a slider
-            {
-                const char* tonemappers[] = { "None (clamp)", "Gran Turismo", "ACES (Narkowicz)", "AgX", "AgX Punchy", "Khronos PBR Neutral" };
-                uint bit = RenderSettingsOverrideBit(v, &v->tonemapper);
-                bool on = (v->overrides & bit) != 0;
-                ImGui::PushID("tonemapper");
-                if (ImGui::Checkbox("##override", &on))
-                    v->overrides = on ? (v->overrides | bit) : (v->overrides & ~bit);
-                ImGui::SameLine();
-                ImGui::BeginDisabled(!on);
-                ImGui::Combo("tonemapper", (int*)&v->tonemapper, tonemappers, IM_ARRAYSIZE(tonemappers));
-                ImGui::EndDisabled();
-                ImGui::PopID();
-            }
-
-            // Gran Turismo curve parameters, only meaningful for that tonemapper
-            if (v->tonemapper == 1)
-            {
-                row("P",       &v->P,       0,  2, 0);
-                row("a",       &v->a,       0,  2, 0);
-                row("m",       &v->m,       0,  2, 0);
-                row("l",       &v->l,       0,  2, 0);
-                row("c",       &v->c,       0,  3, 0);
-                row("b",       &v->b,       0,  1, 0);
-            }
-        }
-    }
-
     // Soft sphere of fog added to the froxel fog (FogMedium in AtmosphericScattering.hlsl), centered on
     // the entity, radius scaled by its largest world axis. Density falls off as (1 - d^2/r^2)^2
     struct FogVolume : ComponentBase<FogVolume>
     {
-        float3 color = float3(1.0f, 1.0f, 1.0f); // single-scattering albedo: scatters color, absorbs 1 - color
-        float density = 0.05f;                   // extinction at the center, 1/m
-        float radius = 5.0f;                     // m
+        float3 color = float3(1.0f, 1.0f, 1.0f); // single-scattering albedo: scatters color, absorbs 1 - color @color
+        float density = 0.05f;                   // extinction at the center, 1/m @drag(0.001, 0, 100) @log @format(%.4f)
+        float radius = 5.0f;                     // m @drag(0.1, 0, 100000)
     };
-    static void FogVolumePropertyDraw(char* p)
-    {
-        FogVolume* v = (FogVolume*)p;
-        float c[3];
-        store(v->color, c);
-        if (ImGui::ColorEdit3("color (albedo)", c))
-            v->color = float3(c[0], c[1], c[2]);
-        ImGui::DragFloat("density (1/m)", &v->density, 0.001f, 0.0f, 100.0f, "%.4f", ImGuiSliderFlags_Logarithmic);
-        ImGui::DragFloat("radius (m)", &v->radius, 0.1f, 0.0f, 100000.0f);
-    }
-
     // A surface haze type (water vapor, dust, pollen...): materials whose haze layer index matches
     // `layer` splat their surfaces into the haze map, and FogMedium adds this medium above them
     struct HazeLayer : ComponentBase<HazeLayer>
     {
-        uint layer = 1;                                  // 1 .. HLSL::HazeLayerCount - 1, matched by the material's haze layer
-        float3 color = float3(0.9f, 0.9f, 0.9f);         // single-scattering albedo: scatters color, absorbs 1 - color
-        float density = 0.2f;                            // extinction at the surface, 1/m
-        float height = 0.5f;                             // m, falls off as exp(-h / height) above the surface
-        float slab = 0.0f;                               // m below the top surface still inside the medium (canopy depth)
-        float anisotropy = 0.7f;                         // Henyey-Greenstein g
-        float3 wind = float3(0.4f, 0.05f, 0.2f);         // noise scroll, m/s
-        float noiseFrequency = 0.5f;                     // 1/m
-        float noiseThresholdLow = 0.3f;
-        float noiseThresholdHigh = 0.8f;
-        uint resolution = 256;                           // haze map texels per side, per level (windows of 128 m and 1 km)
-        float upThreshold = 0.5f;                        // minimum surface normal y to splat; 0 for foliage
-        uint blurRadius = 1;                             // texels, averages the sparse splats when accumulated
-        float coverage = 1.0f;                           // 0..1, multiplies each map texel's coverage
+        uint layer = 1;                                  // matched by the material's haze layer (1 .. HLSL::HazeLayerCount - 1) @range(1, 15)
+        float3 color = float3(0.9f, 0.9f, 0.9f);         // single-scattering albedo: scatters color, absorbs 1 - color @color
+        float density = 0.2f;                            // extinction at the surface, 1/m @drag(0.001, 0, 100) @log @format(%.4f)
+        float height = 0.5f;                             // m, falls off as exp(-h / height) above the surface @drag(0.01, 0.01, 100) @log
+        float slab = 0.0f;                               // m below the top surface still inside the medium (canopy depth) @drag(0.01, 0, 100)
+        float anisotropy = 0.7f;                         // Henyey-Greenstein g @range(-0.99, 0.99)
+        float3 wind = float3(0.4f, 0.05f, 0.2f);         // noise scroll, m/s @drag(0.01)
+        float noiseFrequency = 0.5f;                     // 1/m @drag(0.01, 0, 100) @log
+        float noiseThresholdLow = 0.3f;                  // @range(0, 1)
+        float noiseThresholdHigh = 0.8f;                 // @range(0, 1)
+        uint resolution = 256;                           // haze map texels per side, per level (windows of 128 m and 1 km) @values(64, 128, 256, 512, 1024)
+        float upThreshold = 0.5f;                        // minimum surface normal y to splat; 0 for foliage @range(0, 1)
+        uint blurRadius = 1;                             // texels, averages the sparse splats when accumulated @range(0, 4)
+        float coverage = 1.0f;                           // 0..1, multiplies each map texel's coverage @range(0, 1)
     };
-    static void HazeLayerPropertyDraw(char* p)
-    {
-        HazeLayer* v = (HazeLayer*)p;
-        int layer = (int)v->layer;
-        if (ImGui::SliderInt("layer", &layer, 1, HLSL::HazeLayerCount - 1))
-            v->layer = (uint)layer;
-        float c[3];
-        store(v->color, c);
-        if (ImGui::ColorEdit3("color (albedo)", c))
-            v->color = float3(c[0], c[1], c[2]);
-        ImGui::DragFloat("density (1/m)", &v->density, 0.001f, 0.0f, 100.0f, "%.4f", ImGuiSliderFlags_Logarithmic);
-        ImGui::DragFloat("height (m)", &v->height, 0.01f, 0.01f, 100.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-        ImGui::DragFloat("slab (m)", &v->slab, 0.01f, 0.0f, 100.0f);
-        ImGui::SliderFloat("anisotropy", &v->anisotropy, -0.99f, 0.99f);
-        store(v->wind, c);
-        if (ImGui::DragFloat3("wind (m/s)", c, 0.01f))
-            v->wind = float3(c[0], c[1], c[2]);
-        ImGui::DragFloat("noise frequency", &v->noiseFrequency, 0.01f, 0.0f, 100.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-        ImGui::SliderFloat("noise threshold low", &v->noiseThresholdLow, 0.0f, 1.0f);
-        ImGui::SliderFloat("noise threshold high", &v->noiseThresholdHigh, 0.0f, 1.0f);
-
-        const uint resolutions[] = { 64, 128, 256, 512, 1024 };
-        const char* resolutionNames[] = { "64", "128", "256", "512", "1024" };
-        int current = 2;
-        for (int i = 0; i < ARRAYSIZE(resolutions); i++)
-            if (resolutions[i] == v->resolution)
-                current = i;
-        if (ImGui::Combo("map resolution", &current, resolutionNames, ARRAYSIZE(resolutionNames)))
-            v->resolution = resolutions[current];
-        ImGui::SliderFloat("up threshold", &v->upThreshold, 0.0f, 1.0f);
-        int blur = (int)v->blurRadius;
-        if (ImGui::SliderInt("blur radius (texels)", &blur, 0, 4))
-            v->blurRadius = (uint)blur;
-        ImGui::SliderFloat("coverage", &v->coverage, 0.0f, 1.0f);
-    }
-
     struct MeshOverride : ComponentBase<MeshOverride>
     {
         uint overrideMeshIndex; // MeshStorage meshIndex namespace (shared with normal Mesh::storageIndex)

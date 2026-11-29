@@ -46,17 +46,6 @@ namespace Components
         float BVHMinRadius = 512.0f;
         float BVHMaxRadius = 4096.0f;
     };
-    // The "Build Grid Mesh" button calls MeshLoader directly instead of going through a function
-    // pointer set up during MeshLoader::On() -- hence this file sitting after Loading.h.
-    static void TerrainPropertyDraw(char* p)
-    {
-        DefaultPropertyDraw(Terrain::mask, p);
-
-        Terrain* t = (Terrain*)p;
-        if (ImGui::Button("Build Grid Mesh"))
-            t->gridMesh = assetLibrary.meshLoader.BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
-    }
-
     struct TerrainBaking : ComponentBase<TerrainBaking>
     {
         Handle<Terrain> terrain;

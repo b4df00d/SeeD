@@ -2164,6 +2164,211 @@ void SetPhysicsPresetDynamicCompound(World::Entity root)
         removedBodies > 0 ? std::format(" ({} child RigidBody removed)", removedBodies) : std::string()));
 }
 
+// ---------------- metadata-driven property drawing (tags: MemberUI, ComponentMetaTypes.h) ----------------
+
+// bool / int / uint / enum members by their byte size, for @enum, @values and conditions.
+static int ReadMemberInt(const char* element, int size)
+{
+    switch (size)
+    {
+    case 1: return *(const uint8_t*)element;
+    case 2: return *(const int16_t*)element;
+    default: return *(const int32_t*)element;
+    }
+}
+static void WriteMemberInt(char* element, int size, int value)
+{
+    switch (size)
+    {
+    case 1: *(uint8_t*)element = (uint8_t)value; break;
+    case 2: *(int16_t*)element = (int16_t)value; break;
+    default: *(int32_t*)element = value; break;
+    }
+}
+
+// "member", "!member", "member==N", "member!=N" against another member of the same component.
+// Empty = true. An unknown member name is logged once and counts as true.
+static bool EvalMemberCondition(const ComponentInfo& cmp, const char* cmpData, const String& cond)
+{
+    if (cond.empty())
+        return true;
+    String c = cond;
+    bool negate = false;
+    if (c[0] == '!' && (c.size() < 2 || c[1] != '='))
+    {
+        negate = true;
+        c = String(c.substr(1));
+    }
+    String name = c, op;
+    int value = 0;
+    size_t opPos = c.find_first_of("=!");
+    if (opPos != String::npos && opPos + 1 < c.size() && c[opPos + 1] == '=')
+    {
+        name = String(c.substr(0, opPos));
+        op = String(c.substr(opPos, 2));
+        value = atoi(c.c_str() + opPos + 2);
+    }
+    name = String(name.substr(0, name.find_last_not_of(' ') + 1));
+    for (auto& m : cmp.members)
+    {
+        if (m.name != name)
+            continue;
+        int v = ReadMemberInt(cmpData + m.offset, m.dataCount > 0 ? m.size / m.dataCount : m.size);
+        bool result = op.empty() ? v != 0 : (op == "==" ? v == value : v != value);
+        return negate ? !result : result;
+    }
+    static std::unordered_set<std::string> reported;
+    if (reported.insert(cmp.name + "." + cond).second)
+        IOs::Log("{}: condition '{}' names no member", cmp.name.c_str(), cond.c_str());
+    return true;
+}
+
+// One element of a member (the member itself, or one entry of an array member).
+static void DrawMemberElement(const MemberInfo& m, char* element, int elementStride, const char* label)
+{
+    const MemberUI& ui = m.ui;
+    const char* format = ui.format.empty() ? "%.3f" : ui.format.c_str();
+    ImGuiSliderFlags flags = ui.log ? ImGuiSliderFlags_Logarithmic : 0;
+    bool isInteger = m.dataType == PropertyTypes::_int || m.dataType == PropertyTypes::_uint || m.dataType == PropertyTypes::_raw;
+
+    if (isInteger && !ui.enumNames.empty())
+    {
+        int v = ReadMemberInt(element, elementStride);
+        const char* preview = (v >= 0 && v < (int)ui.enumNames.size()) ? ui.enumNames[v].c_str() : "?";
+        if (ImGui::BeginCombo(label, preview))
+        {
+            for (int i = 0; i < (int)ui.enumNames.size(); i++)
+                if (ImGui::Selectable(ui.enumNames[i].c_str(), i == v))
+                    WriteMemberInt(element, elementStride, i);
+            ImGui::EndCombo();
+        }
+        return;
+    }
+    if (isInteger && !ui.values.empty())
+    {
+        int v = ReadMemberInt(element, elementStride);
+        std::string preview = std::to_string(v);
+        if (ImGui::BeginCombo(label, preview.c_str()))
+        {
+            for (int value : ui.values)
+                if (ImGui::Selectable(std::to_string(value).c_str(), value == v))
+                    WriteMemberInt(element, elementStride, value);
+            ImGui::EndCombo();
+        }
+        return;
+    }
+
+    switch (m.dataType)
+    {
+    case PropertyTypes::_int:
+    case PropertyTypes::_uint:
+        if (ui.hasDrag)
+            ImGui::DragInt(label, (int*)element, ui.speed, (int)ui.lo, (int)ui.hi, "%d", flags);
+        else if (ui.hasRange)
+            ImGui::SliderInt(label, (int*)element, (int)ui.lo, (int)ui.hi, "%d", flags);
+        else
+            ImGui::InputInt(label, (int*)element);
+        break;
+    case PropertyTypes::_float:
+        if (ui.hasDrag)
+            ImGui::DragFloat(label, (float*)element, ui.speed, ui.lo, ui.hi, format, flags);
+        else if (ui.hasRange)
+            ImGui::SliderFloat(label, (float*)element, ui.lo, ui.hi, format, flags);
+        else
+            ImGui::DragFloat(label, (float*)element);
+        break;
+    case PropertyTypes::_float2:
+    case PropertyTypes::_float3:
+    case PropertyTypes::_float4:
+    {
+        int n = m.dataType == PropertyTypes::_float2 ? 2 : (m.dataType == PropertyTypes::_float3 ? 3 : 4);
+        float* f = (float*)element;
+        if (ui.color && n >= 3)
+        {
+            ImGuiColorEditFlags colorFlags = ui.hdr ? (ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float) : 0;
+            if (n == 3)
+                ImGui::ColorEdit3(label, f, colorFlags);
+            else
+                ImGui::ColorEdit4(label, f, colorFlags);
+        }
+        else if (ui.hasDrag)
+            ImGui::DragScalarN(label, ImGuiDataType_Float, f, n, ui.speed, ui.hasRange ? &ui.lo : nullptr, ui.hasRange ? &ui.hi : nullptr, format, flags);
+        else if (ui.hasRange)
+            ImGui::SliderScalarN(label, ImGuiDataType_Float, f, n, &ui.lo, &ui.hi, format, flags);
+        else
+            ImGui::DragScalarN(label, ImGuiDataType_Float, f, n, 1.0f);
+        break;
+    }
+    case PropertyTypes::_quaternion:
+        ImGui::DragFloat4(label, (float*)element);
+        break;
+    case PropertyTypes::_float4x4:
+    {
+        float4x4& mat = *(float4x4*)element;
+        ImGui::Text("%s", label);
+        ImGui::DragFloat4("x", (float*)&mat[0]);
+        ImGui::DragFloat4("y", (float*)&mat[1]);
+        ImGui::DragFloat4("z", (float*)&mat[2]);
+        ImGui::DragFloat4("pos", (float*)&mat[3]);
+        break;
+    }
+    case PropertyTypes::_assetID:
+    {
+        ImGui::Text("%s", label);
+        assetID id = *(assetID*)element;
+        if (assetLibrary.map.contains(id))
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", assetLibrary.map[id].originalFilePath.c_str());
+        }
+        break;
+    }
+    case PropertyTypes::_Handle:
+        ImGui::Text("%s", label);
+        ImGui::SameLine();
+        UIHelpers::DrawHandle(*(EntityBase*)element, m.dataTemplateType);
+        break;
+    case PropertyTypes::_bool:
+        ImGui::Checkbox(label, (bool*)element);
+        break;
+    case PropertyTypes::_raw:
+        if (ui.text)
+            ImGui::InputText(label, element, (size_t)m.size);
+        else
+            ImGui::TextDisabled("%s", label);
+        break;
+    default:
+        break;
+    }
+}
+
+// A group of fields inside a component (@group, or a custom drawer's own section). Not a
+// CollapsingHeader: those are the components themselves in the property window. A group is an
+// unframed tree node in the header colour, with its fields indented under it. Call
+// EndPropertyGroup only when this returned true.
+static bool BeginPropertyGroup(const char* name, bool defaultOpen)
+{
+    ImGui::Spacing();
+    // the component header's own colour, made opaque (theme header colours carry alpha, so as text
+    // they can vanish into the window background)
+    ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_Header);
+    color.w = 1.0f;
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    // hover / press highlight: the input-field shades, not the header yellow the text is drawn in
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
+    bool open = ImGui::TreeNodeEx(name, ImGuiTreeNodeFlags_SpanAvailWidth | (defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0));
+    ImGui::PopStyleColor(3);
+    return open;
+}
+static void EndPropertyGroup()
+{
+    ImGui::TreePop();
+}
+
+// Every reflected member of a component, as its tags ask (MemberUI, ComponentMetaTypes.h). The
+// property window's drawer when a component has no custom one; custom drawers call it for the
+// fields and add their own buttons and read-outs around it.
 void DefaultPropertyDraw(Components::Mask mask, char* cmpData)
 {
     ComponentInfo* metaData = nullptr;
@@ -2177,95 +2382,98 @@ void DefaultPropertyDraw(Components::Mask mask, char* cmpData)
     }
     if (metaData == nullptr)
         return;
+    ParseComponentUI(*metaData);
+    auto& members = metaData->members;
 
-    uint pushID = 0;
-    for (uint memberIndex = 0; memberIndex < metaData->members.size(); memberIndex++)
-    {
-        ImGui::PushID(pushID++);
-        auto& m = metaData->members[memberIndex];
-        char* data = cmpData + m.offset;
-        // Element stride from the metadata rather than the C++ element type: hlslpp's float3 and
-        // float4x4 are wider than the floats they expose, so indexing them as a float array walks
-        // off the element boundary.
-        int elementStride = (m.dataCount > 0) ? (m.size / m.dataCount) : m.size;
-        ImGui::Text(m.name.c_str());
-        if (m.dataCount == 1)
-            ImGui::SameLine();
-        for (int dc = 0; dc < m.dataCount; dc++)
+    int overridesIndex = -1;
+    for (uint i = 0; i < members.size(); i++)
+        if (members[i].ui.overrides)
         {
-            ImGui::PushID(pushID++);
-            char* element = data + dc * elementStride;
-            switch (m.dataType)
-            {
-            case PropertyTypes::_int:
-            case PropertyTypes::_uint:
-                ImGui::InputInt("", (int*)element);
-                break;
-            case PropertyTypes::_float:
-                ImGui::DragFloat("", (float*)element);
-                break;
-            case PropertyTypes::_float2:
-                ImGui::DragFloat2("", (float*)element);
-                break;
-            case PropertyTypes::_float3:
-                ImGui::DragFloat3("", (float*)element);
-                break;
-            case PropertyTypes::_float4:
-                ImGui::DragFloat4("", (float*)element);
-                break;
-            case PropertyTypes::_quaternion:
-                ImGui::DragFloat4("", (float*)element);
-                break;
-            case PropertyTypes::_float4x4:
-            {
-                float4x4& mat = *(float4x4*)element;
-                ImGui::DragFloat4("x", (float*)&mat[0]);
-                ImGui::DragFloat4("y", (float*)&mat[1]);
-                ImGui::DragFloat4("z", (float*)&mat[2]);
-                ImGui::DragFloat4("pos", (float*)&mat[3]);
-            }
+            overridesIndex = (int)i;
             break;
-            case PropertyTypes::_assetID:
+        }
+
+    // Groups in order of first appearance, ungrouped members first.
+    std::vector<const MemberInfo*> groupHeads;
+    for (auto& m : members)
+    {
+        bool known = m.ui.group.empty();
+        for (auto* g : groupHeads)
+            known |= g->ui.group == m.ui.group;
+        if (!known)
+            groupHeads.push_back(&m);
+    }
+
+    for (int g = -1; g < (int)groupHeads.size(); g++)
+    {
+        String group = g < 0 ? String("") : groupHeads[g]->ui.group;
+        if (g >= 0 && !BeginPropertyGroup(group.c_str(), !groupHeads[g]->ui.groupClosed))
+            continue;
+
+        for (uint memberIndex = 0; memberIndex < members.size(); memberIndex++)
+        {
+            auto& m = members[memberIndex];
+            if (m.ui.group != group || m.ui.hidden || (int)memberIndex == overridesIndex)
+                continue;
+            if (!EvalMemberCondition(*metaData, cmpData, m.ui.showIf))
+                continue;
+
+            ImGui::PushID((int)memberIndex);
+            bool enabled = EvalMemberCondition(*metaData, cmpData, m.ui.enableIf);
+            if (overridesIndex >= 0 && (int)memberIndex > overridesIndex)
             {
-                assetID id = *(assetID*)element;
-                if (assetLibrary.map.contains(id))
+                // bit i = i-th member after `overrides` (RenderSettingsOverrideBit, World.h)
+                uint& bits = *(uint*)(cmpData + members[overridesIndex].offset);
+                uint bit = 1u << (memberIndex - overridesIndex - 1);
+                bool on = (bits & bit) != 0;
+                if (ImGui::Checkbox("##override", &on))
+                    bits = on ? (bits | bit) : (bits & ~bit);
+                ImGui::SetItemTooltip("override");
+                ImGui::SameLine();
+                enabled &= on;
+            }
+            ImGui::BeginDisabled(!enabled);
+
+            char* data = cmpData + m.offset;
+            // Element stride from the metadata rather than the C++ element type: hlslpp's float3 and
+            // float4x4 are wider than the floats they expose, so indexing them as a float array walks
+            // off the element boundary.
+            int count = (m.ui.text || m.dataType == PropertyTypes::_raw) ? 1 : m.dataCount; // raw arrays: just the name
+            int elementStride = (m.dataCount > 0) ? (m.size / m.dataCount) : m.size;
+            if (count == 1)
+            {
+                DrawMemberElement(m, data, elementStride, m.name.c_str());
+                if (!m.ui.tooltip.empty())
+                    ImGui::SetItemTooltip("%s", m.ui.tooltip.c_str());
+            }
+            else
+            {
+                bool open = ImGui::TreeNode(m.name.c_str());
+                if (!m.ui.tooltip.empty())
+                    ImGui::SetItemTooltip("%s", m.ui.tooltip.c_str());
+                if (open)
                 {
-                    if (ImGui::SmallButton("o"))
+                    for (int dc = 0; dc < count; dc++)
                     {
-                        fileBrowserWindow.Open([](String selectedPath)
-                            {
-                                int toto = 0;
-                                //add the path to the assetlib
-                                //assign the new id to the assetID
-                            }
-                        );
+                        ImGui::PushID(dc);
+                        DrawMemberElement(m, data + dc * elementStride, elementStride, std::format("[{}]", dc).c_str());
+                        ImGui::PopID();
                     }
-                    ImGui::SameLine();
-                    ImGui::Text(assetLibrary.map[id].originalFilePath.c_str());
+                    ImGui::TreePop();
                 }
             }
-            break;
-            case PropertyTypes::_Handle:
-            {
-                UIHelpers::DrawHandle(*(EntityBase*)element, m.dataTemplateType);
-            }
-            break;
-            case PropertyTypes::_bool:
-                ImGui::Checkbox("", (bool*)element);
-                break;
-            default:
-                break;
-            }
 
+            ImGui::EndDisabled();
             ImGui::PopID();
         }
-        ImGui::PopID();
+        if (g >= 0)
+            EndPropertyGroup();
     }
 }
 
 namespace Components
 {
-    // Shader picker (declared in World.h). A shader asset path is "<file.hlsl>|<PublicName>", and
+    // Shader picker. A shader asset path is "<file.hlsl>|<PublicName>", and
     // PublicName is declared by a "#pragma <stage> <PublicName> <entry...>" line in that file --
     // so instead of typing the string, pick the file in one combo and one of the variations it
     // declares in the other. ShaderLoader::ListVariations reads those pragmas with the very
@@ -2370,6 +2578,207 @@ namespace Components
             shaderFiles.clear();
             scanned = false;
         }
+    }
+}
+
+// ---------------- custom property drawers ----------------
+// The components whose window needs more than DefaultPropertyDraw (buttons, read-outs, a bit-flag
+// editor). Here, after every system, so they reach any of them without forward declarations.
+namespace Components
+{
+    // `flags` is a BitFlags<Flags>, which the metadata can only describe as _raw -- so
+    // DefaultPropertyDraw shows nothing at all for this component. One checkbox per bit instead.
+    //
+    // Two things this window cannot change, both by design:
+    //  - State is a transient COMPONENT (State::transient, World.h), so nothing edited here is written
+    //    to the .seed -- these bits are runtime scratch, they always come back at their default.
+    //  - a dirty bit unchecked here is ORed straight back on: the property window sets
+    //    instanceDirty|physicsDirty|constraintDirty whenever a drawer changed its component's bytes
+    //    (PropertyWindow, right after the PropertyDraw call), and unchecking one IS such a change. So the
+    //    dirty checkboxes are for RAISING a bit (forcing a re-sync); clearing is the consumer's job
+    //    and happens on its own next frame.
+    static void StatePropertyDraw(char* p)
+    {
+        State* state = (State*)p;
+
+        struct FlagRow { State::Flags bit; const char* name; const char* tooltip; };
+        const FlagRow rows[] =
+        {
+            { State::Flags::loaded,          "loaded",          "Set by MainView::UpdateInstances (Renderer.h) the first frame the instance is fully uploaded (mesh, material and shader all resolved)." },
+            { State::Flags::instanceDirty,   "instanceDirty",   "Re-upload the instance. Cleared by MainView::UpdateInstances (Renderer.h), its only reader." },
+            { State::Flags::BLAS,            "BLAS",            "Declared but unused -- nothing in the engine reads it today." },
+            { State::Flags::transient,       "transient",       "Regenerated every frame by a system (terrain quadtree instances, editor camera): SaveEntities skips the entity entirely, so it is never written to a .seed." },
+            { State::Flags::physicsDirty,    "physicsDirty",    "Re-apply the body properties, recreating the body when motionType changed. Cleared by Physics::Sync (Physic.h)." },
+            { State::Flags::constraintDirty, "constraintDirty", "Rebuild the constraint. Cleared by Physics::SyncConstraints, which runs AFTER Sync -- which is why it cannot share physicsDirty." },
+        };
+
+        for (uint i = 0; i < ARRAYSIZE(rows); i++)
+        {
+            bool on = state->flags.IsSet(rows[i].bit);
+            if (ImGui::Checkbox(rows[i].name, &on))
+            {
+                if (on) state->flags.Set(rows[i].bit);
+                else    state->flags.Unset(rows[i].bit);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", rows[i].tooltip);
+        }
+
+        ImGui::Spacing();
+        // The same three bits the property window raises on any edit -- here without having to
+        // actually change something, to re-push an entity through the instance and physics syncs.
+        if (ImGui::Button("Force re-sync"))
+        {
+            state->flags.Set(State::Flags::instanceDirty);
+            state->flags.Set(State::Flags::physicsDirty);
+            state->flags.Set(State::Flags::constraintDirty);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("raw 0x%02X", state->flags.ToRaw());
+    }
+
+    // Terrain: the fields, plus a "Build Grid Mesh" button (MeshLoader, Loading.h).
+    static void TerrainPropertyDraw(char* p)
+    {
+        DefaultPropertyDraw(Terrain::mask, p);
+
+        Terrain* t = (Terrain*)p;
+        if (ImGui::Button("Build Grid Mesh"))
+            t->gridMesh = assetLibrary.meshLoader.BuildTerrainGridMesh(t->gridSpacing, t->gridSize);
+    }
+
+    // RCBuggy: the setup sheet, plus derived numbers and the live state of the selected car.
+    static void RCBuggyPropertyDraw(char* p)
+    {
+        DefaultPropertyDraw(RCBuggy::mask, p);
+
+        ImGui::Spacing();
+        ImGui::SeparatorText("derived");
+
+        const RCBuggy& s = *(const RCBuggy*)p;
+        double pinion = s.pinion > 0 ? (double)s.pinion : 32.0;
+        double spur = s.spur > 0 ? (double)s.spur : 69.0;
+        double fdr = spur / pinion * (s.transmissionRatio > 0 ? s.transmissionRatio : 2.6);
+        double turns = s.motorTurns > 0 ? s.motorTurns : 17.5;
+        double kv = 38500.0 / turns * (1.0 + 0.006 * (isfinite(s.motorTiming) ? s.motorTiming : 0));
+        ImGui::Text("FDR %.2f, motor ~%.0f kV", fdr, kv);
+
+        World::Entity ent = editorState.selectedObject;
+        RCBuggySim::Runtime* rt = ent.IsValid() ? world.GetSystem<RCBuggySim::Manager>().Find(ent) : nullptr;
+        if (rt == nullptr || !rt->built)
+        {
+            ImGui::TextDisabled("no car built");
+            ImGui::SetItemTooltip("Needs Transform, a Dynamic RigidBody, a CollisionShape, RCBuggy and RCBuggyGeometry\non the same entity. The log says what failed.");
+            return;
+        }
+        const RCBuggySim::Params& P = rt->P;
+        double rollout = 2 * RCBuggySim::pi * P.end[1].radius / P.gearTotal * 1000.0;
+        double topSpeed = P.batteryVoltage * P.kvRad / P.gearTotal * P.end[1].radius * 3.6;
+        ImGui::Text("rollout %.1f mm/motor rev, no-load top speed %.0f km/h", rollout, topSpeed);
+        for (int end = 0; end < 2; end++)
+        {
+            const RCBuggySim::EndParams& E = P.end[end];
+            double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
+            double sprung = E.staticLoad / 9.81 - E.unsprungMass;
+            double freq = sprung > 0 ? sqrt(wheelRate / sprung) / (2 * RCBuggySim::pi) : 0;
+            double zeta = sprung > 0 ? E.dampLinear * E.motionRatio * E.motionRatio / (2 * sqrt(wheelRate * sprung)) : 0;
+            ImGui::Text("%s: camber link %.1f mm%s, motion ratio %.2f, preload %.1f N, %.1f Hz, damping %.2f",
+                end == 0 ? "front" : "rear", E.table.camberLinkLength * 1000.0,
+                end == 0 ? std::format(", steering link {:.1f} mm", E.table.tieRodLength * 1000.0).c_str() : "",
+                E.motionRatio, E.springForceStatic, freq, zeta);
+        }
+        ImGui::Text("full lock: inside %.1f deg, outside %.1f deg", P.end[0].table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -P.end[0].table.steerAtFullLock[1] * 180 / RCBuggySim::pi);
+
+        ImGui::SeparatorText("live");
+        ImGui::Text("%.1f km/h, motor %.0f rpm, %.0f A%s", rt->forwardSpeed * 3.6f, rt->motorRPM, rt->motorCurrent, rt->slipping ? ", slipper slipping" : "");
+        const char* names[4] = { "FL", "FR", "RL", "RR" };
+        for (int i = 0; i < 4; i++)
+        {
+            const RCBuggySim::Corner& c = rt->corner[i];
+            ImGui::Text("%s %s %5.1f N  travel %+5.1f mm  camber %+5.1f  slip %+5.2f / %+5.1f deg", names[i], c.contact ? "on " : "air",
+                c.load, c.travel, c.camber, c.slipRatio, c.slipAngle * 180.0f / 3.14159265f);
+        }
+    }
+
+    // Track: editor / rebuild buttons, the fields, and the jumps (arrays edited one jump at a time).
+    static void TrackPropertyDraw(char* p)
+    {
+        Track& t = *(Track*)p;
+        World::Entity ent = editorState.selectedObject;
+        bool isSelected = ent.IsValid() && ent.Has<Track>() && &ent.Get<Track>() == &t;
+
+        if (isSelected)
+        {
+            if (ImGui::Button("Open track editor"))
+                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
+            ImGui::SameLine();
+            if (ImGui::Button("Rebuild"))
+                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
+            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build)
+                ImGui::TextDisabled("%s", rec->build->message.c_str());
+        }
+        ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
+
+        DefaultPropertyDraw(Track::mask, p);
+
+        if (BeginPropertyGroup("Jumps", false))
+        {
+            for (uint j = 0; j < t.jumpCount; j++)
+            {
+                char label[64];
+                snprintf(label, sizeof(label), "Jump %u", j);
+                if (ImGui::TreeNode(label))
+                {
+                    TrackDrawJumpParams(t, j);
+                    if (ImGui::Button("delete"))
+                    {
+                        TrackDeleteJump(t, j);
+                        ImGui::TreePop();
+                        break;
+                    }
+                    ImGui::TreePop();
+                }
+            }
+            if (t.jumpCount < TRACK_MAX_JUMPS && ImGui::Button("add jump"))
+            {
+                uint j = t.jumpCount++;
+                t.ResetJump(j);
+            }
+            EndPropertyGroup();
+        }
+    }
+
+    // Gym: fit / rebuild buttons, then the fields.
+    static void GymPropertyDraw(char* p)
+    {
+        Gym& g = *(Gym*)p;
+        World::Entity ent = editorState.selectedObject;
+        bool isSelected = ent.IsValid() && ent.Has<Gym>() && &ent.Get<Gym>() == &g;
+
+        if (isSelected)
+        {
+            static float margin = 1.5f;
+            World::Entity track = trackEditorWindow.target;
+            if (!track.IsValid() || !track.Has<Track>())
+            {
+                track = world.First(Track::mask | Transform::mask);
+            }
+            ImGui::BeginDisabled(!track.IsValid());
+            if (ImGui::Button("Fit around track"))
+                FitGymAroundTrack(ent, track, margin);
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Centre the gym on the track (the one in the Track Editor, else the first one) and size it to its bounds plus the margin.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(80.0f);
+            ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
+            ImGui::SameLine();
+            if (ImGui::Button("Rebuild"))
+                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent, true);
+            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent, true); rec && rec->build)
+                ImGui::TextDisabled("%s", rec->build->message.c_str());
+        }
+
+        DefaultPropertyDraw(Gym::mask, p);
     }
 }
 
