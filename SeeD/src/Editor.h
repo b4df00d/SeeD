@@ -378,7 +378,7 @@ class HierarchyWindow : public EditorWindow
             ImGui::SetNextItemStorageID(node->entity.ToUInt());
             bool isOpen = false;
             if (filtered)
-                isOpen = ImGui::TreeNodeEx(node->name.c_str(), tree_node_flags);
+                isOpen = ImGui::TreeNodeEx((void*)(intptr_t)node->entity.ToUInt(), tree_node_flags, "%s", node->name.c_str());
             if (isOpen || (usingFilter && node->childs.size() > 0))
             {
                 ImGui::Indent(10);
@@ -480,14 +480,8 @@ public:
                 TreeNode newNode;
                 newNode.entity = { result[i].Get<Components::Entity>() };
                 bool hasName = result[i].Has<Components::Name>();
-                if (hasName)
-                {
-                    newNode.name = std::format("{}{}", result[i].Get<Components::Name>().name, i);
-                }
-                else
-                {
-                    newNode.name = std::format("{}{}", "un-name", i);
-                }
+                // Display name only: the ImGui ID comes from the entity (DrawNode), so duplicate names don't clash.
+                newNode.name = hasName ? result[i].Get<Components::Name>().name : "un-name";
                 newNode.parent = &root;
                 if (showUnname || hasName)
                     nodes.push_back(newNode);
@@ -3098,7 +3092,7 @@ public:
             ImGui::SameLine();
             // Split buttons (DropDownButton): the chevron picks the mode, the main part runs it.
             // "+C" in a button label = the mode that also applies to the children.
-            static int deleteMode = 0;
+            static int deleteMode = 1;
             static const char* deleteItems[] = { "This entity only", "This entity + all children" };
             static const char* deleteLabels[] = { "Delete", "Delete+C" };
             static const char* deleteTips[] = {
@@ -3124,7 +3118,7 @@ public:
                 return;
             }
             ImGui::SameLine();
-            static int staticMode = 0;
+            static int staticMode = 1;
             static const char* staticItems[] = { "This entity only", "This entity + all children with a mesh" };
             static const char* staticLabels[] = { "Static", "Static+C" };
             static const char* staticTips[] = {
@@ -3140,7 +3134,7 @@ public:
                 editorState.dirtyHierarchy = true;
             }
             ImGui::SameLine();
-            static int dynamicMode = 0;
+            static int dynamicMode = 1;
             static const char* dynamicItems[] = { "This entity only", "One body + convex hull per child mesh" };
             static const char* dynamicLabels[] = { "Dynamic", "Dynamic+C" };
             static const char* dynamicTips[] = {

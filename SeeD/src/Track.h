@@ -127,6 +127,16 @@ namespace Components
             jumpOffset[j] = 0.0f;
             jumpType[j] = 0;
             jumpWidth[j] = 0.0f;
+            jumpSegments[j] = 8;
+            jumpReverse[j] = false;
+            jumpTape[j] = true;
+            jumpTapeWidth[j] = 0.05f;
+            ApplyJumpTypeDefaults(j);
+        }
+        // Shape parameters for jumpType[j]; placement, width, reverse and tape are left alone.
+        // Called by ResetJump and when the editor changes a jump's type.
+        void ApplyJumpTypeDefaults(uint j)
+        {
             jumpHeight[j] = 0.2f;
             jumpUpLength[j] = 0.8f;
             jumpTopLength[j] = 0.6f;
@@ -134,11 +144,31 @@ namespace Components
             jumpGap[j] = 0.6f;
             jumpBumpLength[j] = 0.6f;
             jumpBumpCount[j] = 5;
-            jumpSegments[j] = 8;
             jumpSmooth[j] = true;
-            jumpReverse[j] = false;
-            jumpTape[j] = true;
-            jumpTapeWidth[j] = 0.05f;
+            switch (jumpType[j])
+            {
+            case 0: // tabletop
+                jumpSmooth[j] = false;
+                jumpTopLength[j] = 1.5f;
+                break;
+            case 1: // kicker
+                jumpSmooth[j] = false;
+                jumpHeight[j] = 0.1f;
+                jumpUpLength[j] = 1.0f;
+                break;
+            case 2: // double
+                jumpGap[j] = 1.0f;
+                jumpDownLength[j] = 1.5f;
+                jumpHeight[j] = 0.25f;
+                jumpTopLength[j] = 0.35f;
+                jumpUpLength[j] = 1.0f;
+                break;
+            case 4: // whoops
+                jumpHeight[j] = 0.06f;
+                jumpBumpLength[j] = 1.0f;
+                jumpBumpCount[j] = 4;
+                break;
+            }
         }
     };
 
@@ -3184,6 +3214,8 @@ public:
 
     int hoverPoint = -1, dragPoint = -1;
     int hoverJump = -1, dragJump = -1;
+    float dragJumpOffset = 0.0f;    // jump distance minus the mouse's arc when the drag started
+    bool dragJumpMoved = false;     // false until the mouse passes the drag threshold
     int hoverSegment = -1;
     TrackGen::V2 hoverSegmentPoint;
     bool panning = false;
@@ -3331,8 +3363,11 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
 {
     ImGui::PushID((int)j);
     int type = (int)std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1);
-    if (ImGui::Combo("type", &type, TrackGen::jumpTypeNames, TrackGen::jumpTypeCount))
+    if (ImGui::Combo("type", &type, TrackGen::jumpTypeNames, TrackGen::jumpTypeCount) && (uint)type != t.jumpType[j])
+    {
         t.jumpType[j] = (uint)type;
+        t.ApplyJumpTypeDefaults(j);
+    }
     ImGui::DragFloat("distance", &t.jumpDistance[j], 0.05f, 0.0f, 10000.0f, "%.2f m");
     ImGui::SetItemTooltip("Along the centerline from the first point.");
     ImGui::DragFloat("offset", &t.jumpOffset[j], 0.01f, -50.0f, 50.0f, "%.2f m");
@@ -3346,7 +3381,7 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
         if (type_ == TrackGen::jumpWhoops)
         {
             int count = (int)t.jumpBumpCount[j];
-            if (ImGui::SliderInt("count", &count, 1, 50))
+            if (ImGui::SliderInt("count", &count, 1, 6))
                 t.jumpBumpCount[j] = (uint)count;
         }
     }
@@ -3502,7 +3537,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     ImGui::SameLine();
     modeButton("Draw", Mode::draw);
     ImGui::SameLine();
-    modeButton("Jumps", Mode::jumps);
+    modeButton("Jumps##mode", Mode::jumps);   // "Jumps" alone clashes with the Jumps collapsing header
     ImGui::SameLine();
     modeButton("Image", Mode::image);
     if (ImGui::Button("New drawing"))
@@ -3965,9 +4000,12 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
         {
             if (hoverJump >= 0)
             {
-                PushUndo(t);
+                // selecting must not move it: the jump keeps its grab offset and only moves once the
+                // mouse is really dragged (undo is pushed then, not for a plain selection click)
                 selectedJump = hoverJump;
                 dragJump = hoverJump;
+                dragJumpOffset = t.jumpDistance[hoverJump] - NearestArc(*b, mouse);
+                dragJumpMoved = false;
             }
             else if (t.jumpCount < TRACK_MAX_JUMPS)
             {
@@ -3977,12 +4015,29 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 t.jumpDistance[j] = NearestArc(*b, mouse);
                 selectedJump = (int)j;
                 dragJump = (int)j;
+                dragJumpOffset = 0.0f;
+                dragJumpMoved = true;   // undo already pushed for the add
             }
         }
         if (dragJump >= 0)
         {
             if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && dragJump < (int)t.jumpCount && b && b->ok)
-                t.jumpDistance[dragJump] = NearestArc(*b, mouse);
+            {
+                if (dragJumpMoved || ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                {
+                    if (!dragJumpMoved)
+                    {
+                        PushUndo(t);
+                        dragJumpMoved = true;
+                    }
+                    float d = NearestArc(*b, mouse) + dragJumpOffset;
+                    if (b->cyclic && b->total > 0.0f)
+                        d = fmodf(fmodf(d, b->total) + b->total, b->total);
+                    else
+                        d = Clamp(d, 0.0f, b->total);
+                    t.jumpDistance[dragJump] = d;
+                }
+            }
             else
                 dragJump = -1;
         }

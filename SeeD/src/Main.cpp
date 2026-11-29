@@ -113,7 +113,11 @@ struct Options
 
 struct EngineState
 {
+#ifdef SEED_DEPLOY
+    bool playing = true;    // a deployed game starts in play mode
+#else
     bool playing = false;
+#endif
 };
 EngineState engineState;
 

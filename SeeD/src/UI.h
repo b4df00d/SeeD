@@ -8,7 +8,11 @@
 // selection) is pushed to it by SelectionSync (Editor.h).
 struct EditorState
 {
+#ifdef SEED_DEPLOY
+    bool show = false;              // a deployed game starts with the editor hidden (Tab still toggles it)
+#else
     bool show = true;
+#endif
     World::Entity selectedObject = entityInvalid;
     bool dirtyHierarchy = true;     // hierarchy-only edits (filter, rename); entity add/remove is World::structureVersion
 
