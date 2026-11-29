@@ -63,7 +63,10 @@
 
 // ---------------- profiling ----------------
 // TracyClient.cpp (the implementation) is compiled with these same defines in Tracy.cpp.
+// Deploy builds (the shipped game) have no profiler : no listening socket, ZoneScoped compiles out.
+#ifndef SEED_DEPLOY
 #define TRACY_ENABLE
+#endif
 #define TRACY_ON_DEMAND
 #define TRACY_NO_SYSTEM_TRACING
 #include "../../Third/tracy-master/public/tracy/Tracy.hpp"
@@ -84,7 +87,9 @@
 #include "../../Third/D3D12MemoryAllocator-master/include/D3D12MemAlloc.h"
 // pix3.h only emits events when USE_PIX is defined before it (GPU.h / Renderer.h test it too).
 // current version of pix and thread is not good ! do define No_Thread for pix to work
+#ifndef SEED_DEPLOY // Deploy ships no WinPixEventRuntime.dll
 #define USE_PIX
+#endif
 #ifdef USE_PIX
 #include "pix3.h"
 #endif

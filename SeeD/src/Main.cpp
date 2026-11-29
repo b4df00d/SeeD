@@ -35,6 +35,32 @@ void operator delete(void* ptr) noexcept
 #include "Containers.h"
 #include "String.h"
 
+// Folder holding the running exe, trailing separator. The runtime files the build ships with the exe
+// (bin\, and Deploy's shaders\ and project\) are found from here, never from the working directory.
+const String& ExeDir()
+{
+    static String dir = []()
+    {
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        return String(std::filesystem::path(exe).parent_path().string() + "\\");
+    }();
+    return dir;
+}
+
+// Every runtime DLL lives in <exe>\bin\ (SeeD.vcxproj), and all of them are delay-loaded, so this
+// runs before the first one is needed. Default dirs = exe dir + System32 + the AddDllDirectory ones;
+// it applies to LoadLibrary calls made inside those DLLs too (dxcompiler -> dxil, dstorage -> dstoragecore).
+void SetupDllDirectory()
+{
+    std::filesystem::path bin = std::filesystem::path((std::string)(ExeDir() + "bin"));
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    AddDllDirectory(bin.wstring().c_str());
+    // Exception: dstorage.dll looks for DStorageCore.dll next to the exe only (DStorageGetFactory
+    // then fails and returns no factory). Loaded here first, by full path, it finds it already in.
+    LoadLibraryExW((bin / L"dstoragecore.dll").wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
 
 struct Options
 {
@@ -121,6 +147,20 @@ EngineState engineState;
 
 int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nCmdShow)
 {
+    SetupDllDirectory();
+
+#ifdef SEED_DEPLOY
+    // The shipped game folder: <exe>\shaders\ holds src\Shaders, <exe>\project\ the project, and the
+    // exe can be started from anywhere (shortcut, other cwd). tools\Deploy.ps1 builds that folder.
+    SetCurrentDirectoryW(std::filesystem::path((std::string)ExeDir()).wstring().c_str());
+    ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
+#endif
+    String projectArg = lpCmdLine ? String(lpCmdLine) : String("");
+#ifdef SEED_DEPLOY
+    if (projectArg.empty())
+        projectArg = ExeDir() + "project";
+#endif
+
     Engine engine;
 
 #ifdef _DEBUG
@@ -128,7 +168,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 #endif
     ios.window.windowInstance = hInstance;
 
-    project.Load(lpCmdLine ? String(lpCmdLine) : String(""));
+    project.Load(projectArg);
     project.Setup();
     project.SetupRenderSettings();
 

@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.10.35122.118
+# Visual Studio Version 18
+VisualStudioVersion = 18.13.12412.241 insiders
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "SeeD", "SeeD\SeeD.vcxproj", "{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}"
 	ProjectSection(ProjectDependencies) = postProject
@@ -16,6 +16,8 @@ Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
 		Debug|x86 = Debug|x86
+		Deploy|x64 = Deploy|x64
+		Deploy|x86 = Deploy|x86
 		Release|x64 = Release|x64
 		Release|x86 = Release|x86
 	EndGlobalSection
@@ -24,6 +26,10 @@ Global
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Debug|x64.Build.0 = Debug|x64
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Debug|x86.ActiveCfg = Debug|Win32
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Debug|x86.Build.0 = Debug|Win32
+		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Deploy|x64.ActiveCfg = Deploy|x64
+		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Deploy|x64.Build.0 = Deploy|x64
+		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Deploy|x86.ActiveCfg = Deploy|x64
+		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Deploy|x86.Build.0 = Deploy|x64
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Release|x64.ActiveCfg = Release|x64
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Release|x64.Build.0 = Release|x64
 		{5E0452FB-CF94-4913-A7BB-BA6AA6C76B59}.Release|x86.ActiveCfg = Release|Win32
@@ -32,6 +38,10 @@ Global
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Debug|x64.Build.0 = Debug|x64
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Debug|x86.ActiveCfg = Debug|Win32
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Debug|x86.Build.0 = Debug|Win32
+		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Deploy|x64.ActiveCfg = Release|x64
+		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Deploy|x64.Build.0 = Release|x64
+		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Deploy|x86.ActiveCfg = Profile|Win32
+		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Deploy|x86.Build.0 = Profile|Win32
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Release|x64.ActiveCfg = Release|x64
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Release|x64.Build.0 = Release|x64
 		{371B9FA9-4C90-4AC6-A123-ACED756D6C77}.Release|x86.ActiveCfg = Release|Win32
@@ -40,6 +50,10 @@ Global
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Debug|x64.Build.0 = Debug|x64
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Debug|x86.ActiveCfg = Debug|Win32
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Debug|x86.Build.0 = Debug|Win32
+		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Deploy|x64.ActiveCfg = Release|x64
+		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Deploy|x64.Build.0 = Release|x64
+		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Deploy|x86.ActiveCfg = Release|Win32
+		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Deploy|x86.Build.0 = Release|Win32
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x64.ActiveCfg = Release|x64
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x64.Build.0 = Release|x64
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x86.ActiveCfg = Release|Win32

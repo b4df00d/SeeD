@@ -61,13 +61,17 @@ JPH_NAMESPACE_BEGIN
 
 ExternalProfileMeasurement::ExternalProfileMeasurement(const char* inName, JPH::uint32 inColor)
 {
+#ifdef TRACY_ENABLE // off in Deploy builds, but Jolt.lib is shared with Release and still calls these
     static_assert(sizeof(tracy::ScopedZone) <= sizeof(mUserData), "Tracy zone no longer fits in Jolt's measurement scratch");
     new (mUserData) tracy::ScopedZone(0, nullptr, 0, nullptr, 0, inName, strlen(inName), inColor);
+#endif
 }
 
 ExternalProfileMeasurement::~ExternalProfileMeasurement()
 {
+#ifdef TRACY_ENABLE
     ((tracy::ScopedZone*)mUserData)->~ScopedZone();
+#endif
 }
 
 JPH_NAMESPACE_END

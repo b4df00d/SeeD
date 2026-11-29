@@ -2931,9 +2931,11 @@ public:
 
         // Turns out we can simply ignore the exception ...
 
+        // nvngx_dlss*.dll ship in <exe>\bin\ with the other runtime DLLs (SeeD.vcxproj)
+        static const std::wstring binDir = std::filesystem::path((std::string)(ExeDir() + "bin")).wstring();
         static const wchar_t* dll_paths[] =
         {
-            L".",
+            binDir.c_str(),
         };
 
         NVSDK_NGX_FeatureCommonInfo feature_common_info{};

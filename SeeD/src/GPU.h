@@ -4,7 +4,7 @@
 
 
 extern "C" { _declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12_SDK_VERSION; }
-extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\bin\\D3D12\\"; } // relative to the exe; = Microsoft_Direct3D_D3D12_D3D12SDKPath in SeeD.vcxproj
 
 
 #include "Shaders/structs.hlsl"

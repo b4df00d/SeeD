@@ -113,7 +113,18 @@ public:
         else
         {
             fs::path p = arg;
-            if (fs::is_directory(p, ec)) file = p / "project.seedproj";
+            if (fs::is_directory(p, ec))
+            {
+                // a dir: its project.seedproj, else the first .seedproj in it (a deployed game's project\)
+                file = p / "project.seedproj";
+                if (!fs::exists(file, ec))
+                    for (auto& entry : fs::directory_iterator(p, ec))
+                        if (entry.path().extension() == ".seedproj")
+                        {
+                            file = entry.path();
+                            break;
+                        }
+            }
             else file = p;
         }
         file = fs::absolute(file);
@@ -123,7 +134,9 @@ public:
 
         bool parsed = Parse(file.string());
 
+#ifndef SEED_DEPLOY // a deployed game ships only Cache, no import sources
         fs::create_directories((std::string)SourceDirAbs(), ec);
+#endif
         fs::create_directories((std::string)CacheDirAbs(), ec);
         return parsed;
     }

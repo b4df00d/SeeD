@@ -137,6 +137,9 @@ class ProfilerWindow : public EditorWindow
 
     void OpenTracy()
     {
+#ifdef SEED_DEPLOY
+        return; // no profiler in a deployed game (TRACY_ENABLE is off, ThirdParty.h)
+#endif
         // additional information
         STARTUPINFO si;
         PROCESS_INFORMATION pi;
@@ -2500,7 +2503,7 @@ namespace Components
         {
             scanned = true;
             std::error_code ec;
-            for (auto& entry : std::filesystem::directory_iterator(ShaderLoader::shadersPath, ec))
+            for (auto& entry : std::filesystem::directory_iterator((std::string)ShaderLoader::shaderRoot, ec))
             {
                 if (entry.is_directory() || entry.path().extension() != ".hlsl")
                     continue;

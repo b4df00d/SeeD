@@ -120,6 +120,9 @@ struct AssetCatalog
     String FindInImportPath(String name)
     {
         ZoneScoped;
+#ifdef SEED_DEPLOY
+        return ""; // a deployed game has no import sources, only the Cache
+#endif
         size_t last = name.find_last_of("\\");
         if (last != -1)
             name = name.substr(last + 1);
@@ -2435,8 +2438,8 @@ public :
 		ZoneScoped;
         bool compiled = false;
 
-        auto wfile = file.ToWString();
-        auto includePath = std::wstring(L"src\\Shaders\\");
+        auto wfile = Resolve(file).ToWString();
+        auto includePath = shaderRoot.ToWString();
         auto entryName = std::wstring(entry.ToWString());
         auto typeName = std::wstring(type.ToWString());
         std::vector<std::wstring> wdefines;
@@ -2545,7 +2548,10 @@ public :
         }
 
         ReflectionStats refl{};
-        ShaderReflection(pResults, shader, &refl);
+        if (type.substr(0, 4) == "lib_")
+            LibraryReflection(pResults, &refl);
+        else
+            ShaderReflection(pResults, shader, &refl);
         shaderStats.RecordStage(entry, type, refl, (uint)shaderBytecode.BytecodeLength);
 
 #if 0
@@ -3028,6 +3034,46 @@ public :
         return pso;
     }
 
+    // Raytracing libraries (lib_6_x) only reflect as ID3D12LibraryReflection: asking for an
+    // ID3D12ShaderReflection fails with E_NOINTERFACE. Stats are summed over the library's functions
+    // (temp registers: the worst one); no thread group or outputs to read.
+    void LibraryReflection(IDxcResult* pResults, ReflectionStats* outStats)
+    {
+        IDxcBlob* pReflectionData = nullptr;
+        pResults->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&pReflectionData), nullptr);
+        if (pReflectionData == nullptr)
+            return;
+        DxcBuffer reflectionBuffer;
+        reflectionBuffer.Ptr = pReflectionData->GetBufferPointer();
+        reflectionBuffer.Size = pReflectionData->GetBufferSize();
+        reflectionBuffer.Encoding = 0;
+        ID3D12LibraryReflection* pLibraryReflection = nullptr;
+        HRESULT hr = DxcUtils->CreateReflection(&reflectionBuffer, IID_PPV_ARGS(&pLibraryReflection));
+        pReflectionData->Release();
+        if (FAILED(hr))
+        {
+            IOs::Log("library reflection failed (hr 0x{:08X})", (uint)hr);
+            return;
+        }
+
+        D3D12_LIBRARY_DESC libDesc;
+        pLibraryReflection->GetDesc(&libDesc);
+        ReflectionStats stats{};
+        for (uint i = 0; i < libDesc.FunctionCount; i++)
+        {
+            D3D12_FUNCTION_DESC fnDesc;
+            pLibraryReflection->GetFunctionByIndex(i)->GetDesc(&fnDesc);
+            stats.instrTotal += fnDesc.InstructionCount;
+            stats.instrFloat += fnDesc.FloatInstructionCount;
+            stats.instrInt += fnDesc.IntInstructionCount;
+            stats.instrTex += fnDesc.TextureLoadInstructions;
+            stats.tempRegs = std::max(stats.tempRegs, (uint)fnDesc.TempRegisterCount);
+        }
+        pLibraryReflection->Release();
+        if (outStats != nullptr)
+            *outStats = stats;
+    }
+
     void ShaderReflection(IDxcResult* pResults, Shader* shader = NULL, ReflectionStats* outStats = nullptr)
     {
         // Reflection to get custom cbuffer layout
@@ -3216,6 +3262,18 @@ public :
     }
 
     static constexpr const char* shadersPath = "src\\Shaders\\";
+    // Where shadersPath really is on disk. shadersPath stays in every shader asset path and id
+    // ("src\Shaders\mesh.hlsl|DefaultG", hashed and saved in .seed files), so only the file accesses
+    // go through Resolve(). Dev: the same, relative to the cwd (SeeD\). Deploy: <exe>\shaders\ (Main.cpp).
+    static inline String shaderRoot = shadersPath;
+    static String Resolve(const String& path)
+    {
+        std::string p = (std::string)path;
+        size_t prefix = strlen(shadersPath);
+        if (p.compare(0, prefix, shadersPath) == 0)
+            return shaderRoot + p.substr(prefix);
+        return path;
+    }
 
     // One "#pragma <stage> <PublicName> <entry...> [defines]" line: how a .hlsl declares the
     // shader variations it holds. <PublicName> is what goes after '|' in a shader asset path
@@ -3416,7 +3474,7 @@ public :
         visited->push_back(file);
 
         String line;
-        std::ifstream myfile((std::string)file);
+        std::ifstream myfile((std::string)Resolve(file));
         if (!myfile.is_open())
             return;
 
@@ -3448,12 +3506,13 @@ public :
             declaredTargets = &ownedTargets;
 
         bool compiled = false;
+        String diskFile = Resolve(file); // creationTime is keyed by it: the hot-reload check stats those keys
         struct stat result;
-        if (stat(file.c_str(), &result) == 0 && shader.creationTime.find(file) == shader.creationTime.end())
-            shader.creationTime[file] = result.st_mtime;
+        if (stat(diskFile.c_str(), &result) == 0 && shader.creationTime.find(diskFile) == shader.creationTime.end())
+            shader.creationTime[diskFile] = result.st_mtime;
 
         String line;
-        std::ifstream myfile(file);
+        std::ifstream myfile(diskFile);
         if (!myfile.is_open())
             return false;
 
@@ -3540,7 +3599,9 @@ public:
         namespace fs = std::filesystem;
         std::error_code ec;
         fs::create_directories((std::string)assetsPath, ec);
+#ifndef SEED_DEPLOY // a deployed game ships only Cache, no import sources
         fs::create_directories((std::string)importPath, ec);
+#endif
 
         meshStorage.On();
         meshLoader.On();
