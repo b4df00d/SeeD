@@ -39,23 +39,6 @@
 
 #include "RCBuggyKinematics.h"
 
-#pragma push_macro("min")
-#pragma push_macro("max")
-#undef min
-#undef max
-#pragma float_control(precise, on, push)
-#include <Jolt/Physics/Collision/CastResult.h>
-#include <Jolt/Physics/Collision/ShapeCast.h>
-#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
-#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
-#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
-#include <Jolt/Physics/Collision/Shape/DecoratedShape.h>
-#include <Jolt/Physics/PhysicsStepListener.h>
-#include <Jolt/Core/FPException.h>
-#include <mutex>
-#pragma float_control(pop)
-#pragma pop_macro("max")
-#pragma pop_macro("min")
 
 namespace Components
 {

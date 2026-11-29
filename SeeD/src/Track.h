@@ -19,9 +19,6 @@
 // polyline, the auto-rounded corners do the work), the max-verts-per-mesh splitting (meshlets do it),
 // the checkpoint empties, the reference image, the gym, the glTF export.
 
-#include <memory>
-#include <random>
-#include <unordered_set>
 
 #define TRACK_MAX_POINTS 128
 #define TRACK_MAX_JUMPS 16

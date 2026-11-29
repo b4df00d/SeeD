@@ -25,10 +25,6 @@ public:
     }
 };
 
-#include <bitset>
-#include <ostream>
-#include <type_traits>
-#include <utility>
 
 // Helper class for bitwise flag-like operations on scoped enums.
 //

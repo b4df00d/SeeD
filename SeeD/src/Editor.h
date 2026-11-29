@@ -2572,7 +2572,6 @@ public:
 };
 PropertyWindow propertyWindow;
 
-#include "../../Third/ImGuizmo-master/ImGuizmo.h"
 class Guizmo : public EditorWindow
 {
 public:
@@ -2844,7 +2843,6 @@ public:
 };
 Guizmo guizmo;
 
-#include <format>
 class ECSWindow : public EditorWindow
 {
 public:

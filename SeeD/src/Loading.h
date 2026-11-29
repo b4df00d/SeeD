@@ -165,11 +165,8 @@ struct AssetCatalog
     }
 };
 
-#include <wincodec.h>
 //#include "../../Third/DirectXTex-main/WICTextureLoader/WICTextureLoader12.h"
 //#include "../../Third/DirectXTex-main/DDSTextureLoader/DDSTextureLoader12.h"
-#include "../../Third/DirectXTex-main/DirectXTex/DirectXTex.h"
-#include <dstorage.h>
 
 // "0x80070002 (The system cannot find the file specified.)" for logs
 inline std::string HResultText(HRESULT hr)
@@ -725,7 +722,6 @@ public:
     }
 };
 
-#include "../../Third/meshoptimizer-master/src/meshoptimizer.h"
 class MeshLoader
 {
 public:
@@ -1073,12 +1069,6 @@ public:
     }
 };
 
-#include "../../Third/assimp-master/include/assimp/Importer.hpp"
-#include "../../Third/assimp-master/include/assimp/Exporter.hpp"
-#include "../../Third/assimp-master/include/assimp/scene.h"
-#include "../../Third/assimp-master/include/assimp/postprocess.h"
-#include "../../Third/assimp-master/include/assimp/GltfMaterial.h"
-#include "../../Third/omm-main/include/omm.hpp"
 
 // ---------------- OMM bake core ----------------
 // Shared by the import-time bake (SceneLoader::BakeOMM, for sources that reference their albedo)
@@ -1326,7 +1316,6 @@ namespace OMMBake
             meshPath.c_str());
     }
 }
-#include <cstdarg>
 class SceneLoader
 {
     AssetCatalog& catalog;
@@ -2104,9 +2093,6 @@ public:
 };
 
 
-#include <deque>
-#include <unordered_set>
-#include <atomic>
 
 // Runtime OMM baker, for meshes whose alpha texture is paired with them in-engine, where the
 // import-time bake can't see the pairing. Bakes on a worker thread and (re)writes the {hash}.omm
@@ -2219,8 +2205,6 @@ private:
 };
 
 
-#pragma comment(lib, "dxcompiler.lib")
-#include "../../Third/DirectXShaderCompiler-main/inc/dxcapi.h"
 
 // DXC reflection numbers for one compiled shader stage.
 struct ReflectionStats

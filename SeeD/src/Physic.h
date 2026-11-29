@@ -1,58 +1,7 @@
 #pragma once
 
-// windows.h (via Time.h) defines min/max as macros and SeeD relies on them, so NOMINMAX is not an
-// option engine-wide -- but they break Jolt's JPH::min / JPH::max declarations. Hide them for the
-// duration of the Jolt includes only.
-#pragma push_macro("min")
-#pragma push_macro("max")
-#undef min
-#undef max
+// Jolt headers: ThirdParty.h (included with /fp:precise, see there).
 
-// SeeD builds with /fp:fast, and MSVC 19.52 /O2 /fp:fast miscompiles Jolt's SIMD sign-mask math:
-// Quat::operator* flips term signs and returns a non-unit quaternion (trips the IsNormalized
-// assert in MotionProperties::GetInverseInertiaForRotation, Release only). Precise semantics for
-// every Jolt inline function fixes it, even when inlined into /fp:fast SeeD code. Jolt.lib itself
-// is built /fp:precise for the same reason (Build/CMakeLists.txt).
-#pragma float_control(precise, on, push)
-
-#include <Jolt/Jolt.h>
-#include <Jolt/RegisterTypes.h>
-#include <Jolt/Core/Factory.h>
-#include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
-#include <Jolt/Physics/Body/BodyID.h>
-#include <Jolt/Physics/Body/MotionType.h>
-#include <Jolt/Physics/Body/BodyCreationSettings.h>
-#include <Jolt/Physics/Body/BodyLock.h>
-#include <Jolt/Physics/Body/BodyLockMulti.h>
-#include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/Collision/ObjectLayer.h>
-#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
-#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
-#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
-#include <Jolt/Physics/Body/BodyFilter.h>
-#ifdef JPH_DEBUG_RENDERER
-#include <Jolt/Renderer/DebugRendererSimple.h>
-#endif
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
-#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
-#include <Jolt/Physics/Collision/Shape/MeshShape.h>
-#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
-#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
-#include <Jolt/Physics/Collision/ContactListener.h>
-#include <Jolt/Physics/Constraints/PointConstraint.h>
-#include <Jolt/Physics/Constraints/HingeConstraint.h>
-#include <Jolt/Physics/Constraints/SliderConstraint.h>
-#include <Jolt/Physics/Constraints/FixedConstraint.h>
-#include <Jolt/Physics/Constraints/DistanceConstraint.h>
-
-#pragma float_control(pop)
-
-#pragma pop_macro("max")
-#pragma pop_macro("min")
 
 
 // Authored floats come from the property window or an old file and can be anything (NaN breaks

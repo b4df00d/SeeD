@@ -206,6 +206,7 @@ copy /Y "..\Third\omm-main\bin\*.*" "..\x64\Release\"</Command>
     <ClInclude Include="src\String.h" />
     <ClInclude Include="src\Tasks.h" />
     <ClInclude Include="src\Terrain.h" />
+    <ClInclude Include="src\ThirdParty.h" />
     <ClInclude Include="src\Time.h" />
     <ClInclude Include="src\UI.h" />
     <ClInclude Include="src\UIHelpers.h" />
@@ -226,7 +227,17 @@ copy /Y "..\Third\omm-main\bin\*.*" "..\x64\Release\"</Command>
     <ClCompile Include="..\Third\imgui-docking\imgui_widgets.cpp" />
     <ClCompile Include="..\Third\imgui-docking\misc\cpp\imgui_stdlib.cpp" />
     <ClCompile Include="..\Third\ImGuizmo-master\ImGuizmo.cpp" />
-    <ClCompile Include="src\Main.cpp" />
+    <ClCompile Include="src\Main.cpp">
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>ThirdParty.h</PrecompiledHeaderFile>
+    </ClCompile>
+    <ClCompile Include="src\Tracy.cpp">
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="src\ThirdParty.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+      <PrecompiledHeaderFile>ThirdParty.h</PrecompiledHeaderFile>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

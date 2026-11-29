@@ -1,15 +1,7 @@
 ﻿#pragma once
 
-#include <map>
 #include "Shaders/structs.hlsl"
 
-#include "ffx_api/ffx_api.hpp"
-#include "ffx_api/dx12/ffx_api_dx12.hpp"
-#include "FidelityFX/host/backends/dx12/ffx_dx12.h"
-#include "FidelityFX/host/ffx_spd.h"
-#include "nvsdk_ngx.h"
-#include "nvsdk_ngx_helpers.h"
-#include "nvsdk_ngx_helpers_dlssd.h"
 
 // What the user tunes about rendering: written by the Rendering window and the project file, read
 // by the renderer every frame. The renderer applies a change on its own: a new technique or DLSS

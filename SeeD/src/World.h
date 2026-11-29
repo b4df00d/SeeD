@@ -1,18 +1,4 @@
 #pragma once
-#include <bitset>
-#include <atomic>
-#include <concepts>
-#include <type_traits>
-#include <filesystem>
-#include <unordered_map>
-#include <unordered_set>
-#include <algorithm>
-#include <deque>
-#include <vector>
-#include <cmath>
-#include <cfloat>
-#include <functional>
-#include <memory>
 
 struct assetID
 {

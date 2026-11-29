@@ -1,17 +1,7 @@
 #pragma once
 
-#include <WinUser.h>
-#include "Shellapi.h"
 
-#include <io.h>
-#include <fcntl.h>
 
-// Game controllers: XInput for Xbox pads, winmm's joystick API for everything else Windows sees as a
-// game controller (an RC transmitter in USB joystick mode or on a sim dongle, a wheel, a DirectInput pad).
-#include <Xinput.h>
-#include <mmsystem.h>
-#pragma comment(lib, "Xinput.lib")
-#pragma comment(lib, "winmm.lib")
 
 #define VK_0 0x30
 #define VK_1 0x31

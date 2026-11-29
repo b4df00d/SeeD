@@ -3,9 +3,6 @@
 // Lap counter + timer: a start/finish line component, the ECS system that times every car across
 // it, and the in-game HUD (a GameWindow, UI.h) that shows the player's laps.
 
-#include <chrono>
-#include <deque>
-#include <unordered_map>
 
 namespace Components
 {

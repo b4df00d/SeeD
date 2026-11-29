@@ -1,28 +1,11 @@
 #pragma once
 
-#include <format>
-#include <algorithm>
-#include <vector>
-#include <map>
-#include <atomic>
 
-#pragma comment(lib, "d3d12.lib")
-#pragma comment(lib, "dxgi.lib")
-#include <d3d12.h>
-#include <d3d12shader.h>
-#include <dxgi1_4.h>
-#include "D3d12sdklayers.h"
-#include "../../Third/D3D12MemoryAllocator-master/include/D3D12MemAlloc.h"
 
 
 extern "C" { _declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12_SDK_VERSION; }
 extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 
-// current version of pix and thread is not good ! do define No_Thread for pix to work
-#define USE_PIX
-#ifdef USE_PIX
-#include "pix3.h"
-#endif
 
 #include "Shaders/structs.hlsl"
 
