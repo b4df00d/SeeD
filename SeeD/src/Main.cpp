@@ -171,33 +171,15 @@
 // 
 // [ ] 27. do a smater system to check cpu and gpu struct sizes and alignments. (structs.h)
 //
-// [ ] 28. PSO render target formats are guessed from PS reflection and do not match the textures
-//         they are bound to. ShaderLoader fills shader.outputs from the PS output signature
-//         (Loading.h ~2860), so a "float4 : SV_Target0" always becomes R32G32B32A32_FLOAT. The
-//         shaders already declare the real format in the comment after the semantic, but the
-//         parser meant to read it is commented out (Loading.h ~3094), so the comment is currently
-//         decoration. Every graphics PSO branch (gBuffer/forward/debug) then copies the guessed
-//         formats into RTFormats. Current mismatches:
-//         - mesh.hlsl: 5 of 6 slots wrong (albedo/specularAlbedo R32G32B32A32_FLOAT vs
-//           R8G8B8A8_UNORM, normal vs R16G16B16A16_FLOAT, metalness R32_FLOAT vs R8_UNORM,
-//           motion R32G32_FLOAT vs R16G16_FLOAT). Only instanceID (uint -> R32_UINT) matches.
-//         - terrainmesh.hlsl: same shape.
-//         - debug.hlsl: R32G32B32A32_FLOAT vs 'lighted' R16G16B16A16_FLOAT.
-//         D3D12 only validates this on an EXECUTED draw (ERROR #613
-//         RENDER_TARGET_FORMAT_MISMATCH_PIPELINE_STATE), not at PSO creation or
-//         OMSetRenderTargets -- and the gBuffer draws via ExecuteIndirect, which does nothing when
-//         the GPU-side count is 0. That is why this has stayed hidden: it only fires once
-//         something actually draws, and only under the debug layer. In Release it is undefined
-//         behaviour that drivers tend to absorb silently.
-//         Fix: finish the SV_Target comment parser and feed it into shader.outputs so the
-//         declared format wins over the reflected one; the comments already name the right
-//         formats everywhere except debug.hlsl (needs R16G16B16A16_FLOAT for 'lighted').
-//         Then assert at pass setup that each bound RT's format equals the PSO's slot format,
-//         so the next mismatch is caught at bind time instead of on the first draw.
-//         Related: resources bound as RTs must be created with CreateRenderTarget, not
-//         CreateTexture -- 'lighted' was CreateTexture (SRV+UAV only), so its RTV handle was null
-//         and OMSetRenderTargets died with INVALID_DESCRIPTOR_HANDLE (#646). Fixed for 'lighted';
-//         the same trap applies to anything else that later becomes a render target.
+// [X] 28. PSO render target formats were guessed from PS reflection (a float4 output always became
+//         R32G32B32A32_FLOAT) and did not match the textures they are bound to.
+//         - ShaderLoader reads `SV_TargetN; // DXGI_FORMAT_xxx` (declared before the #pragma) and the
+//           declared format wins over the reflected one; meshCommon.hlsli and debug.hlsl are annotated
+//           (debug lines draw into 'lighted': R16G16B16A16_FLOAT, was R32G32B32A32_FLOAT).
+//         - the stage branches are one table (ShaderLoader::stages + BuildVariation).
+//         - Debug builds check the bound targets (SetupView) against the PSO formats in SetGraphic and
+//           log + assert once per shader, instead of waiting for D3D12 ERROR #613 on an executed draw.
+//         - still true: resources bound as RTs must be created as render targets (ViewTexture::RenderTarget).
 //
 // [ ] 29. Build SeeD with /arch:AVX2 (SeeD.vcxproj EnableEnhancedInstructionSet, currently SSE2).
 //         Jolt.lib is built AVX2 and its Jolt.cmake marks /arch:AVX2 PUBLIC, so SeeD should match.
@@ -221,6 +203,14 @@
 //         - Already octahedral elsewhere: Vertex normal/tangent, GIReservoirCompressed.hitNormal. The
 //           GBuffer normal stays RGBA16F: it is DLSS-RR's normal input with roughness packed in .w.
 //
+// [ ] 32. GameBuild: a shipping configuration with every editor feature stripped out.
+//         - a GAME_BUILD define (own vcxproj configuration) that compiles out Editor.h, EditorState,
+//           EditorView, the editor windows, gizmos, PropertyDraw functions, the shader hot reload,
+//           the asset importers (ship the baked cache only) and the editor-only GPU buffers
+//           (EditorContext, debug draw, selection).
+//         - keep EditorWindow and GameWindow separate for that reason: game windows (HUD, menus)
+//           ship, editor windows don't.
+//         - start the startup scene in play mode, no editor camera.
 //
 // ============================================================================
 

@@ -315,7 +315,10 @@ struct Shader
 
     // read those from shader reflection
     uint3 numthreads;
-    std::vector<DXGI_FORMAT> outputs;
+    std::vector<DXGI_FORMAT> outputs; // PSO render target formats (reflected, or declared after SV_Target, see ShaderLoader)
+#if _DEBUG
+    bool targetMismatchReported = false;
+#endif
 
     // for raytracing
     // no parameters, just have one global root sig ?
@@ -461,6 +464,12 @@ struct CommandBuffer
     Fence passEnd;
     uint profileIdx;
     bool open;
+#if _DEBUG
+    // render target formats bound by the last SetupView, checked against the PSO in SetGraphic
+    // (D3D12 only reports a mismatch on an executed draw, and only under the debug layer)
+    DXGI_FORMAT boundTargets[8] = {};
+    uint boundTargetCount = 0;
+#endif
 
     void SetCompute(Shader& shader);
     void SetRaytracing(Shader& shader);
@@ -2112,7 +2121,20 @@ void CommandBuffer::SetGraphic(Shader& shader)
     cmd->SetGraphicsRootSignature(shader.rootSignature);
     cmd->SetPipelineState(shader.pso);
     cmd->IASetPrimitiveTopology(shader.primitiveTopology);
-    //cmd->SetGraphicsRootDescriptorTable();
+#if _DEBUG
+    if (!shader.targetMismatchReported && boundTargetCount > 0)
+    {
+        bool match = shader.outputs.size() == boundTargetCount;
+        for (uint i = 0; match && i < boundTargetCount; i++)
+            match = shader.outputs[i] == boundTargets[i];
+        if (!match)
+        {
+            shader.targetMismatchReported = true;
+            IOs::Log("PSO render target formats don't match the bound targets ({} outputs, {} bound): declare the format after SV_Target in the shader", (uint)shader.outputs.size(), boundTargetCount);
+            seedAssert(false);
+        }
+    }
+#endif
 }
 void CommandBuffer::On(ID3D12CommandQueue* _queue, String name)
 {
@@ -2973,6 +2995,9 @@ Profiler profiler;
 void CommandBuffer::Open(const char* name)
 {
     ZoneScoped;
+#if _DEBUG
+    boundTargetCount = 0;
+#endif
     auto hr = cmdAlloc->Reset();
     open = true;
     if (FAILED(hr))

@@ -3247,10 +3247,158 @@ public :
         std::vector<String> tokens; // the whole line, padded so the optional tokens need no bounds check
     };
 
+    // One row per #pragma stage: `#pragma <stage> <Name> <entry1> [<entry2>] [<defines>]`.
+    // entry1 is tokens[3] (compiled with firstProfile), entry2 tokens[4] (pixel shader, when the stage
+    // has one); the defines follow the last entry. The last compiled stage is reflected (numthreads,
+    // pixel outputs).
+    struct Stage
+    {
+        const char* name;
+        Shader::Type type;
+        const char* firstProfile;   // ms / vs / cs / lib
+        const char* pixelProfile;   // nullptr: no pixel shader
+        bool lineList;              // debug lines: no depth, line topology
+        bool cullBackVariant;       // also build psoCullBack (single-sided gBuffer buckets)
+    };
+    static constexpr Stage stages[] =
+    {
+        { "gBuffer",    Shader::Type::Mesh,       "ms_6_9",  "ps_6_9", false, true  },
+        { "zPrepass",   Shader::Type::Mesh,       "ms_6_9",  nullptr,  false, false },
+        { "forward",    Shader::Type::Mesh,       "ms_6_9",  "ps_6_9", false, false },
+        { "debug",      Shader::Type::Graphic,    "vs_6_9",  "ps_6_9", true,  false },
+        { "compute",    Shader::Type::Compute,    "cs_6_9",  nullptr,  false, false },
+        { "raytracing", Shader::Type::Raytracing, "lib_6_9", nullptr,  false, false },
+    };
+    static const Stage* FindStage(const String& stage)
+    {
+        for (const Stage& s : stages)
+            if (stage == s.name)
+                return &s;
+        return nullptr;
+    }
     static bool IsKnownStage(const String& stage)
     {
-        return stage == "gBuffer" || stage == "zPrepass" || stage == "forward"
-            || stage == "debug" || stage == "compute" || stage == "raytracing";
+        return FindStage(stage) != nullptr;
+    }
+
+    // Render target formats declared in the shader source, by SV_Target index:
+    //     float2 motion : SV_Target1; // DXGI_FORMAT_R32G32_FLOAT
+    // They win over the reflected ones, which can only say 32-bit per channel (a float4 output
+    // reflects as R32G32B32A32_FLOAT whatever texture it is written to). Must be declared before
+    // the #pragma that compiles the shader (Parse reads the file and its includes in order).
+    using DeclaredTargets = std::map<uint, DXGI_FORMAT>;
+    static DXGI_FORMAT FormatFromName(const String& name)
+    {
+        static const std::pair<const char*, DXGI_FORMAT> formats[] =
+        {
+            { "DXGI_FORMAT_R32G32B32A32_FLOAT",  DXGI_FORMAT_R32G32B32A32_FLOAT },
+            { "DXGI_FORMAT_R32G32B32A32_UINT",   DXGI_FORMAT_R32G32B32A32_UINT },
+            { "DXGI_FORMAT_R16G16B16A16_FLOAT",  DXGI_FORMAT_R16G16B16A16_FLOAT },
+            { "DXGI_FORMAT_R16G16B16A16_UNORM",  DXGI_FORMAT_R16G16B16A16_UNORM },
+            { "DXGI_FORMAT_R11G11B10_FLOAT",     DXGI_FORMAT_R11G11B10_FLOAT },
+            { "DXGI_FORMAT_R10G10B10A2_UNORM",   DXGI_FORMAT_R10G10B10A2_UNORM },
+            { "DXGI_FORMAT_R8G8B8A8_UNORM",      DXGI_FORMAT_R8G8B8A8_UNORM },
+            { "DXGI_FORMAT_R8G8B8A8_UNORM_SRGB", DXGI_FORMAT_R8G8B8A8_UNORM_SRGB },
+            { "DXGI_FORMAT_R32G32_FLOAT",        DXGI_FORMAT_R32G32_FLOAT },
+            { "DXGI_FORMAT_R32G32_UINT",         DXGI_FORMAT_R32G32_UINT },
+            { "DXGI_FORMAT_R16G16_FLOAT",        DXGI_FORMAT_R16G16_FLOAT },
+            { "DXGI_FORMAT_R16G16_UNORM",        DXGI_FORMAT_R16G16_UNORM },
+            { "DXGI_FORMAT_R8G8_UNORM",          DXGI_FORMAT_R8G8_UNORM },
+            { "DXGI_FORMAT_R32_FLOAT",           DXGI_FORMAT_R32_FLOAT },
+            { "DXGI_FORMAT_R32_UINT",            DXGI_FORMAT_R32_UINT },
+            { "DXGI_FORMAT_R16_FLOAT",           DXGI_FORMAT_R16_FLOAT },
+            { "DXGI_FORMAT_R16_UINT",            DXGI_FORMAT_R16_UINT },
+            { "DXGI_FORMAT_R8_UNORM",            DXGI_FORMAT_R8_UNORM },
+        };
+        for (auto& f : formats)
+            if (name == f.first)
+                return f.second;
+        return DXGI_FORMAT_UNKNOWN;
+    }
+    // Reads `SV_Target<N> ... // DXGI_FORMAT_xxx` from one source line.
+    static void ParseDeclaredTarget(const String& line, DeclaredTargets& targets)
+    {
+        size_t semantic = line.find("SV_Target");
+        size_t comment = line.find("//");
+        if (semantic == std::string::npos || comment == std::string::npos || comment < semantic)
+            return;
+        size_t formatStart = line.find("DXGI_FORMAT_", comment);
+        if (formatStart == std::string::npos)
+            return;
+        size_t formatEnd = formatStart;
+        while (formatEnd < line.size() && (isalnum((unsigned char)line[formatEnd]) || line[formatEnd] == '_'))
+            formatEnd++;
+        String formatName = line.substr(formatStart, formatEnd - formatStart);
+        DXGI_FORMAT format = FormatFromName(formatName);
+        if (format == DXGI_FORMAT_UNKNOWN)
+        {
+            IOs::Log("unknown render target format {} in: {}", formatName.c_str(), line.c_str());
+            return;
+        }
+        uint index = (uint)atoi(line.c_str() + semantic + strlen("SV_Target"));
+        targets[index] = format;
+    }
+
+    bool BuildVariation(Shader& shader, String& file, const Stage& stage, Variation& variation, const DeclaredTargets& declaredTargets)
+    {
+        auto& tokens = variation.tokens;
+        bool hasPixel = stage.pixelProfile != nullptr;
+        bool isLib = stage.type == Shader::Type::Raytracing;
+        uint definesToken = isLib ? 3 : (hasPixel ? 5 : 4);
+        auto defines = tokens[definesToken].Split(",");
+
+        shader.type = stage.type;
+        D3D12_SHADER_BYTECODE first = Compile(file, isLib ? String("") : tokens[3], stage.firstProfile, hasPixel ? nullptr : &shader, &defines);
+        if (isLib)
+            return first.BytecodeLength != 0; // state object built by the RT pass, no PSO here
+
+        PipelineStateStream stream{};
+        switch (stage.type)
+        {
+        case Shader::Type::Mesh: stream.MS = first; break;
+        case Shader::Type::Graphic: stream.VS = first; break;
+        case Shader::Type::Compute: stream.CS = first; stream.pRootSignature = shader.rootSignature; break;
+        default: break;
+        }
+
+        if (hasPixel)
+        {
+            stream.PS = Compile(file, tokens[4], stage.pixelProfile, &shader, &defines);
+            for (auto& [index, format] : declaredTargets)
+                if (index < shader.outputs.size())
+                    shader.outputs[index] = format;
+
+            D3D12_RT_FORMAT_ARRAY RTVFormats = {};
+            RTVFormats.NumRenderTargets = (uint)shader.outputs.size();
+            for (uint i = 0; i < (uint)shader.outputs.size(); i++)
+                RTVFormats.RTFormats[i] = shader.outputs[i];
+            stream.RTFormats = RTVFormats;
+        }
+
+        if (stage.lineList)
+        {
+            stream.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            stream.PrimitiveTopology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+            shader.primitiveTopology = D3D_PRIMITIVE_TOPOLOGY_LINELIST;
+        }
+
+        shader.pso = CreatePSO(stream);
+        bool compiled = shader.pso != nullptr;
+
+        if (stage.cullBackVariant)
+        {
+            // single-sided material buckets draw with back-face culling (GBuffers::Render);
+            // pso keeps the CULL_NONE default for double-sided ones
+            D3D12_RASTERIZER_DESC& raster = stream.Rasterizer;
+            raster.CullMode = D3D12_CULL_MODE_BACK;
+            // the import (aiProcess_MakeLeftHanded | aiProcess_FlipWindingOrder) produces the D3D
+            // convention: left-handed, CLOCKWISE front faces -- the stream default (TRUE) only never
+            // mattered because everything else draws with CULL_NONE
+            raster.FrontCounterClockwise = FALSE;
+            shader.psoCullBack = CreatePSO(stream);
+            compiled &= shader.psoCullBack != nullptr;
+        }
+        return compiled;
     }
 
     // False for any line that isn't a variation declaration (#pragma once, an unknown stage, ...).
@@ -3309,194 +3457,42 @@ public :
         }
     }
 
-    bool Parse(Shader& shader, String& file, String& shaderName)
+    bool Parse(Shader& shader, String& file, String& shaderName, DeclaredTargets* declaredTargets = nullptr)
     {
-		ZoneScoped;
+        ZoneScoped;
+        DeclaredTargets ownedTargets;
+        if (declaredTargets == nullptr)
+            declaredTargets = &ownedTargets;
+
         bool compiled = false;
-        String ps = file;
         struct stat result;
-        if (stat(ps.c_str(), &result) == 0 && shader.creationTime.find(file) == shader.creationTime.end())
-        {
+        if (stat(file.c_str(), &result) == 0 && shader.creationTime.find(file) == shader.creationTime.end())
             shader.creationTime[file] = result.st_mtime;
-        }
 
-		String line;
-		std::ifstream myfile(ps);
-		if (myfile.is_open())
-		{
-			while (getline(myfile, line))
-			{
-				if (line.find("#include") != -1)
-				{
-					size_t index = line.find("\"");
-					if (index != -1)
-					{
-						// open include file
-						String includeFile = String((shadersPath + line.substr(index + 1, line.find_last_of("\"") - 1 - index)).c_str());
-                        compiled = Parse(shader, includeFile, shaderName);
-					}
-				}
+        String line;
+        std::ifstream myfile(file);
+        if (!myfile.is_open())
+            return false;
 
-                /*
-                else if (line.find("SV_Target0") != -1)
+        while (getline(myfile, line))
+        {
+            if (line.find("#include") != -1)
+            {
+                size_t index = line.find("\"");
+                if (index != -1)
                 {
-                    auto tokens = line.Split(" ");
-                    for (uint i = 0; i < (uint)tokens.size(); i++)
-                    {
-                        if(tokens[i].find("DXGI") != -1)
-                    }
+                    String includeFile = String((shadersPath + line.substr(index + 1, line.find_last_of("\"") - 1 - index)).c_str());
+                    compiled |= Parse(shader, includeFile, shaderName, declaredTargets);
                 }
-                */
+                continue;
+            }
 
-				else
-				{
-					Variation variation;
-                    if (ParsePragma(line, variation) && variation.name == shaderName) // only compile the requested shader
-                    {
-                        auto& tokens = variation.tokens;
-                        if (variation.stage == "gBuffer")
-                        {
-                            auto defines = tokens[5].Split(",");
+            ParseDeclaredTarget(line, *declaredTargets);
 
-                            shader.type = Shader::Type::Mesh;
-                            //D3D12_SHADER_BYTECODE amplificationShaderBytecode = Compile(file, tokens[2], "as_6_9", &shader);
-                            D3D12_SHADER_BYTECODE meshShaderBytecode = Compile(file, tokens[3], "ms_6_9", nullptr, &defines);
-                            D3D12_SHADER_BYTECODE bufferShaderBytecode = Compile(file, tokens[4], "ps_6_9", &shader, &defines);
-                            PipelineStateStream stream{};
-                            D3D12_RT_FORMAT_ARRAY RTVFormats = {};
-                            RTVFormats.NumRenderTargets = (uint)shader.outputs.size();
-                            for (uint i = 0; i < (uint)shader.outputs.size(); i++)
-                            {
-                                RTVFormats.RTFormats[i] = shader.outputs[i];
-                            }
-                            for (uint i = (uint)shader.outputs.size(); i < 8; i++)
-                            {
-                                RTVFormats.RTFormats[i] = DXGI_FORMAT_UNKNOWN;
-                            }
-                            stream.RTFormats = RTVFormats;
-                            //stream.AS = amplificationShaderBytecode;
-                            stream.MS = meshShaderBytecode;
-                            stream.PS = bufferShaderBytecode;
-                            /*
-                            // per shader depth desc ?
-                            D3D12_DEPTH_STENCIL_DESC1& desc = stream.DepthStencil;
-                            desc.DepthEnable = false;
-                            desc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-                            desc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-                            desc.StencilEnable = false;
-                            desc.FrontFace.StencilFailOp = desc.FrontFace.StencilDepthFailOp = desc.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
-                            desc.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-                            desc.BackFace = desc.FrontFace;
-                            */
-
-                            shader.pso = CreatePSO(stream);
-
-                            // single-sided material buckets draw with back-face culling (GBuffers::Render);
-                            // pso keeps the CULL_NONE default for double-sided ones
-                            D3D12_RASTERIZER_DESC& raster = stream.Rasterizer;
-                            raster.CullMode = D3D12_CULL_MODE_BACK;
-                            // the import (aiProcess_MakeLeftHanded | aiProcess_FlipWindingOrder) produces the D3D
-                            // convention: left-handed, CLOCKWISE front faces -- the stream default (TRUE) only never
-                            // mattered because everything else draws with CULL_NONE
-                            raster.FrontCounterClockwise = FALSE;
-                            shader.psoCullBack = CreatePSO(stream);
-
-                            compiled = shader.pso != nullptr && shader.psoCullBack != nullptr;
-                        }
-                        else if (variation.stage == "zPrepass")
-                        {
-                            auto defines = tokens[4].Split(",");
-
-                            shader.type = Shader::Type::Mesh;
-                            D3D12_SHADER_BYTECODE meshShaderBytecode = Compile(file, tokens[3], "ms_6_9", &shader, &defines);
-                            PipelineStateStream stream{};
-                            stream.MS = meshShaderBytecode;
-                            shader.pso = CreatePSO(stream);
-                            compiled = shader.pso != nullptr;
-                        }
-                        else if (variation.stage == "forward")
-                        {
-                            auto defines = tokens[5].Split(",");
-
-                            shader.type = Shader::Type::Mesh;
-                            //D3D12_SHADER_BYTECODE amplificationShaderBytecode = Compile(file, tokens[2], "as_6_9", &shader);
-                            D3D12_SHADER_BYTECODE meshShaderBytecode = Compile(file, tokens[3], "ms_6_9", nullptr, &defines);
-                            D3D12_SHADER_BYTECODE forwardShaderBytecode = Compile(file, tokens[4], "ps_6_9", &shader, &defines);
-                            PipelineStateStream stream;
-                            D3D12_RT_FORMAT_ARRAY RTVFormats = {};
-                            RTVFormats.NumRenderTargets = (uint)shader.outputs.size();
-                            for (uint i = 0; i < (uint)shader.outputs.size(); i++)
-                            {
-                                RTVFormats.RTFormats[i] = shader.outputs[i];
-                            }
-                            for (uint i = (uint)shader.outputs.size(); i < 8; i++)
-                            {
-                                RTVFormats.RTFormats[i] = DXGI_FORMAT_UNKNOWN;
-                            }
-                            stream.RTFormats = RTVFormats;
-                            //stream.AS = amplificationShaderBytecode;
-                            stream.MS = meshShaderBytecode;
-                            stream.PS = forwardShaderBytecode;
-                            shader.pso = CreatePSO(stream);
-                            compiled = shader.pso != nullptr;
-                        }
-                        else if (variation.stage == "debug")
-                        {
-                            auto defines = tokens[5].Split(",");
-
-                            shader.type = Shader::Type::Graphic;
-                            D3D12_SHADER_BYTECODE vertexShaderBytecode = Compile(file, tokens[3], "vs_6_9", nullptr, &defines);
-                            D3D12_SHADER_BYTECODE pixelShaderBytecode = Compile(file, tokens[4], "ps_6_9", &shader, &defines);
-                            PipelineStateStream stream{};
-                            D3D12_RT_FORMAT_ARRAY RTVFormats = {};
-                            RTVFormats.NumRenderTargets = (uint)shader.outputs.size();
-                            for (uint i = 0; i < (uint)shader.outputs.size(); i++)
-                            {
-                                RTVFormats.RTFormats[i] = shader.outputs[i];
-                            }
-                            for (uint i = (uint)shader.outputs.size(); i < 8; i++)
-                            {
-                                RTVFormats.RTFormats[i] = DXGI_FORMAT_UNKNOWN;
-                            }
-                            stream.RTFormats = RTVFormats;
-                            stream.DSVFormat = DXGI_FORMAT_UNKNOWN;
-                            stream.VS = vertexShaderBytecode;
-                            stream.PS = pixelShaderBytecode;
-                            stream.PrimitiveTopology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
-                            shader.pso = CreatePSO(stream);
-                            shader.primitiveTopology = D3D_PRIMITIVE_TOPOLOGY_LINELIST;
-                            compiled = shader.pso != nullptr;
-                        }
-                        else if (variation.stage == "compute")
-                        {
-                            auto defines = tokens[4].Split(",");
-
-                            shader.type = Shader::Type::Compute;
-                            D3D12_SHADER_BYTECODE computeShaderBytecode = Compile(file, tokens[3], "cs_6_9", &shader, &defines);
-                            PipelineStateStream stream;
-                            stream.CS = computeShaderBytecode;
-                            stream.pRootSignature = shader.rootSignature;
-                            shader.pso = nullptr;
-                            shader.pso = CreatePSO(stream);
-                            compiled = shader.pso != nullptr;
-                        }
-                        else if (variation.stage == "raytracing")
-                        {
-                            auto defines = tokens[3].Split(",");
-
-                            shader.type = Shader::Type::Raytracing;
-                            D3D12_SHADER_BYTECODE computeShaderBytecode = Compile(file, "", "lib_6_9", &shader, &defines);
-                            PipelineStateStream stream = {};
-                            stream.pRootSignature = shader.rootSignature;
-                            shader.pso = nullptr;
-                            //shader.pso = CreatePSO(stream);
-                            //compiled = shader.pso != nullptr;
-                            compiled = computeShaderBytecode.BytecodeLength != 0;
-                        }
-                    }
-				}
-			}
-		}
+            Variation variation;
+            if (ParsePragma(line, variation) && variation.name == shaderName) // only compile the requested shader
+                compiled = BuildVariation(shader, file, *FindStage(variation.stage), variation, *declaredTargets);
+        }
         return compiled;
     }
 

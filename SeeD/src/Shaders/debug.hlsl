@@ -8,11 +8,11 @@ struct VS_OUTPUT
 	float4 color: TEXCOORD0;
 };
 
-// define the output of shader before the call to shader so that the parser can know it before compiling
-// the comment after the SV_target is important
+// Declared before the #pragma: the DXGI_FORMAT comment after SV_Target is the PSO render target
+// format (ShaderLoader, Loading.h), here the 'lighted' target the debug lines draw into.
 struct PS_OUTPUT
 {
-    float4 albedo : SV_Target0; //DXGI_FORMAT_R8G8B8A8_UNORM
+    float4 albedo : SV_Target0; // DXGI_FORMAT_R16G16B16A16_FLOAT
 };
 
 #pragma debug Debug VertexMain PixelMain

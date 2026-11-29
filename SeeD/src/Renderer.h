@@ -1093,6 +1093,9 @@ public:
         for (uint i = 0; i < RTCount; i++)
         {
             RTs[i] = RT.begin()[i]->rtv.handle;
+#if _DEBUG
+            commandBuffer->boundTargets[i] = RT.begin()[i]->GetResource()->GetDesc().Format;
+#endif
             if(clearRT)
                 commandBuffer->cmd->ClearRenderTargetView(RTs[i], clearColor.f32, 1, &rect);
         }
@@ -1101,6 +1104,9 @@ public:
         // bind RTCount consecutive descriptors starting at RTs[0], which only happened to work while
         // every multi-target pass created its targets back to back.
         commandBuffer->cmd->OMSetRenderTargets(RTCount, RTs, false, depth ? &depth->dsv.handle : nullptr);
+#if _DEBUG
+        commandBuffer->boundTargetCount = RTCount;
+#endif
 
         if (depth)
         {

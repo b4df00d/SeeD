@@ -173,12 +173,12 @@ void HazeSplat(float2 pixel, float4 currentPos, float3 geometricNormal, HLSL::Ma
 // The material is resolved afterwards, once per pixel instead of once per overdrawn fragment, by
 // gbufferResolve.hlsl (DLSS-RR guides) and by the path tracer's primary hit (common.hlsl
 // GetVisibilityHit). The only material reads left here are the alpha test and the haze splat.
-// PSO render target formats come from this struct's reflection (Loading.h): visibility is
-// R32G32_UINT, motion R32G32_FLOAT (Renderer.h GBuffers): the targets must match these exactly.
+// The DXGI_FORMAT comment after each SV_Target is the PSO render target format (ShaderLoader, Loading.h);
+// it must match the texture bound to that slot (Renderer.h GBuffers).
 struct PS_OUTPUT
 {
-    uint2 visibility : SV_Target0;
-    float2 motion : SV_Target1;
+    uint2 visibility : SV_Target0; // DXGI_FORMAT_R32G32_UINT
+    float2 motion : SV_Target1; // DXGI_FORMAT_R32G32_FLOAT
 };
 
 PS_OUTPUT GBufferPixel(MSVert inVerts, MSPrim inPrim)
