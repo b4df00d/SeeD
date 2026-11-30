@@ -211,6 +211,25 @@ namespace RCBuggySim
     static double Fin(float v, double fallback) { return isfinite(v) ? (double)v : fallback; }
     static double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+    // Inverted wing with a gurney, aspect ratio 3. alpha: rad, downforce-positive; cl: downforce-
+    // positive. Attached: lift slope ~4/rad (low-AR flat plate), cl 0.45 at 0 from the gurney, profile +
+    // induced drag. Stalls past +16 deg (-10 deg the other way) into a flat plate, which also covers
+    // flight sideways-in-pitch and reversed flow.
+    static void WingCoefficients(double alpha, double& cl, double& cd)
+    {
+        alpha = remainder(alpha, 2.0 * pi);
+        const double deg = pi / 180.0;
+        double clAttached = 0.45 + 4.0 * alpha;
+        double cdAttached = 0.03 + clAttached * clAttached / (pi * 0.8 * 3.0);
+        double clPlate = sin(2.0 * alpha);
+        double cdPlate = 0.03 + 1.25 * sin(alpha) * sin(alpha);
+        double stallStart = (alpha >= 0 ? 16.0 : 10.0) * deg;
+        double t = Clamp((fabs(alpha) - stallStart) / (12.0 * deg), 0.0, 1.0);
+        t = t * t * (3.0 - 2.0 * t);
+        cl = clAttached + (clPlate - clAttached) * t;
+        cd = cdAttached + (cdPlate - cdAttached) * t;
+    }
+
     // ---- chassis collider ------------------------------------------------------------------------
     // The chassis body's shape (RCBuggyChassisShape) is one mutable compound, in the model frame:
     //   0     the tub + body shell: the CollisionShape box, rounded (a Jolt box with a convex radius
@@ -536,7 +555,9 @@ namespace RCBuggySim
         double diffViscous[2];              // N.m per rad/s of wheel speed difference
         double ballDiffTorque;
         double steeringThrow, servoRate;
-        double dragArea, wingLiftArea, bodyLiftArea;
+        double dragArea, bodyLiftArea;
+        double wingArea, wingAngle;         // planform m^2; rad, downforce-positive, vs the chassis
+        double wingSideArea;                // both endplates, m^2
         V3 wingPoint, bodyLiftPoint, dragPoint;
         V3 driveshaftInner;
         double rollingResistance;
@@ -1255,22 +1276,52 @@ namespace RCBuggySim
             torque -= vAng.Cross(right * (float)L);
         }
 
-        // Aero, from the air speed along the chassis.
+        // Aero. Every element sees the air at its own point (still air): linear + angular velocity,
+        // so pitch and yaw rates damp themselves through the wing.
         {
-            double speed = vLin.Length();
-            if (speed > 0.1)
+            const JPH::Vec3 right = rot * JPH::Vec3::sAxisX();
+            auto pointVelocity = [&](JPH::Vec3Arg p) { return vLin + vAng.Cross(p - com); };
+            auto apply = [&](JPH::Vec3Arg p, JPH::Vec3Arg f) { force += f; torque += (p - com).Cross(f); };
+
+            // Body + wheels drag.
             {
-                JPH::Vec3 drag = -vLin * (float)(0.5 * airDensity * P.dragArea * speed);
-                JPH::Vec3 dragAt = JPH::Vec3(bodyTransform * J(P.dragPoint));
-                force += drag;
-                torque += (dragAt - com).Cross(drag);
-                double vf = fwdSpeed > 0 ? fwdSpeed : 0;
-                double q = 0.5 * airDensity * vf * vf;
-                JPH::Vec3 wing = -up * (float)(q * P.wingLiftArea);
-                JPH::Vec3 bodyLift = -up * (float)(q * P.bodyLiftArea);
-                force += wing + bodyLift;
-                torque += (JPH::Vec3(bodyTransform * J(P.wingPoint)) - com).Cross(wing);
-                torque += (JPH::Vec3(bodyTransform * J(P.bodyLiftPoint)) - com).Cross(bodyLift);
+                JPH::Vec3 p = JPH::Vec3(bodyTransform * J(P.dragPoint));
+                JPH::Vec3 v = pointVelocity(p);
+                double speed = v.Length();
+                if (speed > 0.1)
+                    apply(p, -v * (float)(0.5 * airDensity * P.dragArea * speed));
+            }
+
+            // Body downforce, forward flow only.
+            {
+                JPH::Vec3 p = JPH::Vec3(bodyTransform * J(P.bodyLiftPoint));
+                double vf = pointVelocity(p).Dot(forward);
+                if (vf > 0.1)
+                    apply(p, -up * (float)(0.5 * airDensity * vf * vf * P.bodyLiftArea));
+            }
+
+            // Wing: lift and drag from the flow in the chassis pitch plane, with the angle of attack
+            // that flow makes (chassis pitch vs flight path, pitch rate); endplates take the cross flow.
+            {
+                JPH::Vec3 p = JPH::Vec3(bodyTransform * J(P.wingPoint));
+                JPH::Vec3 v = pointVelocity(p);
+                double u = v.Dot(forward), w = v.Dot(up), l = v.Dot(right);
+                double v2 = u * u + w * w;
+                if (v2 > 0.01)
+                {
+                    double vpp = sqrt(v2);
+                    // Air coming from above the wing (w > 0: wing rising / nose pitched down along
+                    // the path) raises the downforce angle.
+                    double alpha = P.wingAngle + atan2(w, u);
+                    double cl, cd;
+                    WingCoefficients(alpha, cl, cd);
+                    JPH::Vec3 wind = -(forward * (float)u + up * (float)w) / (float)vpp;   // where the air goes
+                    JPH::Vec3 downDir = wind.Cross(right);                                  // -up in plain forward flow
+                    double qA = 0.5 * airDensity * v2 * P.wingArea;
+                    apply(p, downDir * (float)(qA * cl) + wind * (float)(qA * cd));
+                }
+                if (fabs(l) > 0.05)
+                    apply(p, -right * (float)(0.5 * airDensity * 1.2 * P.wingSideArea * l * fabs(l)));
             }
         }
 
@@ -1421,11 +1472,12 @@ namespace RCBuggySim
         P.steeringThrow = Clamp(Pos(s.steeringThrow, 22.0), 1.0, 45.0) * pi / 180.0;
         P.servoRate = (pi / 3.0) / Clamp(Pos(s.servoSpeed, 0.07), 0.02, 1.0);
 
-        // ---- aero: 1/10 buggy body + wheels ~0.016 m^2 of drag area; the wing's lift slope is a
-        // flat plate's with a gurney, on a 165 x 55 mm wing.
+        // ---- aero: 1/10 buggy body + wheels ~0.016 m^2 of drag area (wing excluded: it has its own
+        // drag); a 165 x 55 mm wing with a gurney, ~55 x 50 mm endplates. See WingCoefficients.
         P.dragArea = 0.016;
-        P.wingLiftArea = 0.009 * (0.45 + 0.07 * Clamp(Fin(s.wingAngle, 3.0), -5.0, 20.0));
-        if (P.wingLiftArea < 0) P.wingLiftArea = 0;
+        P.wingArea = 0.165 * 0.055;
+        P.wingAngle = Clamp(Fin(s.wingAngle, 3.0), -5.0, 20.0) * pi / 180.0;
+        P.wingSideArea = 2 * 0.055 * 0.050;
         P.bodyLiftArea = 0.0015;
         V3 rearWheel = ToV3(g.rearWheelCenter);
         V3 frontWheel = ToV3(g.frontWheelCenter);
