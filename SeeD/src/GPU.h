@@ -878,6 +878,9 @@ public:
         bool gpuUploadHeap : 1;
     };
     Features features{};
+    // Highest HLSL shader model the device accepts (capped at 6_9), e.g. 0x69. Shader profiles
+    // written as "xx_6_9" are rewritten to this before compiling.
+    int shaderModel = 0x66;
 
     ID3D12CommandQueue* graphicQueue{};
     ID3D12CommandQueue* computeQueue{};
@@ -1035,6 +1038,22 @@ public:
             infoQueue->Release();
         }
 #endif
+
+        {
+            // Probe from the highest known model downwards; the first one the device accepts wins.
+            // 0x69 is the cap: it is the highest the shader profiles are written for.
+            for (int sm = 0x69; sm >= 0x60; --sm)
+            {
+                D3D12_FEATURE_DATA_SHADER_MODEL shaderModelData = { (D3D_SHADER_MODEL)sm };
+                if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModelData, sizeof(shaderModelData))))
+                {
+                    shaderModel = (int)shaderModelData.HighestShaderModel;
+                    if (shaderModel > 0x69) shaderModel = 0x69;
+                    break;
+                }
+            }
+            IOs::Log("Shader model: compiling with {}_{}", shaderModel >> 4, shaderModel & 0xF);
+        }
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS7 featureData = {};
         device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &featureData, sizeof(featureData));

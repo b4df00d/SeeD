@@ -2444,6 +2444,14 @@ public :
         auto wfile = Resolve(file).ToWString();
         auto includePath = shaderRoot.ToWString();
         auto entryName = std::wstring(entry.ToWString());
+        // Profiles are declared as xx_6_9; compile with the highest model this GPU supports instead.
+        // The device can report a model the bundled dxcompiler.dll doesn't know ("invalid profile"),
+        // so the effective model is also capped by what DXC accepted; lowered on that error below.
+        static int dxcShaderModel = 0x69;
+        const String declaredType = type;
+        int model = gpu.shaderModel < dxcShaderModel ? gpu.shaderModel : dxcShaderModel;
+        if (type.size() > 3 && type.substr(type.size() - 3, 3) == "6_9" && model < 0x69)
+            type = type.substr(0, type.size() - 3) + String(std::format("{}_{}", model >> 4, model & 0xF).c_str());
         auto typeName = std::wstring(type.ToWString());
         std::vector<std::wstring> wdefines;
         if (defines != nullptr)
@@ -2498,6 +2506,10 @@ public :
             vArgs.push_back(L"-D");
             vArgs.push_back(def.c_str());
         }
+        // SER (dx::HitObject / dx::MaybeReorderThread) only exists from SM 6.9.
+        bool serSupported = type.size() > 3 && type.substr(type.size() - 3, 3) == "6_9";
+        vArgs.push_back(L"-D");
+        vArgs.push_back(serSupported ? L"SER_SUPPORTED=1" : L"SER_SUPPORTED=0");
 #ifdef _DEBUG
         vArgs.push_back(L"-Zi");
         vArgs.push_back(L"-Zss");
@@ -2527,6 +2539,13 @@ public :
         if (pErrors != nullptr && pErrors->GetStringLength() != 0)
         {
             std::string errorMsg = std::string((char*)pErrors->GetStringPointer());
+            if (errorMsg.find("invalid profile") != std::string::npos && model > 0x60)
+            {
+                // DXC too old for this model: step down and retry with the original profile.
+                dxcShaderModel = model - 1;
+                IOs::Log("DXC rejected profile {}, retrying with shader model {}_{}", type.c_str(), dxcShaderModel >> 4, dxcShaderModel & 0xF);
+                return Compile(file, entry, declaredType, shader, defines);
+            }
             IOs::Log("---------------------- {} COMPILE FAILED -------------------", file.c_str());
             IOs::Log(errorMsg);
             shaderStats.RecordError(errorMsg);

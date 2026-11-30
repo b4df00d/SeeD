@@ -8,7 +8,13 @@
 #define RIS_CANDIDATES_LIGHTS           8 // Number of candidates used for resampling of analytical lights
 #define SHADOW_RAY_IN_RIS               0 // Enable this to cast shadow rays for each candidate during resampling. This is expensive but increases quality
 #define SHARC_SEPARATE_EMISSIVE         1
-#define USE_SER                         1 // Shader Execution Reordering (SM 6.9): regroup threads by hit coherence after traversal, before the divergent shading
+// Shader Execution Reordering (SM 6.9): regroup threads by hit coherence after traversal, before the divergent shading.
+// SER_SUPPORTED is passed by the shader compiler (1 when compiling with SM 6.9+, 0 otherwise).
+// Replace with 0 to force it off.
+#ifndef SER_SUPPORTED
+#define SER_SUPPORTED                   0
+#endif
+#define USE_SER                         SER_SUPPORTED
 
 #include "SharcCommon.h"
 
