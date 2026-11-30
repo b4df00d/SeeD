@@ -1,0 +1,916 @@
+#pragma once
+
+// =================================================================================================
+// RC test bench: scripted, repeatable drives of the driven RC buggy on a flat test pad, and the
+// numbers that matter for setup and tire-model work.
+// =================================================================================================
+//   launch     full throttle from rest: 0-20 / 0-30 km/h, peak acceleration, rear slip ratio
+//   lateral    holds a speed, ramps the steering in: the lateral limit and which end lets go
+//   slide      starts the car sideways, no input: the sliding friction the tires actually deliver
+//   brakeTurn  holds a speed, then brakes and steers together: does it spin
+//   jump       a kicker ramp, a throttle setting in the air: pitch in flight and at landing
+//   accelLift  full throttle, then back to neutral (drag brake): ride height and pitch on and off power
+//
+// The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
+// far from the scene's origin, and removed after. The tests drive through Systems::Driver::autopilot,
+// so they keep running with the editor hidden (TAB); the chase camera is switched to follow for the
+// run, and the car goes back where it was.
+//
+// Batch mode, for scripted checks (no clicks): SEED_RC_BENCH="launch;lateral 25 1 4;slide 15" runs
+// those tests once the scene is up, then exits. Each test is "name [speed km/h] [a] [b]", see
+// Defaults. SEED_RC_BENCH_OUT=<dir> receives summary.txt, the car's setup and one CSV per test;
+// SEED_RC_BENCH_SETUP=<file.rcsetup> and SEED_RC_BENCH_SET="tireGripRear=2,surfaceGrip=0.9"
+// (RCBuggy fields) are applied first, in that order.
+
+namespace RCBench
+{
+    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, count };
+    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift" };
+
+    // speed: km/h. a, b: per kind, see Defaults.
+    struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0; };
+
+    static Test Defaults(Kind k)
+    {
+        switch (k)
+        {
+        case Kind::launch:    return { k, 0.0f, 1.0f, 3.0f };    // a: throttle, b: seconds
+        case Kind::lateral:   return { k, 25.0f, 1.0f, 4.0f };   // speed held; a: final steering (sign = side), b: ramp seconds
+        case Kind::slide:     return { k, 15.0f, 0.0f, 0.0f };   // speed: sideways, to the right
+        case Kind::brakeTurn: return { k, 30.0f, 0.6f, 0.8f };   // speed held, then a: brake, b: steering, for 2 s
+        case Kind::jump:      return { k, 0.0f, 0.0f, 15.0f };   // a: throttle in the air, b: ramp angle deg
+        case Kind::accelLift: return { k, 0.0f, 1.0f, 2.0f };    // a: throttle, b: seconds of it, then 4 s at neutral
+        default:              return { k };
+        }
+    }
+    static std::string Describe(const Test& t)
+    {
+        switch (t.kind)
+        {
+        case Kind::launch:    return std::format("launch thr {:.2f} {:.1f} s", t.a, t.b);
+        case Kind::lateral:   return std::format("lateral {:.0f} km/h steer 0->{:+.2f} in {:.1f} s", t.speed, t.a, t.b);
+        case Kind::slide:     return std::format("slide {:.0f} km/h sideways", t.speed);
+        case Kind::brakeTurn: return std::format("brakeTurn {:.0f} km/h brake {:.2f} steer {:+.2f}", t.speed, t.a, t.b);
+        case Kind::jump:      return std::format("jump {:.0f} deg ramp, thr {:.2f} in the air", t.b, t.a);
+        case Kind::accelLift: return std::format("accelLift thr {:.2f} for {:.1f} s, then neutral", t.a, t.b);
+        default:              return "?";
+        }
+    }
+    // "name [speed] [a] [b]", missing numbers keep the defaults
+    static bool Parse(const std::string& text, Test& out)
+    {
+        std::istringstream in(text);
+        std::string name;
+        if (!(in >> name)) return false;
+        for (uint k = 0; k < (uint)Kind::count; k++)
+        {
+            if (_stricmp(name.c_str(), kindNames[k]) != 0) continue;
+            out = Defaults((Kind)k);
+            float v;
+            if (in >> v) out.speed = v;
+            if (in >> v) out.a = v;
+            if (in >> v) out.b = v;
+            return true;
+        }
+        return false;
+    }
+
+    struct Sample
+    {
+        float t;                    // s since the drive began (settling excluded)
+        float thr, steer;
+        float px, py, pz;           // chassis origin
+        float vx, vy, vz;           // world velocity of the centre of mass
+        float fx, fz, rx, rz;       // chassis forward / right, flattened onto the ground plane
+        float fwd, lat;             // chassis-frame speeds, m/s
+        float yawRate, pitchRate;   // deg/s
+        float pitch, roll, upY;     // deg, deg, chassis up . world up
+        float current;
+        bool slipping, air;
+        float load[4], kappa[4], alpha[4], force[4], mu[4];     // N, -, deg, N, -
+        float fy[4], travel[4], jackN[4], jackX[4], jackY[4];     // lateral tire force (N, + = to the chassis' right), wheel travel from static (mm, + = bump)
+        int probes = 0; float probeDepth = 0; bool colliders = false;    // chassis floor probes touching / deepest mm, Jolt tub+skids on
+        float ax = 0, ay = 0;       // filled after the run: g, chassis frame, 0.2 s central difference
+    };
+
+    struct Result
+    {
+        Test test;
+        std::string name, setup, outcome;
+        std::vector<std::pair<std::string, float>> metrics;
+        std::vector<Sample> trace;
+        float peakSlipRatio = 0.15f;
+    };
+
+    static const char* wheelNames[4] = { "FL", "FR", "RL", "RR" };
+}
+
+class RCTestBench
+{
+public:
+    // ---- what to run, and options (the window edits these)
+    RCBench::Test edit[(uint)RCBench::Kind::count];
+    bool followCamera = true;
+    bool returnCar = true;
+
+    // ---- state
+    std::vector<RCBench::Test> queue;
+    int current = -1;
+    bool running = false;
+    bool stopRequested = false;
+    std::string status;
+    std::vector<RCBench::Result> results;
+    int selected = -1;
+
+    // batch mode
+    bool batch = false;
+    std::string batchOut;
+
+    RCTestBench()
+    {
+        for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
+            edit[k] = RCBench::Defaults((RCBench::Kind)k);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Start: from the UI thread (it may add the FollowCamera component).
+    void Start(World::Entity car, const std::vector<RCBench::Test>& tests)
+    {
+        if (running || tests.empty() || !car.IsValid())
+            return;
+        queue = tests;
+        current = 0;
+        running = true;
+        stopRequested = false;
+        phase = Phase::place;
+        phaseTime = 0;
+        this->car = car;
+        wasPlaying = engineState.playing;
+        engineState.playing = true;
+        PhysicsGetWorldPose(car, startPosition, startRotation);
+
+        Systems::Player& player = world.GetSystem<Systems::Player>();
+        cameraTouched = false;
+        if (followCamera && player.camera.IsValid())
+        {
+            hadFollow = player.camera.Has<Components::FollowCamera>();
+            if (!hadFollow)
+                player.camera.Add(Components::FollowCamera::mask);
+            else
+                savedFollow = player.camera.Get<Components::FollowCamera>();
+            Components::FollowCamera& f = player.camera.Get<Components::FollowCamera>();
+            f.mode = Components::FollowCamera::Mode::follow;
+            cameraTouched = true;
+        }
+
+        Systems::Driver& driver = world.GetSystem<Systems::Driver>();
+        driver.vehicle = car;
+        driver.autopilot = [this](World::Entity vehicle, float dt) { return Tick(vehicle, dt); };
+        status = "starting";
+    }
+
+    void Stop() { if (running) stopRequested = true; }
+
+    // From the UI thread, every frame: the clean-up that may change the world's structure.
+    void UpdateUI()
+    {
+        if (running && !engineState.playing)
+        {
+            // play stopped under us: Tick no longer runs
+            stopRequested = true;
+            Finish("play stopped");
+        }
+        if (!running && restorePending)
+        {
+            restorePending = false;
+            world.GetSystem<Systems::Driver>().autopilot = nullptr;
+            Systems::Player& player = world.GetSystem<Systems::Player>();
+            if (cameraTouched && player.camera.IsValid())
+            {
+                if (hadFollow && player.camera.Has<Components::FollowCamera>())
+                    player.camera.Get<Components::FollowCamera>() = savedFollow;
+                else if (!hadFollow && player.camera.Has<Components::FollowCamera>())
+                    player.camera.Remove(Components::FollowCamera::mask);
+            }
+            cameraTouched = false;
+            if (!wasPlaying)
+                engineState.playing = false;
+            if (batch)
+            {
+                WriteBatch();
+                IOs::Log("RC bench: batch done");
+                TerminateProcess(GetCurrentProcess(), 0);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Systems::Driver::autopilot, parallel phase: inputs, teleports and body velocities only.
+    bool Tick(World::Entity vehicle, float dt)
+    {
+        if (!running)
+            return false;
+        if (vehicle.id != car.id || vehicle.rev != car.rev)
+        {
+            Finish("the driven car changed");
+            return false;
+        }
+        RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
+        JPH::BodyInterface& bi = world.GetSystem<Physics>().physicsSystem.GetBodyInterface();
+        if (stopRequested)
+        {
+            Finish("stopped");
+            return true;
+        }
+        if (rt == nullptr || !rt->built)
+        {
+            RCBuggySetInput(car, 0, 0);
+            status = "waiting for the car to build";
+            return true;
+        }
+        const RCBench::Test& test = queue[current];
+        MakePad(bi, test.kind == RCBench::Kind::jump ? test.b : rampAngle);
+
+        float thr = 0, steer = 0;
+        switch (phase)
+        {
+        case Phase::place:
+        {
+            float3 p = test.kind == RCBench::Kind::jump ? float3(padCenter.x + jumpLaneX, 0.0f, padCenter.z + startZ) : float3(padCenter.x + laneX, 0.0f, padCenter.z + startZ);
+            PhysicsSetWorldPose(car, p, quaternion(0, 0, 0, 1));
+            world.GetSystem<Physics>().StopBody(car);
+            rt->resetRequested = true;
+            phase = Phase::settle;
+            phaseTime = 0;
+            result = RCBench::Result();
+            result.test = test;
+            result.name = RCBench::Describe(test);
+            result.setup = SetupSummary(car.Get<Components::RCBuggy>(), rt->P);
+            result.peakSlipRatio = (float)rt->P.tirePeakSlipRatio;
+            holdReachedAt = -1;
+            airborne = false; landedAt = -1; airTime = 0;
+            status = std::format("{}/{} {}: settling", current + 1, queue.size(), result.name);
+            break;
+        }
+        case Phase::settle:
+            phaseTime += dt;
+            if (phaseTime >= settleTime)
+            {
+                phase = Phase::drive;
+                phaseTime = 0;
+                if (test.kind == RCBench::Kind::slide)
+                {
+                    JPH::Vec3 right = bi.GetRotation(rt->body) * JPH::Vec3::sAxisX();
+                    right.SetY(0);
+                    bi.SetLinearVelocity(rt->body, right.NormalizedOr(JPH::Vec3::sAxisX()) * (test.speed / 3.6f));
+                    bi.ActivateBody(rt->body);
+                }
+                status = std::format("{}/{} {}: driving", current + 1, queue.size(), result.name);
+            }
+            break;
+        case Phase::drive:
+        {
+            phaseTime += dt;
+            RCBench::Sample s = Measure(*rt, bi);
+            s.t = (float)phaseTime;
+            bool done = Drive(test, s, thr, steer);
+            s.thr = thr; s.steer = steer;
+            result.trace.push_back(s);
+            if (done)
+            {
+                Analyse(result);
+                results.push_back(std::move(result));
+                selected = (int)results.size() - 1;
+                current++;
+                phase = Phase::place;
+                thr = 0; steer = 0;
+                if (current >= (int)queue.size())
+                {
+                    RCBuggySetInput(car, 0, 0);
+                    Finish("done");
+                    return true;
+                }
+            }
+            break;
+        }
+        }
+        RCBuggySetInput(car, thr, steer);
+        bi.ActivateBody(rt->body);
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    static std::string SetupSummary(const Components::RCBuggy& s, const RCBuggySim::Params& P)
+    {
+        return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A slipper {:.2f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | peak {:.1f} deg / {:.2f} | wing {:.0f} | {:.3f} kg",
+            s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.slipperTorque, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
+            s.tirePeakSlipAngle, s.tirePeakSlipRatio, s.wingAngle, P.totalMass);
+    }
+
+    static std::string CsvHeader()
+    {
+        std::string h = "t,thr,steer,x,y,z,speed_kmh,fwd,lat,ax_g,ay_g,yawRate,pitchRate,pitch,roll,upY,current,slipping,air,probes,probeDepth,colliders";
+        for (int i = 0; i < 4; i++)
+            h += std::format(",load{0},kappa{0},alpha{0},force{0},mu{0},fy{0},travel{0},jackN{0},jackX{0},jackY{0}", RCBench::wheelNames[i]);
+        return h + "\n";
+    }
+    static std::string Csv(const RCBench::Result& r)
+    {
+        std::string out = std::format("# {}\n# {}\n# {}\n", r.name, r.setup, r.outcome) + CsvHeader();
+        for (const RCBench::Sample& s : r.trace)
+        {
+            out += std::format("{:.4f},{:.3f},{:.3f},{:.3f},{:.4f},{:.3f},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.1f},{:.1f},{:.2f},{:.2f},{:.3f},{:.1f},{},{}",
+                s.t, s.thr, s.steer, s.px, s.py, s.pz, sqrtf(s.vx * s.vx + s.vz * s.vz) * 3.6f, s.fwd, s.lat, s.ax, s.ay, s.yawRate, s.pitchRate,
+                s.pitch, s.roll, s.upY, s.current, s.slipping ? 1 : 0, s.air ? 1 : 0);
+            out += std::format(",{},{:.2f},{}", s.probes, s.probeDepth, s.colliders ? 1 : 0);
+            for (int i = 0; i < 4; i++)
+                out += std::format(",{:.3f},{:.4f},{:.2f},{:.3f},{:.3f},{:.3f},{:.2f},{:.3f},{:.3f},{:.3f}", s.load[i], s.kappa[i], s.alpha[i], s.force[i], s.mu[i], s.fy[i], s.travel[i], s.jackN[i], s.jackX[i], s.jackY[i]);
+            out += "\n";
+        }
+        return out;
+    }
+    static std::string SummaryLine(const RCBench::Result& r)
+    {
+        std::string out = std::format("{} | {} |", r.name, r.outcome);
+        for (auto& m : r.metrics)
+            out += std::format(" {}={:.3f}", m.first, m.second);
+        return out;
+    }
+
+    // Every result as CSV + a summary, in `dir`.
+    bool WriteAll(const std::filesystem::path& dir, std::string& error)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::string summary;
+        for (size_t i = 0; i < results.size(); i++)
+        {
+            const RCBench::Result& r = results[i];
+            summary += std::format("[{}] {}\n    {}\n", i, SummaryLine(r), r.setup);
+            std::ofstream f(dir / std::format("{:02}_{}.csv", i, RCBench::kindNames[(uint)r.test.kind]), std::ios::binary);
+            if (!f) { error = std::format("cannot write in {}", dir.string()); return false; }
+            f << Csv(r);
+        }
+        std::ofstream f(dir / "summary.txt", std::ios::binary);
+        if (!f) { error = std::format("cannot write in {}", dir.string()); return false; }
+        f << summary;
+        return true;
+    }
+
+private:
+    enum class Phase { place, settle, drive };
+    Phase phase = Phase::place;
+    double phaseTime = 0;
+    static constexpr double settleTime = 1.0;
+    World::Entity car;
+    RCBench::Result result;
+    float3 startPosition; quaternion startRotation;
+    bool wasPlaying = false;
+    bool restorePending = false;
+    bool cameraTouched = false, hadFollow = false;
+    Components::FollowCamera savedFollow;
+
+    // test pad, far from the scene's origin
+    const float3 padCenter = float3(600.0f, 0.0f, 0.0f);
+    static constexpr float padHalf = 70.0f, laneX = -30.0f, jumpLaneX = 40.0f, startZ = -62.0f, rampZ = 3.0f;
+    JPH::BodyID padBody, rampBody;
+    float rampAngle = 15.0f;
+
+    // per-test drive state
+    double holdReachedAt = -1;
+    bool airborne = false; double landedAt = -1, airTime = 0;
+
+    void MakePad(JPH::BodyInterface& bi, float wantRamp)
+    {
+        if (padBody.IsInvalid())
+        {
+            JPH::BodyCreationSettings pad(new JPH::BoxShape(JPH::Vec3(padHalf, 0.5f, padHalf)), JPH::RVec3(padCenter.x, -0.5, padCenter.z), JPH::Quat::sIdentity(), JPH::EMotionType::Static, PhysicsLayers::nonMoving);
+            pad.mFriction = 0.6f;
+            padBody = bi.CreateAndAddBody(pad, JPH::EActivation::DontActivate);
+        }
+        if (rampBody.IsInvalid() || wantRamp != rampAngle)
+        {
+            RemoveBody(bi, rampBody);
+            rampAngle = wantRamp;
+            // 0.6 m long, rising towards +z, its low edge flush with the pad
+            float ang = rampAngle * 0.0174533f;
+            JPH::BodyCreationSettings ramp(new JPH::BoxShape(JPH::Vec3(0.5f, 0.02f, 0.3f)),
+                JPH::RVec3(padCenter.x + jumpLaneX, 0.3 * sin(ang) - 0.02 * cos(ang), padCenter.z + startZ + rampZ + 0.3 * cos(ang)),
+                JPH::Quat::sRotation(JPH::Vec3::sAxisX(), -ang), JPH::EMotionType::Static, PhysicsLayers::nonMoving);
+            ramp.mFriction = 0.6f;
+            rampBody = bi.CreateAndAddBody(ramp, JPH::EActivation::DontActivate);
+        }
+    }
+    static void RemoveBody(JPH::BodyInterface& bi, JPH::BodyID& id)
+    {
+        if (id.IsInvalid()) return;
+        if (bi.IsAdded(id)) bi.RemoveBody(id);
+        bi.DestroyBody(id);
+        id = JPH::BodyID();
+    }
+
+    void Finish(const std::string& why)
+    {
+        if (!running) return;
+        running = false;
+        RCBuggySetInput(car, 0, 0);
+        JPH::BodyInterface& bi = world.GetSystem<Physics>().physicsSystem.GetBodyInterface();
+        if (returnCar && car.IsValid())
+        {
+            PhysicsSetWorldPose(car, startPosition, startRotation);
+            world.GetSystem<Physics>().StopBody(car);
+            if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
+                rt->resetRequested = true;
+        }
+        RemoveBody(bi, padBody);
+        RemoveBody(bi, rampBody);
+        status = std::format("{} ({} result{})", why, results.size(), results.size() == 1 ? "" : "s");
+        IOs::Log("RC bench: {}", status.c_str());
+        restorePending = true;
+    }
+
+    RCBench::Sample Measure(const RCBuggySim::Runtime& rt, JPH::BodyInterface& bi) const
+    {
+        RCBench::Sample s = {};
+        JPH::Vec3 v = bi.GetLinearVelocity(rt.body), w = bi.GetAngularVelocity(rt.body);
+        JPH::Quat q = bi.GetRotation(rt.body);
+        JPH::RVec3 p = bi.GetPosition(rt.body);
+        JPH::Vec3 fwd = q * JPH::Vec3::sAxisZ(), up = q * JPH::Vec3::sAxisY(), right = q * JPH::Vec3::sAxisX();
+        s.px = (float)p.GetX(); s.py = (float)p.GetY(); s.pz = (float)p.GetZ();
+        s.vx = v.GetX(); s.vy = v.GetY(); s.vz = v.GetZ();
+        JPH::Vec3 ff = JPH::Vec3(fwd.GetX(), 0, fwd.GetZ()).NormalizedOr(JPH::Vec3::sAxisZ());
+        JPH::Vec3 rf = JPH::Vec3(right.GetX(), 0, right.GetZ()).NormalizedOr(JPH::Vec3::sAxisX());
+        s.fx = ff.GetX(); s.fz = ff.GetZ(); s.rx = rf.GetX(); s.rz = rf.GetZ();
+        s.fwd = v.Dot(fwd); s.lat = v.Dot(right);
+        s.yawRate = w.Dot(up) * 57.2958f; s.pitchRate = w.Dot(right) * 57.2958f;
+        s.pitch = asinf(Clamp(fwd.GetY(), -1.0f, 1.0f)) * 57.2958f;
+        s.roll = asinf(Clamp(right.GetY(), -1.0f, 1.0f)) * 57.2958f;
+        s.upY = up.GetY();
+        s.current = rt.motorCurrent;
+        s.slipping = rt.slipping;
+        s.air = true;
+        s.probes = rt.probesTouching; s.probeDepth = rt.probeDeepest * 1000.0f; s.colliders = rt.chassisColliders.load(std::memory_order_relaxed);
+        for (int i = 0; i < 4; i++)
+        {
+            const RCBuggySim::Corner& c = rt.corner[i];
+            s.air &= !c.hasGround;
+            s.load[i] = c.load; s.kappa[i] = c.slipRatio; s.alpha[i] = c.slipAngle * 57.2958f;
+            s.force[i] = sqrtf(c.fx * c.fx + c.fy * c.fy); s.mu[i] = c.mu;
+            s.fy[i] = c.fy; s.travel[i] = c.travel; s.jackN[i] = c.jackNormal; s.jackX[i] = c.jackLong; s.jackY[i] = c.jackLat;
+        }
+        return s;
+    }
+    static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    // Throttle that holds `target` m/s: a plain proportional ESC hand.
+    static float Hold(float target, float fwd) { return Clamp(1.0f * (target - fwd), -0.4f, 1.0f); }
+
+    // One frame of the test's program. Returns true when the test is over.
+    bool Drive(const RCBench::Test& t, const RCBench::Sample& s, float& thr, float& steer)
+    {
+        const double time = phaseTime;
+        const float target = t.speed / 3.6f;
+        float sideslip = fabsf(s.fwd) > 1.0f ? atan2f(s.lat, fabsf(s.fwd)) * 57.2958f : 0.0f;
+        bool spun = fabsf(sideslip) > 35.0f || s.upY < 0.3f;
+        auto reached = [&]()
+        {
+            if (holdReachedAt < 0 && ((time > 1.5 && fabsf(s.fwd - target) < 0.3f) || time > 5.0))
+                holdReachedAt = time;
+            return holdReachedAt >= 0;
+        };
+        switch (t.kind)
+        {
+        case RCBench::Kind::launch:
+            thr = t.a;
+            return time >= (t.b > 0.5f ? t.b : 3.0f);
+        case RCBench::Kind::lateral:
+        {
+            thr = Hold(target, s.fwd);
+            if (!reached()) return false;
+            double ramp = t.b > 0.1f ? t.b : 4.0;
+            double k = (time - holdReachedAt) / ramp;
+            steer = t.a * (float)(k < 1.0 ? k : 1.0);
+            if (spun) { thr = 0; steer = 0; return true; }
+            return time - holdReachedAt > ramp + 0.75;
+        }
+        case RCBench::Kind::slide:
+        {
+            float speed = sqrtf(s.vx * s.vx + s.vz * s.vz);
+            return time >= 2.5 || (time > 0.2 && speed < 0.2f);
+        }
+        case RCBench::Kind::brakeTurn:
+        {
+            thr = Hold(target, s.fwd);
+            if (!reached()) return false;
+            thr = -t.a; steer = t.b;
+            float speed = sqrtf(s.vx * s.vx + s.vz * s.vz);
+            return time - holdReachedAt > 2.5 || (time - holdReachedAt > 0.3 && speed < 0.2f);
+        }
+        case RCBench::Kind::jump:
+        {
+            if (s.air && s.py > 0.03f) { airborne = true; airTime += engineTime.deltaSeconds; }
+            if (airborne && !s.air && landedAt < 0 && airTime > 0.08) landedAt = time;
+            thr = landedAt >= 0 ? 0.0f : (airborne ? t.a : 1.0f);
+            return (landedAt >= 0 && time - landedAt > 1.2) || time > 6.0;
+        }
+        case RCBench::Kind::accelLift:
+            thr = time < t.b ? t.a : 0.0f;
+            return time >= t.b + 4.0 || (time > t.b + 0.3 && fabsf(s.fwd) < 0.05f);
+        default:
+            return true;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    static void Analyse(RCBench::Result& r)
+    {
+        using namespace RCBench;
+        std::vector<Sample>& tr = r.trace;
+        const float g = 9.81f;
+        // accelerations: 0.2 s central difference of the world velocity, in the chassis' flat frame
+        for (size_t i = 0, a = 0, b = 0; i < tr.size(); i++)
+        {
+            while (a < i && tr[i].t - tr[a].t > 0.1f) a++;
+            while (b + 1 < tr.size() && tr[b + 1].t - tr[i].t <= 0.1f) b++;
+            if (b < i) b = i;
+            float dt = tr[b].t - tr[a].t;
+            if (dt < 1e-3f) continue;
+            float ax = (tr[b].vx - tr[a].vx) / dt, az = (tr[b].vz - tr[a].vz) / dt;
+            tr[i].ax = (ax * tr[i].fx + az * tr[i].fz) / g;
+            tr[i].ay = (ax * tr[i].rx + az * tr[i].rz) / g;
+        }
+        auto speed = [](const Sample& s) { return sqrtf(s.vx * s.vx + s.vz * s.vz); };
+        auto rearKappa = [](const Sample& s) { return 0.5f * (s.kappa[2] + s.kappa[3]); };
+        auto coef = [](const Sample& s, int a, int b) { float l = s.load[a] + s.load[b]; return l > 0.1f ? (s.force[a] + s.force[b]) / l : 0.0f; };
+        auto use = [](const Sample& s, int a, int b)
+        {
+            float u = 0; int n = 0;
+            for (int i = a; i <= b; i++) if (s.load[i] > 0.05f && s.mu[i] > 0) { u += s.force[i] / (s.mu[i] * s.load[i]); n++; }
+            return n ? u / n : 0.0f;
+        };
+        auto sideslip = [](const Sample& s) { return fabsf(s.fwd) > 1.0f ? atan2f(s.lat, fabsf(s.fwd)) * 57.2958f : 0.0f; };
+        auto add = [&](const char* n, float v) { r.metrics.push_back({ n, v }); };
+        if (tr.empty()) { r.outcome = "no samples"; return; }
+
+        switch (r.test.kind)
+        {
+        case Kind::launch:
+        {
+            float t20 = -1, t30 = -1, peakAx = 0, kMean = 0, kMax = 0, useMean = 0, coefMean = 0, top = 0, peakI = 0;
+            int n1 = 0, past = 0, n15 = 0, slip = 0;
+            for (const Sample& s : tr)
+            {
+                float v = s.fwd * 3.6f;
+                if (t20 < 0 && v >= 20) t20 = s.t;
+                if (t30 < 0 && v >= 30) t30 = s.t;
+                top = std::max(top, v);
+                peakI = std::max(peakI, s.current);
+                if (s.t <= 1.5f) { peakAx = std::max(peakAx, s.ax); n15++; past += rearKappa(s) > r.peakSlipRatio ? 1 : 0; slip += s.slipping ? 1 : 0; }
+                if (s.t <= 1.0f) { kMean += rearKappa(s); useMean += use(s, 2, 3); coefMean += coef(s, 2, 3); n1++; }
+                kMax = std::max(kMax, rearKappa(s));
+            }
+            if (n1) { kMean /= n1; useMean /= n1; coefMean /= n1; }
+            add("t0_20kmh_s", t20); add("t0_30kmh_s", t30); add("peakAccel_g", peakAx);
+            add("rearSlipRatio_mean_0_1s", kMean); add("rearSlipRatio_max", kMax);
+            add("rearPastPeak_pct_0_1.5s", n15 ? 100.0f * past / n15 : 0); add("slipperSlipping_pct_0_1.5s", n15 ? 100.0f * slip / n15 : 0);
+            add("rearForcePerLoad_mean_0_1s", coefMean); add("rearGripUse_mean_0_1s", useMean);
+            add("topSpeed_kmh", top); add("peakCurrent_A", peakI);
+            r.outcome = n15 && past > n15 / 4 ? "wheelspin past the tire's peak" : "hooks up";
+            break;
+        }
+        case Kind::lateral:
+        {
+            // the lateral limit: best 0.25 s average of |ay| while steering
+            size_t best = 0; float bestAy = 0;
+            for (size_t i = 0, a = 0; i < tr.size(); i++)
+            {
+                while (tr[i].t - tr[a].t > 0.25f) a++;
+                if (tr[i].steer == 0) continue;
+                float sum = 0; int n = 0;
+                for (size_t j = a; j <= i; j++) { sum += fabsf(tr[j].ay); n++; }
+                if (n && sum / n > bestAy) { bestAy = sum / n; best = i; }
+            }
+            const Sample& m = tr[best];
+            add("maxLateral_g", bestAy); add("atSteer", m.steer); add("atSpeed_kmh", m.fwd * 3.6f);
+            add("atSideslip_deg", sideslip(m)); add("atYawRate_dps", m.yawRate);
+            add("atFrontSlip_deg", 0.5f * (m.alpha[0] + m.alpha[1])); add("atRearSlip_deg", 0.5f * (m.alpha[2] + m.alpha[3]));
+            add("atFrontGripUse", use(m, 0, 1)); add("atRearGripUse", use(m, 2, 3));
+            add("atFrontForcePerLoad", coef(m, 0, 1)); add("atRearForcePerLoad", coef(m, 2, 3));
+            add("atRoll_deg", m.roll);
+            const Sample& e = tr.back();
+            float ss = sideslip(e);
+            if (fabsf(ss) > 35.0f || e.upY < 0.3f) r.outcome = std::format("spun / rolled at steer {:+.2f} (oversteer limit)", e.steer);
+            else if (use(e, 0, 1) > use(e, 2, 3) + 0.1f) r.outcome = "front saturated first (understeer limit)";
+            else r.outcome = "held";
+            break;
+        }
+        case Kind::slide:
+        {
+            float v0 = speed(tr.front()), t0 = -1, t1 = -1, maxRoll = 0, c = 0, u = 0;
+            int n = 0;
+            for (const Sample& s : tr)
+            {
+                float v = speed(s);
+                if (t0 < 0 && v <= 0.85f * v0) t0 = s.t;
+                if (t1 < 0 && v <= 0.35f * v0) t1 = s.t;
+                maxRoll = std::max(maxRoll, fabsf(s.roll));
+                if (t0 >= 0 && t1 < 0) { c += 0.5f * (coef(s, 0, 1) + coef(s, 2, 3)); u += 0.5f * (use(s, 0, 1) + use(s, 2, 3)); n++; }
+            }
+            float decel = (t0 >= 0 && t1 > t0) ? 0.5f * v0 / (t1 - t0) / g : 0.0f;
+            add("initialSpeed_kmh", v0 * 3.6f); add("slidingDecel_g", decel);
+            add("forcePerLoad_mean", n ? c / n : 0); add("gripUse_mean", n ? u / n : 0); add("maxRoll_deg", maxRoll);
+            r.outcome = maxRoll > 60.0f ? "rolled over" : std::format("{:.2f} g sliding", decel);
+            break;
+        }
+        case Kind::brakeTurn:
+        {
+            float yaw = 0, maxSs = 0, startT = -1, dist = 0;
+            for (size_t i = 1; i < tr.size(); i++)
+            {
+                const Sample& s = tr[i];
+                if (s.thr >= 0 && startT < 0) continue;
+                if (startT < 0) startT = s.t;
+                float dt = s.t - tr[i - 1].t;
+                yaw += s.yawRate * dt;
+                maxSs = std::max(maxSs, fabsf(sideslip(s)));
+                dist += speed(s) * dt;
+            }
+            add("yawChange_deg", yaw); add("maxSideslip_deg", maxSs); add("distance_m", dist); add("endSpeed_kmh", speed(tr.back()) * 3.6f);
+            r.outcome = maxSs > 35.0f ? "spun" : "stayed pointed";
+            break;
+        }
+        case Kind::jump:
+        {
+            float take = 0, pMin = 0, pMax = 0, pLand = 0, prMax = 0, air = 0, upAfter = 1;
+            bool was = false; int phaseJ = 0;
+            for (size_t i = 1; i < tr.size(); i++)
+            {
+                const Sample& s = tr[i];
+                bool a = s.air && s.py > 0.03f;
+                if (a && !was && phaseJ == 0) { take = speed(s) * 3.6f; phaseJ = 1; pMin = pMax = s.pitch; }
+                if (phaseJ == 1 && a) { air += s.t - tr[i - 1].t; pMin = std::min(pMin, s.pitch); pMax = std::max(pMax, s.pitch); prMax = std::max(prMax, fabsf(s.pitchRate)); }
+                if (phaseJ == 1 && !a && !s.air) { pLand = s.pitch; phaseJ = 2; }
+                if (phaseJ == 2) upAfter = std::min(upAfter, s.upY);
+                was = a;
+            }
+            add("takeoff_kmh", take); add("airTime_s", air); add("pitchMin_deg", pMin); add("pitchMax_deg", pMax);
+            add("pitchAtLanding_deg", pLand); add("maxPitchRate_dps", prMax);
+            r.outcome = phaseJ == 0 ? "never took off" : (upAfter < 0.3f ? "flipped" : "landed upright");
+            break;
+        }
+        case Kind::accelLift:
+        {
+            // ride height change = mean wheel travel, + = chassis lower (wheel up into the arch)
+            auto avg = [&](float lo, float hi, int a, int b)
+            {
+                float sum = 0; int n = 0;
+                for (const Sample& s : tr) if (s.t >= lo && s.t < hi) { for (int i = a; i <= b; i++) sum += s.travel[i]; n += b - a + 1; }
+                return n ? sum / n : 0.0f;
+            };
+            auto pitchAvg = [&](float lo, float hi) { float sum = 0; int n = 0; for (const Sample& s : tr) if (s.t >= lo && s.t < hi) { sum += s.pitch; n++; } return n ? sum / n : 0.0f; };
+            auto fyAvg = [&](float lo, float hi, int i) { float sum = 0; int n = 0; for (const Sample& s : tr) if (s.t >= lo && s.t < hi) { sum += s.fy[i]; n++; } return n ? sum / n : 0.0f; };
+            float tb = r.test.b, end = tr.back().t;
+            add("rearTravel_onPower_mm", avg(tb - 0.5f, tb, 2, 3)); add("frontTravel_onPower_mm", avg(tb - 0.5f, tb, 0, 1));
+            add("pitch_onPower_deg", pitchAvg(tb - 0.5f, tb));
+            add("rearTravel_lift_0.5_1s_mm", avg(tb + 0.5f, tb + 1.0f, 2, 3)); add("frontTravel_lift_0.5_1s_mm", avg(tb + 0.5f, tb + 1.0f, 0, 1));
+            add("pitch_lift_0.5_1s_deg", pitchAvg(tb + 0.5f, tb + 1.0f));
+            add("rearTravel_end_mm", avg(end - 0.3f, end + 1.0f, 2, 3)); add("pitch_end_deg", pitchAvg(end - 0.3f, end + 1.0f));
+            add("rearFy_RL_lift_N", fyAvg(tb + 0.5f, tb + 1.0f, 2)); add("rearFy_RR_lift_N", fyAvg(tb + 0.5f, tb + 1.0f, 3));
+            add("speed_atLift_kmh", 0); for (const Sample& s : tr) if (s.t >= tb) { r.metrics.back().second = s.fwd * 3.6f; break; }
+            add("speed_end_kmh", tr.back().fwd * 3.6f);
+            r.outcome = std::format("rear {:+.1f} mm on power, {:+.1f} mm 0.5-1 s after the lift", avg(tb - 0.5f, tb, 2, 3), avg(tb + 0.5f, tb + 1.0f, 2, 3));
+            break;
+        }
+        default: break;
+        }
+        float probeMax = 0; int probeFrames = 0, colliderFrames = 0;
+        for (const Sample& s : tr) { probeMax = std::max(probeMax, s.probeDepth); probeFrames += s.probes > 0; colliderFrames += s.colliders; }
+        add("probe_deepest_mm", probeMax);
+        add("probe_frames", (float)probeFrames);
+        add("collider_frames", (float)colliderFrames);
+    }
+
+    void WriteBatch()
+    {
+        if (batchOut.empty()) return;
+        std::string error;
+        if (!WriteAll(batchOut, error))
+            IOs::Log("RC bench: {}", error.c_str());
+        if (car.IsValid())
+        {
+            String err;
+            RCSetupFile::Save(car, String((std::filesystem::path(batchOut) / "car.rcsetup").string().c_str()), err);
+        }
+    }
+};
+RCTestBench rcTestBench;
+
+// =================================================================================================
+// "RC Test Bench" window
+// =================================================================================================
+class RCTestBenchWindow : public EditorWindow
+{
+public:
+    RCTestBenchWindow() : EditorWindow("RC Test Bench")
+    {
+        if (getenv("SEED_RC_BENCH"))
+            isOpen = true;
+    }
+    int batchFrames = 0;
+    std::string fileStatus;
+    int plot = 0;
+
+    void BatchStart()
+    {
+        const char* spec = getenv("SEED_RC_BENCH");
+        if (!spec || rcTestBench.batch || rcTestBench.running) return;
+        if (++batchFrames < 60) return;      // let the scene and its bodies come up
+        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        if (!car.IsValid()) { IOs::Log("RC bench: no car"); TerminateProcess(GetCurrentProcess(), 1); }
+        if (const char* file = getenv("SEED_RC_BENCH_SETUP")) { String rep; RCSetupFile::Load(car, String(file), rep); }
+        if (const char* set = getenv("SEED_RC_BENCH_SET"))
+        {
+            std::string text = "[RCBuggy]\n" + std::string(set);
+            std::replace(text.begin(), text.end(), ',', '\n');
+            std::istringstream in(text);
+            String rep;
+            RCSetupFile::Apply(car, in, "SEED_RC_BENCH_SET", rep);
+        }
+        std::vector<RCBench::Test> tests;
+        std::string all = spec;
+        size_t a = 0;
+        while (a <= all.size())
+        {
+            size_t b = all.find(';', a);
+            if (b == std::string::npos) b = all.size();
+            RCBench::Test t;
+            if (RCBench::Parse(all.substr(a, b - a), t)) tests.push_back(t);
+            a = b + 1;
+        }
+        if (const char* out = getenv("SEED_RC_BENCH_OUT")) rcTestBench.batchOut = out;
+        rcTestBench.batch = true;
+        rcTestBench.Start(car, tests);
+    }
+
+    void Update() override final
+    {
+        ZoneScoped;
+        BatchStart();
+        rcTestBench.UpdateUI();
+        if (!ImGui::Begin("RC Test Bench", &isOpen, ImGuiWindowFlags_None))
+        {
+            ImGui::End();
+            return;
+        }
+        RCTestBench& b = rcTestBench;
+        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        if (!car.IsValid())
+        {
+            ImGui::TextDisabled("No RC buggy in the scene.");
+            ImGui::End();
+            return;
+        }
+        ImGui::Text("%s", car.Has<Components::Name>() ? car.Get<Components::Name>().name : "RC buggy");
+        if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
+            ImGui::TextDisabled("%s", RCTestBench::SetupSummary(car.Get<Components::RCBuggy>(), rt->P).c_str());
+
+        ImGui::BeginDisabled(b.running);
+        ImGui::Checkbox("follow camera", &b.followCamera);
+        ImGui::SameLine();
+        ImGui::Checkbox("put the car back after", &b.returnCar);
+        if (ImGui::BeginTable("tests", 5, ImGuiTableFlags_SizingFixedFit))
+        {
+            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle" };
+            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds" };
+            for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
+            {
+                RCBench::Test& t = b.edit[k];
+                ImGui::PushID(k);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                if (ImGui::Button(RCBench::kindNames[k], ImVec2(80, 0)))
+                    b.Start(car, { t });
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(70);
+                if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::jump && k != (uint)RCBench::Kind::accelLift)
+                    ImGui::DragFloat("km/h", &t.speed, 0.5f, 2.0f, 60.0f, "%.0f");
+                ImGui::TableSetColumnIndex(2);
+                ImGui::SetNextItemWidth(70);
+                if (aNames[k][0]) ImGui::DragFloat(aNames[k], &t.a, 0.01f, -1.0f, 1.0f, "%.2f");
+                ImGui::TableSetColumnIndex(3);
+                ImGui::SetNextItemWidth(70);
+                if (bNames[k][0]) ImGui::DragFloat(bNames[k], &t.b, 0.05f, -1.0f, 30.0f, "%.2f");
+                ImGui::TableSetColumnIndex(4);
+                ImGui::TextDisabled("%s", RCBench::Describe(t).c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (ImGui::Button("Run all"))
+        {
+            std::vector<RCBench::Test> all(std::begin(b.edit), std::end(b.edit));
+            b.Start(car, all);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Defaults"))
+            for (uint k = 0; k < (uint)RCBench::Kind::count; k++) b.edit[k] = RCBench::Defaults((RCBench::Kind)k);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!b.running);
+        if (ImGui::Button("Stop")) b.Stop();
+        ImGui::EndDisabled();
+        if (!b.status.empty())
+            ImGui::Text("%s", b.status.c_str());
+
+        ImGui::SeparatorText("results");
+        ImGui::BeginDisabled(b.results.empty() || b.running);
+        if (ImGui::Button("Save CSVs"))
+        {
+            auto now = std::chrono::system_clock::now();
+            std::string stamp = std::format("{:%Y%m%d_%H%M%S}", std::chrono::floor<std::chrono::seconds>(now));
+            std::filesystem::path dir = std::filesystem::path(project.projectDir.c_str()) / "RCTests" / stamp;
+            std::string error;
+            fileStatus = b.WriteAll(dir, error) ? std::format("saved in {}", dir.string()) : error;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) { b.results.clear(); b.selected = -1; }
+        ImGui::EndDisabled();
+        if (!fileStatus.empty())
+            ImGui::TextDisabled("%s", fileStatus.c_str());
+
+        for (int i = (int)b.results.size() - 1; i >= 0; i--)
+        {
+            const RCBench::Result& r = b.results[i];
+            ImGui::PushID(i);
+            bool open = ImGui::TreeNodeEx("r", (i == b.selected ? ImGuiTreeNodeFlags_DefaultOpen : 0) | ImGuiTreeNodeFlags_SpanAvailWidth, "%d  %s -- %s", i, r.name.c_str(), r.outcome.c_str());
+            if (ImGui::IsItemClicked()) b.selected = i;
+            if (open)
+            {
+                ImGui::TextDisabled("%s", r.setup.c_str());
+                if (ImGui::BeginTable("m", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+                {
+                    for (auto& m : r.metrics)
+                    {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(m.first.c_str());
+                        ImGui::TableSetColumnIndex(1); ImGui::Text("%.3f", m.second);
+                    }
+                    ImGui::EndTable();
+                }
+                Plots(r);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        ImGui::End();
+    }
+
+    void Plots(const RCBench::Result& r)
+    {
+        if (r.trace.size() < 2) return;
+        static const char* names[] = { "speed km/h", "long g", "lat g", "rear slip ratio", "front / rear slip deg", "pitch deg", "grip use rear" };
+        ImGui::SetNextItemWidth(160);
+        ImGui::Combo("plot", &plot, names, IM_ARRAYSIZE(names));
+        std::vector<float> a, b2;
+        a.reserve(r.trace.size());
+        for (const RCBench::Sample& s : r.trace)
+        {
+            switch (plot)
+            {
+            case 0: a.push_back(sqrtf(s.vx * s.vx + s.vz * s.vz) * 3.6f); break;
+            case 1: a.push_back(s.ax); break;
+            case 2: a.push_back(s.ay); break;
+            case 3: a.push_back(0.5f * (s.kappa[2] + s.kappa[3])); break;
+            case 4: a.push_back(0.5f * (s.alpha[0] + s.alpha[1])); b2.push_back(0.5f * (s.alpha[2] + s.alpha[3])); break;
+            case 5: a.push_back(s.pitch); break;
+            case 6:
+            {
+                float u = 0; int n = 0;
+                for (int i = 2; i < 4; i++) if (s.load[i] > 0.05f && s.mu[i] > 0) { u += s.force[i] / (s.mu[i] * s.load[i]); n++; }
+                a.push_back(n ? u / n : 0); break;
+            }
+            }
+        }
+        float lo = *std::min_element(a.begin(), a.end()), hi = *std::max_element(a.begin(), a.end());
+        if (!b2.empty()) { lo = std::min(lo, *std::min_element(b2.begin(), b2.end())); hi = std::max(hi, *std::max_element(b2.begin(), b2.end())); }
+        if (hi - lo < 1e-3f) hi = lo + 1;
+        ImVec2 size(ImGui::GetContentRegionAvail().x, 110);
+        ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::PlotLines("##a", a.data(), (int)a.size(), 0, std::format("{} {:.2f}..{:.2f} over {:.1f} s", names[plot], lo, hi, r.trace.back().t).c_str(), lo, hi, size);
+        if (!b2.empty())
+        {
+            // second series drawn over the first
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            for (size_t i = 1; i < b2.size(); i++)
+            {
+                float x0 = p0.x + size.x * (i - 1) / (b2.size() - 1), x1 = p0.x + size.x * i / (b2.size() - 1);
+                float y0 = p0.y + size.y * (1 - (b2[i - 1] - lo) / (hi - lo)), y1 = p0.y + size.y * (1 - (b2[i] - lo) / (hi - lo));
+                dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(255, 140, 60, 255));
+            }
+            ImGui::TextDisabled("white: front, orange: rear");
+        }
+    }
+};
+RCTestBenchWindow rcTestBenchWindow;
+
+void RCTestBenchOpen() { rcTestBenchWindow.Open(); }

@@ -26,6 +26,10 @@ namespace Systems
         // false to fall back to the default reset below.
         std::function<bool(World::Entity vehicle, float3& position, quaternion& rotation)> resetPose;
 
+        // A scripted driver (the RC test bench, RCTestBench.h) takes the car while it returns true:
+        // it sets the inputs itself, and the player's keys, pad and resets are ignored.
+        std::function<bool(World::Entity vehicle, float dt)> autopilot;
+
         bool WasResetThisFrame(World::Entity vehicle)
         {
             for (const World::Entity& reset : resetsThisFrame)
@@ -159,6 +163,8 @@ namespace Systems
             World::Entity vehicle = FindVehicle(world);
             PublishChaseTarget(vehicle);
             if (!vehicle.IsValid())
+                return;
+            if (autopilot && autopilot(vehicle, engineTime.deltaSeconds))
                 return;
 
             IOs::Keys& keys = ios.keys;

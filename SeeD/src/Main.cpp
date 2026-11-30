@@ -140,6 +140,7 @@ EngineState engineState;
 #include "Track.h"     // after Renderer.h: its editor draws through UI (Renderer.h)
 #include "Calibration.h"
 #include "Project.h"
+#include "RCTestBench.h"     // after Project.h (project dir) and Driver.h (autopilot)
 #include "Engine.h"
 #include "Editor.h"
 

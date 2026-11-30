@@ -119,6 +119,9 @@ namespace Components
         float wingAngle = 3.0f;             // deg
         float unsprungMassFront = 60.0f;    // g per corner: wheel, tire, hub, half the arm and shock
         float unsprungMassRear = 85.0f;
+
+        // ---- tires, added later (fields go at the end: scene files migrate by name)
+        float tireSlideGrip = 0.81f;        // share of the peak grip a fully sliding tire keeps (spinning, locked or sideways)
     };
 
     // CAD hardpoints, metres, right side, chassis model frame (see the top of this file). Defaults
@@ -562,6 +565,7 @@ namespace RCBuggySim
         V3 driveshaftInner;
         double rollingResistance;
         double tirePeakTanAlpha, tirePeakSlipRatio;
+        double tireShapeC, tireShapeB;      // sin(C atan(B s)): C from the slide grip, B puts the peak at s = 1
         double totalMass;
         V3 centerOfMass;                    // chassis model frame
     };
@@ -580,6 +584,8 @@ namespace RCBuggySim
 
         // last values, for the property window
         float load = 0, slipRatio = 0, slipAngle = 0, camber = 0, toe = 0, travel = 0, shockLength = 0;
+        float fx = 0, fy = 0, mu = 0;       // tire force in the ground plane (N, after the caps) and the friction it had
+        float jackNormal = 0, jackLong = 0, jackLat = 0;    // each part of the tire force on the arm, as N at the wheel (+ = up into the travel)
         bool contact = false;
     };
 
@@ -612,6 +618,40 @@ namespace RCBuggySim
 
         // inputs, copied in by Sync while the step is not running
         double throttle = 0, steering = 0;
+        // Set by anything that teleports the car and wants it to start from rest (the test bench);
+        // Sync calls Reset, so no other system touches the running state.
+        std::atomic<bool> resetRequested = false;
+
+        // Chassis bottom probes, model frame: the tub's bottom corners and the skids' undersides
+        // (SetChassisProbes, every Sync, from the collider layout). While the rigid chassis colliders
+        // are gated off they are the chassis' only contact with the ground -- see OnStep.
+        static constexpr int maxProbes = 12;
+        V3 probe[maxProbes];
+        int probeCount = 0;
+        int probesTouching = 0;             // readout
+        float probeDeepest = 0;             // m, readout
+
+        void SetChassisProbes(const ColliderLayout& L)
+        {
+            int n = 0;
+            const float cx = L.center[0], cy = L.center[1], cz = L.center[2];
+            const float inX = L.half[0] - L.rounding * 0.5f, inZ = L.half[2] - L.rounding;
+            for (float sx : { -1.0f, 1.0f })
+                for (float sz : { -1.0f, 1.0f })
+                    probe[n++] = V3(cx + sx * (inX > 0 ? inX : 0), cy - L.half[1], cz + sz * (inZ > 0 ? inZ : 0));
+            for (int end = 0; end < 2; end++)
+            {
+                const ColliderLayout::Skid& k = L.skid[end];
+                if (k.radius <= 0) continue;
+                const float out = end == 0 ? 1.0f : -1.0f;      // the skid's leading side: forward at the front, back at the rear
+                for (float sx : { -1.0f, 1.0f })
+                {
+                    probe[n++] = V3(cx + sx * k.halfWidth, k.y - k.radius, k.z);
+                    probe[n++] = V3(cx + sx * k.halfWidth, k.y - 0.70710678 * k.radius, k.z + out * 0.70710678 * k.radius);
+                }
+            }
+            probeCount = n;
+        }
 
         // what OnStep added to the body so far this Update (see the end of OnStep)
         JPH::Vec3 appliedForce = JPH::Vec3::sZero();
@@ -659,8 +699,8 @@ namespace RCBuggySim
             // and through the arms' scrub that jacked the rear down 11 mm at speed.
             const double kappaPeak = P.tirePeakSlipRatio;
             const double tanAlphaPeak = P.tirePeakTanAlpha;
-            const double C = 1.4;
-            const double B = 2.0765;                    // tan(pi / (2C)): puts the peak at s = 1
+            const double C = P.tireShapeC;              // 1.4 for the default slide grip 0.81
+            const double B = P.tireShapeB;              // tan(pi / (2C)): puts the peak at s = 1
             TireOut out = { 0, 0, 0, 0 };
             double denom = fabs(vx) > v0 ? fabs(vx) : v0;
             double kappa = (omega * radius - vx) / denom;
@@ -772,6 +812,11 @@ namespace RCBuggySim
         {
             Lookup pose, poseUp, poseDown;
             JPH::Vec3 W, C, dWdTheta, dCdTheta, axleOut, fwd, lat, n;
+            // Path of the hub's MATERIAL point at the contact per unit theta (wheel-centre path + the
+            // hub's rotation acting on the contact offset). dCdTheta is the contact LOCUS, which also
+            // slides across the tread as the camber changes: right for the penetration, wrong as a
+            // lever for forces -- see the generalised forces in step 3.
+            JPH::Vec3 dPdTheta;
             double pen = 0, load = 0, radius = 0, mu = 0, vx = 0, vy = 0, camber = 0;
             bool contact = false;
             double fx = 0, fy = 0, dfx = 0;     // longitudinal force and its slope in omega
@@ -954,6 +999,7 @@ namespace RCBuggySim
                 if (!c.hasGround)
                 {
                     f.dCdTheta = f.dWdTheta;
+                    f.dPdTheta = f.dWdTheta;
                     f.C = f.W - up * (float)E.radius;
                     continue;
                 }
@@ -976,6 +1022,12 @@ namespace RCBuggySim
                 };
                 f.C = contactPoint(f.pose);
                 f.dCdTheta = (contactPoint(f.poseUp) - contactPoint(f.poseDown)) / (float)(2 * dTh);
+                {
+                    // the hub's rotation per unit theta (camber / toe change), from the axle's turn
+                    JPH::Vec3 aUp = (rot * J(f.poseUp.axle)).Normalized(), aDown = (rot * J(f.poseDown.axle)).Normalized();
+                    JPH::Vec3 spin = f.axleOut.Cross((aUp - aDown) / (float)(2 * dTh));
+                    f.dPdTheta = f.dWdTheta + spin.Cross(f.C - f.W);
+                }
                 f.pen = (c.groundPoint - f.C).Dot(f.n);
                 if (f.pen <= 0)
                     continue;
@@ -1188,6 +1240,11 @@ namespace RCBuggySim
                     if (fabs(fy) > f.capY && fy * f.vy < 0) fy = fy > 0 ? f.capY : -f.capY;
                     if (fabs(fx) > f.capX && fx * f.vx < 0 && fabs(c.omega * f.radius) < fabs(f.vx)) fx = fx > 0 ? f.capX : -f.capX;
                     F = f.n * (float)f.load + f.fwd * (float)fx + f.lat * (float)fy;
+                    c.fx = (float)fx; c.fy = (float)fy; c.mu = (float)f.mu;
+                }
+                else
+                {
+                    c.fx = 0; c.fy = 0; c.mu = 0;
                 }
 
                 // Generalised forces on the arm angle.
@@ -1211,7 +1268,27 @@ namespace RCBuggySim
                 double dWy = (f.poseUp.wheel.y - f.poseDown.wheel.y) / (2 * dTh);
                 Q += -E.arbRate * (travel[i] - travel[other]) * dWy;
 
-                Q += (double)F.Dot(f.dCdTheta);
+                // The tire force on the arm. Load and side force act on the hub's material point at
+                // the contact (dPdTheta): the contact LOCUS also slides across the tread as the camber
+                // changes, and taking that as the lever made each rear's toe-in side force (1.3x its
+                // load) jack the rear 15-18 mm down at any speed. Drive / brake force acts through the
+                // wheel CENTRE's path: its torque goes back to the chassis through the driveshaft
+                // (motor drive and motor brake, both inboard) -- the hinge pins' anti-squat.
+                double qNormal = 0, qLong = 0, qLat = 0;
+                if (f.contact)
+                {
+                    double fxPart = (double)F.Dot(f.fwd), fyPart = (double)F.Dot(f.lat);
+                    qNormal = (double)(f.n * (float)f.load).Dot(f.dPdTheta);
+                    qLong = (double)(f.fwd * (float)fxPart).Dot(f.dWdTheta);
+                    qLat = (double)(f.lat * (float)fyPart).Dot(f.dPdTheta);
+                }
+                Q += qNormal + qLong + qLat;
+                // Readout: each part as the vertical force at the wheel that would do the same to
+                // the arm (+ = pushes the wheel up into its travel).
+                bool canRead = f.contact && fabs(dWy) > 1e-6;
+                c.jackNormal = canRead ? (float)(qNormal / dWy) : 0.0f;
+                c.jackLong = canRead ? (float)(qLong / dWy) : 0.0f;
+                c.jackLat = canRead ? (float)(qLat / dWy) : 0.0f;
                 // No gravity / chassis-acceleration term on purpose. The unsprung masses are part
                 // of the Jolt body's mass (Jolt already applies their weight), and theta is motion
                 // RELATIVE to the chassis -- the term would be m_u (g - a_chassis), and a_chassis
@@ -1322,6 +1399,62 @@ namespace RCBuggySim
                 }
                 if (fabs(l) > 0.05)
                     apply(p, -right * (float)(0.5 * airDensity * 1.2 * P.wingSideArea * l * fabs(l)));
+            }
+        }
+
+        // Chassis bottom on the ground. With the car on its wheels the rigid tub / skid colliders are
+        // gated off (Jolt's contacts on them threw the car on flat ground), so nothing else stops a
+        // hard landing or a bottomed-out suspension from sinking the chassis into the floor. Each
+        // probe casts down like a tire and, below the surface, gets a stiff damped spring plus skid
+        // friction -- forces only along the contact, only pushing, so no rogue impulses.
+        probesTouching = 0;
+        probeDeepest = 0;
+        if (!chassisColliders.load(std::memory_order_relaxed) && probeCount > 0)
+        {
+            const double kProbe = 30000.0, cProbe = 60.0;   // per probe: N/m, N/(m/s)
+            float skidMu = collisionDebug.skidFriction.load(std::memory_order_relaxed);
+            if (skidMu < 0) skidMu = 0.3f;
+            const JPH::IgnoreSingleBodyFilter bodyFilter(body);
+            const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
+            const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
+            JPH::SphereShape sphere(0.002f);
+            sphere.SetEmbedded();
+            const float lift = 0.03f, reach = lift + 0.03f;
+            for (int k = 0; k < probeCount; k++)
+            {
+                JPH::Vec3 p = JPH::Vec3(bodyTransform * J(probe[k]));
+                JPH::RShapeCast cast(&sphere, JPH::Vec3::sOne(), JPH::RMat44::sTranslation(JPH::RVec3(p + up * lift)), -up * reach);
+                JPH::ShapeCastSettings settings;
+                settings.mReturnDeepestPoint = true;
+                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+                ctx.mPhysicsSystem->GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), hit, bpFilter, objFilter, bodyFilter);
+                if (!hit.HadHit())
+                    continue;
+                JPH::Vec3 n = -hit.mHit.mPenetrationAxis.NormalizedOr(-up);
+                if (n.Dot(up) <= groundMinUp)
+                    continue;                               // walls stay with the tire cylinders
+                double pen = (JPH::Vec3(hit.mHit.mContactPointOn2) - p).Dot(n);
+                if (pen <= 0)
+                    continue;
+                JPH::Vec3 v = vLin + vAng.Cross(p - com);
+                double vn = v.Dot(n);
+                double fn = kProbe * pen - cProbe * vn;
+                if (fn <= 0)
+                    continue;
+                JPH::Vec3 vt = v - n * (float)vn;
+                double vtLen = vt.Length();
+                JPH::Vec3 F = n * (float)fn;
+                if (vtLen > 1e-4)
+                {
+                    // Coulomb, capped at what would stop the slide within the step (mass ~ the car's)
+                    double ft = skidMu * fn;
+                    double stop = vtLen / (invMass * dt);
+                    F -= vt * (float)((ft < stop ? ft : stop) / vtLen);
+                }
+                force += F;
+                torque += (p - com).Cross(F);
+                probesTouching++;
+                if ((float)pen > probeDeepest) probeDeepest = (float)pen;
             }
         }
 
@@ -1488,6 +1621,11 @@ namespace RCBuggySim
         P.rollingResistance = 0.025;
         P.tirePeakTanAlpha = tan(Clamp(Pos(s.tirePeakSlipAngle, 20.0), 3.0, 45.0) * pi / 180.0);
         P.tirePeakSlipRatio = Clamp(Pos(s.tirePeakSlipRatio, 0.15), 0.03, 1.0);
+        // The curve's tail: sin(C pi / 2) is what a full slide keeps, so C = 2 - 2 asin(slide) / pi
+        // (slide 0.81 -> C 1.4). Below 1.05 the curve would have no peak to speak of.
+        double slide = Clamp(Pos(s.tireSlideGrip, 0.81), 0.3, 0.995);
+        P.tireShapeC = Clamp(2.0 - 2.0 * asin(slide) / pi, 1.05, 1.9);
+        P.tireShapeB = tan(pi / (2.0 * P.tireShapeC));
 
         // ---- per end
         double wheelbase = frontWheel.z - rearWheel.z;
@@ -1806,6 +1944,9 @@ namespace RCBuggySim
                 if (ent.Has<Components::State>())
                     ent.Get<Components::State>().flags.Unset(Components::State::Flags::vehicleDirty);
 
+                if (rt->resetRequested.exchange(false))
+                    rt->Reset();
+
                 // Inputs in (the step is not running while systems and this sync do).
                 auto& setup = ent.Get<Components::RCBuggy>();
                 rt->throttle = Clamp(Fin(setup.throttleInput, 0), -1, 1);
@@ -1816,6 +1957,8 @@ namespace RCBuggySim
                     world->GetSystem<Physics>().physicsSystem.GetBodyInterface().ActivateBody(rt->body);
 
                 ApplyMass(*rt);
+                if (ent.Has<Components::CollisionShape>())
+                    rt->SetChassisProbes(ResolveColliderLayout(ent.Get<Components::CollisionShape>(), ent.Get<Components::RCBuggyGeometry>()));
                 UpdateWheelColliders(*rt);
                 WriteParts(ent, *rt);
             }
@@ -2395,6 +2538,7 @@ namespace RCSetupFile
 
     // Returns false (and changes nothing) when the file cannot be read; unknown sections / keys
     // and unparsable values are skipped and listed in `report`.
+    static void Apply(World::Entity car, std::istream& f, const std::string& source, String& report);
     static bool Load(World::Entity car, const String& path, String& report)
     {
         std::ifstream f(std::filesystem::path(path.c_str()), std::ios::binary);
@@ -2403,6 +2547,13 @@ namespace RCSetupFile
             report = std::format("cannot read {}", path.c_str());
             return false;
         }
+        Apply(car, f, std::filesystem::path(path.c_str()).filename().string(), report);
+        return true;
+    }
+
+    // The same text as a file, from anywhere (the test bench's overrides).
+    static void Apply(World::Entity car, std::istream& f, const std::string& source, String& report)
+    {
         std::vector<Section> sections = Sections();
         const Section* section = nullptr;
         const ComponentInfo* info = nullptr;
@@ -2492,11 +2643,10 @@ namespace RCSetupFile
             car.Get<Components::State>().flags |= Components::State::Flags::vehicleDirty;
             car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;     // mass, box, centre of mass
         }
-        report = std::format("{} values from {}", applied, std::filesystem::path(path.c_str()).filename().string());
+        report = std::format("{} values from {}", applied, source);
         if (!skipped.empty())
             report += std::format(", skipped:{}", skipped);
         IOs::Log("RC setup: loaded {}", report.c_str());
-        return true;
     }
 
     // The file dialog lives in Editor.h (included after this file); it calls back with the chosen path.
@@ -2514,6 +2664,8 @@ namespace RCSetupFile
 // anti-squat construction, the camber, bump-steer and motion-ratio curves over the travel, and
 // the four corner loads while driving. Every edit raises vehicleDirty, which rebuilds the tables
 // without resetting the running car.
+
+void RCTestBenchOpen();     // RCTestBench.h
 
 class RCSetupWindow : public EditorWindow
 {
@@ -2533,6 +2685,7 @@ public:
         hSkidRadius = 12,       // + end
         hSkidWidthPos = 14,     // + end
         hSkidWidthNeg = 16,     // + end
+        hCoM = 20,              // the centre of mass: side view Z/Y, top view Z/X
     };
 
     // Side view (Z across, Y up) and top view (Z across, +X up), forward = left like the suspension
@@ -2552,6 +2705,18 @@ public:
         ColliderLayout L = ResolveColliderLayout(car.Get<Components::CollisionShape>(), g);
         bool changed = false;
         ImGuiIO& io = ImGui::GetIO();
+
+        // Centre of mass, chassis model frame: the override when there is one, else what the body
+        // ended up with (the shape's own). Dragging or typing it turns the override on.
+        Components::CollisionShape& cs = car.Get<Components::CollisionShape>();
+        float com[3];
+        store(cs.centerOfMass, com);
+        if (cs.overrideCenterOfMass == 0)
+            if (Runtime* rt = world.GetSystem<Manager>().Find(car); rt != nullptr && rt->built)
+            {
+                com[0] = (float)rt->P.centerOfMass.x; com[1] = (float)rt->P.centerOfMass.y; com[2] = (float)rt->P.centerOfMass.z;
+            }
+        bool comEdited = false, comToggled = false;     // moved (drag / typed), override switched
 
         // Wheels, for reference (design pose; the geometry holds the right side).
         struct WheelRef { float z, y, x, radius, width; } wheels[2];
@@ -2618,8 +2783,9 @@ public:
 
             // ---- handles + picking
             struct Handle { int id; ImVec2 p; };
-            Handle pts[8];
+            Handle pts[10];
             int n = 0;
+            pts[n++] = { hCoM, P(com[2], v == 0 ? com[1] : com[0]) };
             pts[n++] = { hTubFront, P(cz + hz, tu) };
             pts[n++] = { hTubRear, P(cz - hz, tu) };
             if (v == 0)
@@ -2638,7 +2804,7 @@ public:
                 const ColliderLayout::Skid& k = L.skid[end];
                 if (v == 0)
                     pts[n++] = { hSkidRadius + end, P(k.z + (end == 0 ? 0.70710678f : -0.70710678f) * k.radius, k.y + 0.70710678f * k.radius) };
-                else if (n + 2 <= 8)
+                else if (n + 2 <= 10)
                 {
                     pts[n++] = { hSkidWidthPos + end, P(k.z, L.center[0] + k.halfWidth + k.radius) };
                     pts[n++] = { hSkidWidthNeg + end, P(k.z, L.center[0] - k.halfWidth - k.radius) };
@@ -2717,6 +2883,11 @@ public:
                     c[axis] = 0.5f * (hi + lo); h[axis] = 0.5f * (hi - lo);
                     break;
                 }
+                case hCoM:
+                    com[2] += dz;
+                    if (v == 0) com[1] += du; else com[0] += du;
+                    comEdited = true;
+                    break;
                 case hTubSidePos: h[0] = fmaxf(h[0] + du, minColliderSize); break;
                 case hTubSideNeg: h[0] = fmaxf(h[0] - du, minColliderSize); break;
                 case hTubRound:
@@ -2737,7 +2908,8 @@ public:
                     break;
                 }
                 }
-                changed = true;
+                if (colDrag != hCoM)
+                    changed = true;
             }
 
             // ---- draw
@@ -2788,8 +2960,23 @@ public:
                     dl->AddRect(a, b, line, k.radius * scale, 0, skidHot ? 2.0f : 1.5f);
                 }
             }
+            {
+                // the centre-of-mass symbol: a circle with two filled quarters
+                ImVec2 c = P(com[2], v == 0 ? com[1] : com[0]);
+                const float r = 7.0f;
+                ImU32 col = hot == hCoM ? cHot : IM_COL32(240, 240, 240, 255);
+                dl->AddCircleFilled(c, r, IM_COL32(20, 20, 24, 255), 24);
+                for (int q = 0; q < 2; q++)
+                {
+                    dl->PathLineTo(c);
+                    dl->PathArcTo(c, r, q * 3.14159265f, q * 3.14159265f + 1.5707963f, 8);
+                    dl->PathFillConvex(col);
+                }
+                dl->AddCircle(c, r, col, 24, 1.5f);
+            }
             for (int i = 0; i < n; i++)
             {
+                if (pts[i].id == hCoM) continue;
                 ImU32 col = pts[i].id == hot ? cHot : cHandle;
                 dl->AddRectFilled(ImVec2(pts[i].p.x - 3.5f, pts[i].p.y - 3.5f), ImVec2(pts[i].p.x + 3.5f, pts[i].p.y + 3.5f), col);
             }
@@ -2865,6 +3052,43 @@ public:
                 ImGui::PopID();
             }
             ImGui::EndTable();
+        }
+
+        // ---- centre of mass
+        ImGui::SeparatorText("centre of mass");
+        {
+            bool overridden = cs.overrideCenterOfMass != 0;
+            if (ImGui::Checkbox("override", &overridden))
+            {
+                cs.overrideCenterOfMass = overridden ? 1 : 0;
+                comToggled = true;
+            }
+            ImGui::SetItemTooltip("Off: the body's own centre (uniform density over the colliders).\nOn: these numbers -- where the battery, motor and electronics actually put it.\nDrag the circled symbol in the views, or type below.");
+            ImGui::PushItemWidth(110);
+            const char* labels[3] = { "right", "up", "forward" };
+            for (int a = 2; a >= 0; a--)
+            {
+                ImGui::SameLine();
+                float shown = com[a] * 1000.0f;
+                if (ImGui::DragFloat(labels[a], &shown, 0.1f, -500.0f, 500.0f, "%.1f mm")) { com[a] = shown * 0.001f; comEdited = true; }
+            }
+            ImGui::PopItemWidth();
+            float wheelbase = wheels[0].z - wheels[1].z;
+            float front = wheelbase > 1e-3f ? (com[2] - wheels[1].z) / wheelbase : 0.5f;
+            ImGui::Text("static weight %.1f%% front / %.1f%% rear, %.1f mm above the design ground, %.1f mm ahead of the rear axle",
+                front * 100.0f, (1.0f - front) * 100.0f, com[1] * 1000.0f, (com[2] - wheels[1].z) * 1000.0f);
+            ImGui::SetItemTooltip("Higher = more weight transfer and roll: more grip moves to the outside tires,\nand past a point the car tips over before it slides. Forward = more steering, less rear traction.");
+        }
+        if (comEdited || comToggled)
+        {
+            if (comEdited) cs.overrideCenterOfMass = 1;
+            if (cs.overrideCenterOfMass != 0)
+                cs.centerOfMass = float3(com[0], com[1], com[2]);     // switching on starts from where it is now
+            if (car.Has<Components::State>())
+            {
+                car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;      // the body's mass frame
+                car.Get<Components::State>().flags |= Components::State::Flags::vehicleDirty;      // static loads, inertia
+            }
         }
 
         if (changed)
@@ -3202,6 +3426,13 @@ public:
         {
             bool on = rt->chassisColliders.load(std::memory_order_relaxed);
             ImGui::TextColored(on ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.5f, 0.9f, 0.5f, 1.0f), on ? "tub + skids: ON" : "tub + skids: off (on its wheels)");
+            if (!on)
+            {
+                int touching = rt->probesTouching;
+                ImGui::TextColored(touching ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
+                    "chassis floor probes: %d / %d touching, deepest %.1f mm", touching, rt->probeCount, rt->probeDeepest * 1000.0f);
+                ImGui::SetItemTooltip("While the Jolt tub/skid colliders are off, points on the tub bottom corners and the skids push the chassis back out of the ground (stiff spring + damper, skid friction), so a hard landing cannot sink the chassis through the floor.");
+            }
         }
         auto friction = [](const char* label, std::atomic<float>& v, const char* tip)
         {
@@ -3317,6 +3548,10 @@ public:
         if (ImGui::Button("Load visual..."))
             RCBuggyVisual::Dialog(car);
         ImGui::SetItemTooltip("Import a car model (fbx, gltf ...) and hang its meshes on the moving parts, replacing\nthe current ones. Nodes are matched by name: \"Chassis\", \"Front Left Wheel\", \"Rear Right Hub Carrier\" ...\n(the part entities' names). Meshes in place, in the car's model frame.");
+        ImGui::SameLine();
+        if (ImGui::Button("Test bench..."))
+            RCTestBenchOpen();
+        ImGui::SetItemTooltip("Scripted drives on a flat test pad: launch, lateral limit, sideways slide,\nbrake + turn, jump -- with the numbers.");
         if (!RCSetupFile::status.empty())
             ImGui::TextDisabled("%s", RCSetupFile::status.c_str());
         if (!RCBuggyVisual::status.empty())
@@ -3393,6 +3628,8 @@ public:
                     changed |= SliderStep("peak slip angle", s.tirePeakSlipAngle, 5.0f, 30.0f, 0.5f, "%.1f deg");
                     ImGui::SetItemTooltip("Where cornering force peaks. Lower = a stiffer, more responsive tire --\nand the more static toe (3 deg at the rear) fights itself.");
                     changed |= SliderStep("peak slip ratio", s.tirePeakSlipRatio, 0.05f, 0.5f, 0.01f, "%.2f");
+                    changed |= SliderStep("slide grip", s.tireSlideGrip, 0.5f, 0.99f, 0.01f, "%.2f");
+                    ImGui::SetItemTooltip("Share of the peak grip a fully sliding tire keeps -- spinning, locked or sideways.\nCarpet tires barely fall off (0.9+), dirt and dust fall off more (0.7-0.8).");
                     static const float wings[] = { 0.0f, 3.0f, 6.0f };
                     static const char* wingNames[] = { "0 deg", "3 deg", "6 deg" };
                     changed |= Combo("wing angle", s.wingAngle, wings, wingNames, 3);

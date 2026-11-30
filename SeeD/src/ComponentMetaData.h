@@ -386,6 +386,7 @@ knownComponents.push_back(
 			{ "wingAngle", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, wingAngle), sizeof(Components::RCBuggy::wingAngle), "deg" },
 			{ "unsprungMassFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, unsprungMassFront), sizeof(Components::RCBuggy::unsprungMassFront), "g per corner: wheel, tire, hub, half the arm and shock" },
 			{ "unsprungMassRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, unsprungMassRear), sizeof(Components::RCBuggy::unsprungMassRear) },
+			{ "tireSlideGrip", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireSlideGrip), sizeof(Components::RCBuggy::tireSlideGrip), "share of the peak grip a fully sliding tire keeps (spinning, locked or sideways)" },
 		}
  	}); 
 // RCBuggy.h
