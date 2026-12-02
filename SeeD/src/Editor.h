@@ -1996,6 +1996,18 @@ void RCSetupFile::Dialog(bool save, void (*result)(String))
     else
         fileBrowserWindow.OpenLoad(dir.string(), { ".rcsetup" }, result);
 }
+// Track / gym "Save ..." / "Load ..." (Track.h): <project>\Tracks and <project>\Gyms.
+void TrackFile::Dialog(bool gym, bool save, const String& proposedFile, void (*result)(String))
+{
+    namespace fs = std::filesystem;
+    fs::path dir = fs::path(project.projectDir.c_str()) / (gym ? "Gyms" : "Tracks");
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (save)
+        fileBrowserWindow.OpenSave(dir.string(), proposedFile, { Extension(gym) }, result);
+    else
+        fileBrowserWindow.OpenLoad(dir.string(), { Extension(gym) }, result);
+}
 // Set right before opening fileBrowserWindow for a texture import (DrawHandle below); the
 // FileBrowserWindow result callback is a plain function pointer (no captures), so the target
 // handle to write into rides on this global instead. Cleared once consumed.
@@ -2994,6 +3006,7 @@ namespace Components
                 world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
             if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
+            TrackFile::DrawButtons(ent, false);
         }
         ImGui::Text("%u points, %u jumps", t.pointCount, t.jumpCount);
 
@@ -3054,6 +3067,7 @@ namespace Components
                 world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent, true);
             if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent, true); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
+            TrackFile::DrawButtons(ent, true);
         }
 
         DefaultPropertyDraw(Gym::mask, p);

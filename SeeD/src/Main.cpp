@@ -132,6 +132,7 @@ EngineState engineState;
 #include "Loading.h"
 #include "Terrain.h"
 #include "Physic.h"
+#include "ComponentTextFile.h"     // component <-> text (.rcsetup, .track, .gym)
 #include "RCBuggy.h"
 #include "Driver.h"
 #include "LapTimer.h"

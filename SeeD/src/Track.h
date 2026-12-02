@@ -3195,6 +3195,101 @@ static World::Entity MakeTrack()
 }
 
 // =================================================================================================
+//  Track / gym files (.track, .gym): the component as text (ComponentTextFile.h)
+// =================================================================================================
+// One [Track] or [Gym] section: every setting, the centerline points and the jumps (arrays, their
+// unused tails left out). Not saved: the materials, the reference image and trackId / gymId, which
+// stay those of the entity loaded into. Loading is a FULL load: a key missing from the file goes
+// back to its default (a file is a whole track, not a partial sheet like .rcsetup). A file with
+// no matching section changes nothing. The builder sees the new hash and rebuilds.
+namespace TrackFile
+{
+    static ComponentTextFile::Section TrackSection(Components::Track& t)
+    {
+        static const Components::Track defaults{};
+        return { "Track", (char*)&t, (const char*)&defaults, { "trackId" } };
+    }
+    static ComponentTextFile::Section GymSection(Components::Gym& g)
+    {
+        static const Components::Gym defaults{};
+        return { "Gym", (char*)&g, (const char*)&defaults, { "gymId" } };
+    }
+    static const char* Extension(bool gym) { return gym ? ".gym" : ".track"; }
+
+    static bool Save(World::Entity ent, bool gym, const String& path, String& error)
+    {
+        if (!ent.IsValid() || (gym ? !ent.Has<Components::Gym>() : !ent.Has<Components::Track>()))
+        {
+            error = gym ? "no Gym on the entity" : "no Track on the entity";
+            return false;
+        }
+        std::string out = std::format("# SeeD {} -- [section] then key = value, arrays as a list, '#' comments.\n"
+                                      "# Loading is full: keys left out go back to their defaults.\n", gym ? "gym" : "track");
+        if (ent.Has<Components::Name>())
+            out += std::format("# {}: {}\n", gym ? "gym" : "track", (const char*)ent.Get<Components::Name>().name);
+        ComponentTextFile::Write(out, { gym ? GymSection(ent.Get<Components::Gym>()) : TrackSection(ent.Get<Components::Track>()) }, true);
+        std::ofstream f(std::filesystem::path(path.c_str()), std::ios::binary);
+        if (!f)
+        {
+            error = std::format("cannot write {}", path.c_str());
+            return false;
+        }
+        f << out;
+        return true;
+    }
+
+    template<typename T>
+    static bool LoadInto(T& target, ComponentTextFile::Section (*section)(T&), std::istream& f, std::string& skipped, int& applied)
+    {
+        T scratch = target;
+        ComponentTextFile::Section s = section(scratch);
+        ComponentTextFile::ResetSaveable(s, true);
+        applied = ComponentTextFile::Read(f, { s }, true, skipped);
+        if (applied == 0)
+            return false;
+        target = scratch;
+        return true;
+    }
+
+    static bool Load(World::Entity ent, bool gym, const String& path, String& report)
+    {
+        if (!ent.IsValid() || (gym ? !ent.Has<Components::Gym>() : !ent.Has<Components::Track>()))
+        {
+            report = gym ? "no Gym on the entity" : "no Track on the entity";
+            return false;
+        }
+        std::ifstream f(std::filesystem::path(path.c_str()), std::ios::binary);
+        if (!f)
+        {
+            report = std::format("cannot read {}", path.c_str());
+            return false;
+        }
+        std::string source = std::filesystem::path(path.c_str()).filename().string();
+        std::string skipped;
+        int applied = 0;
+        bool ok = gym ? LoadInto(ent.Get<Components::Gym>(), GymSection, f, skipped, applied)
+                      : LoadInto(ent.Get<Components::Track>(), TrackSection, f, skipped, applied);
+        if (!ok)
+            report = std::format("nothing loaded: no [{}] values in {}", gym ? "Gym" : "Track", source);
+        else
+            report = std::format("{} values from {}", applied, source);
+        if (!skipped.empty())
+            report += std::format(", skipped:{}", skipped);
+        IOs::Log("{} file: {}", gym ? "Gym" : "Track", report.c_str());
+        return ok;
+    }
+
+    // The file dialog lives in Editor.h (included after this file); <project>\Tracks or \Gyms.
+    void Dialog(bool gym, bool save, const String& proposedFile, void (*result)(String));
+    inline World::Entity pending[2];    // [gym] the entity the open dialog saves / loads
+    inline String status[2];
+    inline World::Entity statusEntity[2];
+
+    // "Save track..." / "Load track..." (or gym) and the last result, for `ent`.
+    void DrawButtons(World::Entity ent, bool gym);
+}
+
+// =================================================================================================
 //  Track editor: top-down 2D view of the selected track
 // =================================================================================================
 class TrackEditorWindow : public EditorWindow
@@ -3358,6 +3453,56 @@ public:
     void DrawCanvas(World::Entity trackEnt, Components::Track& t);
 };
 TrackEditorWindow trackEditorWindow;
+
+// FileBrowserWindow results (plain function pointers: the entity rides on TrackFile::pending).
+static void TrackFileSaveDone(bool gym, String path)
+{
+    using namespace TrackFile;
+    if (path.empty() || !pending[gym].IsValid()) return;
+    String error;
+    status[gym] = Save(pending[gym], gym, path, error)
+        ? String(std::format("saved {}", std::filesystem::path(path.c_str()).filename().string()).c_str()) : error;
+    statusEntity[gym] = pending[gym];
+}
+static void TrackFileLoadDone(bool gym, String path)
+{
+    using namespace TrackFile;
+    World::Entity e = pending[gym];
+    if (path.empty() || !e.IsValid()) return;
+    if (!gym && trackEditorWindow.target == e && e.Has<Components::Track>())
+        trackEditorWindow.PushUndo(e.Get<Components::Track>());     // the shape comes back with Undo
+    Load(e, gym, path, status[gym]);
+    statusEntity[gym] = e;
+    if (!gym)
+        trackEditorWindow.frameRequested = true;
+}
+
+void TrackFile::DrawButtons(World::Entity ent, bool gym)
+{
+    const char* what = gym ? "gym" : "track";
+    ImGui::PushID(gym ? "gymFile" : "trackFile");
+    if (ImGui::Button(gym ? "Save gym..." : "Save track..."))
+    {
+        pending[gym] = ent;
+        std::string file = std::string(ent.Has<Components::Name>() ? (const char*)ent.Get<Components::Name>().name : what) + Extension(gym);
+        if (gym) Dialog(true, true, String(file.c_str()), [](String path) { TrackFileSaveDone(true, path); });
+        else Dialog(false, true, String(file.c_str()), [](String path) { TrackFileSaveDone(false, path); });
+    }
+    ImGui::SetItemTooltip(gym ? "Write every gym setting to a .gym text file (not the materials)."
+                              : "Write the whole track to a .track text file: the points, the jumps and every setting\n(not the materials nor the reference image).");
+    ImGui::SameLine();
+    if (ImGui::Button(gym ? "Load gym..." : "Load track..."))
+    {
+        pending[gym] = ent;
+        if (gym) Dialog(true, false, String(), [](String path) { TrackFileLoadDone(true, path); });
+        else Dialog(false, false, String(), [](String path) { TrackFileLoadDone(false, path); });
+    }
+    ImGui::SetItemTooltip(gym ? "Replace this gym's settings with a .gym file. Keys missing from the file go back to their defaults;\nthe materials stay. Save the world afterwards to keep it in the scene."
+                              : "Replace this track with a .track file (points, jumps, settings). Keys missing from the file go back\nto their defaults; the materials and reference image stay. Save the world afterwards to keep it in the scene.");
+    if (statusEntity[gym] == ent && !status[gym].empty())
+        ImGui::TextDisabled("%s", status[gym].c_str());
+    ImGui::PopID();
+}
 
 static void TrackDrawJumpParams(Components::Track& t, uint j)
 {
@@ -3567,6 +3712,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     if (ImGui::Button("Undo"))
         PopUndo(t);
     ImGui::EndDisabled();
+    TrackFile::DrawButtons(trackEnt, false);
 
     ImGui::Separator();
     if (preview && preview->ok)

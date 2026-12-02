@@ -2521,8 +2521,8 @@ void RCBuggySim::Manager::Off()
 // =================================================================================================
 // Setup files (.rcsetup): the whole car in one text file
 // =================================================================================================
-// Plain text, INI-like, one "key = value" per line, written from the generated component
-// reflection (knownComponents) so a field added to a component is saved without touching this:
+// Plain text, INI-like, one "key = value" per line (ComponentTextFile.h), from the component
+// reflection so a field added to a component is saved without touching this:
 //   [RCBuggy]           the setup sheet (driver inputs excluded)
 //   [RCBuggyGeometry]   CAD hardpoints + collider layout (metres, model frame)
 //   [RigidBody]         mass, friction, damping, ... of the chassis body
@@ -2543,15 +2543,6 @@ namespace RCSetupFile
         };
     }
 
-    static const ComponentInfo* Info(const char* name)
-    {
-        InitKnownComponents();
-        for (const ComponentInfo& c : knownComponents)
-            if (c.name == name)
-                return &c;
-        return nullptr;
-    }
-
     static char* Data(World::Entity car, Components::Mask mask)
     {
         if (mask == Components::RCBuggy::mask) return car.Has<Components::RCBuggy>() ? (char*)&car.Get<Components::RCBuggy>() : nullptr;
@@ -2561,27 +2552,13 @@ namespace RCSetupFile
         return nullptr;
     }
 
-    static int Floats(PropertyTypes t)
+    // The car's sections for ComponentTextFile (scalars only: no arrays in a setup sheet).
+    static std::vector<ComponentTextFile::Section> TextSections(World::Entity car)
     {
-        switch (t)
-        {
-        case PropertyTypes::_float: return 1;
-        case PropertyTypes::_float2: return 2;
-        case PropertyTypes::_float3: return 3;
-        case PropertyTypes::_float4: return 4;
-        default: return 0;
-        }
-    }
-    static bool Saveable(const MemberInfo& m)
-    {
-        if (m.dataCount > 1) return false;
-        return Floats(m.dataType) > 0 || m.dataType == PropertyTypes::_int || m.dataType == PropertyTypes::_uint || m.dataType == PropertyTypes::_bool;
-    }
-    static bool Skipped(const Section& s, const String& name)
-    {
-        for (const char* k : s.skip)
-            if (name == k) return true;
-        return false;
+        std::vector<ComponentTextFile::Section> out;
+        for (const Section& s : Sections())
+            out.push_back({ s.name, Data(car, s.mask), nullptr, s.skip });
+        return out;
     }
 
     static bool Save(World::Entity car, const String& path, String& error)
@@ -2590,41 +2567,7 @@ namespace RCSetupFile
                           "# Loading is partial: keys left out keep the car's current values.\n";
         if (car.Has<Components::Name>())
             out += std::format("# car: {}\n", (const char*)car.Get<Components::Name>().name);
-        for (const Section& s : Sections())
-        {
-            const ComponentInfo* info = Info(s.name);
-            char* data = Data(car, s.mask);
-            if (info == nullptr || data == nullptr)
-                continue;
-            out += std::format("\n[{}]\n", s.name);
-            for (const MemberInfo& m : info->members)
-            {
-                if (!Saveable(m) || Skipped(s, m.name))
-                    continue;
-                const char* p = data + m.offset;
-                std::string value;
-                if (int n = Floats(m.dataType))
-                {
-                    float v[4];
-                    memcpy(v, p, sizeof(float) * n);
-                    for (int i = 0; i < n; i++)
-                    {
-                        // fewest digits that still read back as exactly this float (0.019, not 0.019000001)
-                        std::string text;
-                        for (int digits = 6; digits <= 9; digits++)
-                        {
-                            text = std::format("{:.{}g}", v[i], digits);
-                            if (strtof(text.c_str(), nullptr) == v[i]) break;
-                        }
-                        value += (i ? " " : "") + text;
-                    }
-                }
-                else if (m.dataType == PropertyTypes::_int) { int v; memcpy(&v, p, 4); value = std::format("{}", v); }
-                else if (m.dataType == PropertyTypes::_uint) { uint v; memcpy(&v, p, 4); value = std::format("{}", v); }
-                else { bool v; memcpy(&v, p, 1); value = v ? "1" : "0"; }
-                out += std::format("{} = {}\n", m.name.c_str(), value);
-            }
-        }
+        ComponentTextFile::Write(out, TextSections(car), false);
         std::ofstream f(std::filesystem::path(path.c_str()), std::ios::binary);
         if (!f)
         {
@@ -2653,90 +2596,8 @@ namespace RCSetupFile
     // The same text as a file, from anywhere (the test bench's overrides).
     static void Apply(World::Entity car, std::istream& f, const std::string& source, String& report)
     {
-        std::vector<Section> sections = Sections();
-        const Section* section = nullptr;
-        const ComponentInfo* info = nullptr;
-        char* data = nullptr;
-        int applied = 0;
         std::string skipped;
-        std::string line;
-        int lineNumber = 0;
-        auto trim = [](std::string s)
-        {
-            size_t a = s.find_first_not_of(" \t\r\n");
-            size_t b = s.find_last_not_of(" \t\r\n");
-            return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
-        };
-        while (std::getline(f, line))
-        {
-            lineNumber++;
-            size_t hash = line.find('#');
-            if (hash != std::string::npos) line = line.substr(0, hash);
-            line = trim(line);
-            if (line.empty() || line[0] == ';')
-                continue;
-            if (line.front() == '[' && line.back() == ']')
-            {
-                std::string name = trim(line.substr(1, line.size() - 2));
-                section = nullptr; info = nullptr; data = nullptr;
-                for (const Section& s : sections)
-                    if (name == s.name) section = &s;
-                if (section != nullptr)
-                {
-                    info = Info(section->name);
-                    data = Data(car, section->mask);
-                }
-                if (section == nullptr || info == nullptr || data == nullptr)
-                    skipped += std::format(" [{}]", name);
-                continue;
-            }
-            size_t eq = line.find('=');
-            if (eq == std::string::npos || data == nullptr)
-            {
-                if (data != nullptr) skipped += std::format(" line{}", lineNumber);
-                continue;
-            }
-            std::string key = trim(line.substr(0, eq));
-            std::string value = trim(line.substr(eq + 1));
-            const MemberInfo* member = nullptr;
-            for (const MemberInfo& m : info->members)
-                if (m.name == key.c_str()) member = &m;
-            if (member == nullptr || !Saveable(*member) || Skipped(*section, String(key.c_str())))
-            {
-                skipped += std::format(" {}", key);
-                continue;
-            }
-            char* p = data + member->offset;
-            const char* text = value.c_str();
-            char* end = nullptr;
-            bool ok = true;
-            if (int n = Floats(member->dataType))
-            {
-                float v[4];
-                for (int i = 0; i < n && ok; i++)
-                {
-                    v[i] = strtof(text, &end);
-                    ok = end != text && isfinite(v[i]);
-                    text = end;
-                }
-                if (ok) memcpy(p, v, sizeof(float) * n);
-            }
-            else if (member->dataType == PropertyTypes::_bool)
-            {
-                long v = strtol(text, &end, 10);
-                ok = end != text;
-                bool b = v != 0;
-                if (ok) memcpy(p, &b, 1);
-            }
-            else
-            {
-                long long v = strtoll(text, &end, 10);
-                ok = end != text && (member->dataType == PropertyTypes::_int || v >= 0);
-                if (ok) { int32_t i = (int32_t)v; memcpy(p, &i, 4); }
-            }
-            if (ok) applied++;
-            else skipped += std::format(" {}(bad value)", key);
-        }
+        int applied = ComponentTextFile::Read(f, TextSections(car), false, skipped);
         if (car.Has<Components::State>())
         {
             car.Get<Components::State>().flags |= Components::State::Flags::vehicleDirty;
