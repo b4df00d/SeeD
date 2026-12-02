@@ -2759,12 +2759,13 @@ namespace RCSetupFile
 // =================================================================================================
 // Edits the selected buggy (or the first one) with the choices a racer actually has -- spring
 // colours, oil weights, piston holes, motor winds, pinion/spur -- and shows what the geometry does
-// with them: the corner drawn from the front and the side at its live pose with the roll centre /
-// anti-squat construction, the camber, bump-steer and motion-ratio curves over the travel, and
+// with them: the whole car in four views (front, side, rear, top) posed from full droop to live,
+// with the roll centres, the collider and the hardpoints edited right there, the camber, bump-steer and motion-ratio curves over the travel, and
 // the four corner loads while driving. Every edit raises vehicleDirty, which rebuilds the tables
 // without resetting the running car.
 
 void RCTestBenchOpen();     // RCTestBench.h
+Components::RCBuggyGeometry RCBuggyReferenceGeometry();     // below
 
 class RCSetupWindow : public EditorWindow
 {
@@ -2773,10 +2774,10 @@ public:
 
     int viewEnd = 0;        // 0 front, 1 rear, for the diagrams
 
-    // ---- collider editor: the right column while the Collision tab is open --------------------
+    // ---- the views' interaction state (DrawCarViews) --------------------------------------------
     bool collisionTab = false;
+    int setupTab = 0;       // the vertical tab list: Front, Rear, Drivetrain, Electronics, Tires & body, Collision
     int colDrag = -1, colDragView = -1;             // handle being dragged, and in which view
-    float colBounds[4] = {};                        // zMin, zMax, yMax, xMax -- frozen while dragging
     enum ColHandle
     {
         hTubMove, hTubFront, hTubRear, hTubTop, hTubBottom, hTubSidePos, hTubSideNeg, hTubRound,
@@ -2787,190 +2788,573 @@ public:
         hCoM = 20,              // the centre of mass: side view Z/Y, top view Z/X
     };
 
-    // Side view (Z across, Y up) and top view (Z across, +X up), forward = left like the suspension
-    // diagrams, same scale. Drag: the tub body moves it (Shift: the skids come along), its edges
-    // resize it from the opposite edge, the dot on its front-bottom corner is the rounding; a skid
-    // body moves it, the dot on its rim is its radius (side view), its cap ends its width (top view).
-    // Every edit writes the layout to the car (CollisionShape + RCBuggyGeometry) and rebuilds the shape.
-    void DrawColliderEditor(World::Entity car)
-    {
-        using namespace RCBuggySim;
-        if (!car.Has<Components::CollisionShape>() || !car.Has<Components::RCBuggyGeometry>() || car.Get<Components::CollisionShape>().shapeType != 0)
-        {
-            ImGui::TextDisabled("The chassis needs a box CollisionShape.");
-            return;
-        }
-        Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
-        ColliderLayout L = ResolveColliderLayout(car.Get<Components::CollisionShape>(), g);
-        bool changed = false;
-        ImGuiIO& io = ImGui::GetIO();
+    // ---- geometry: the hardpoints of one end, in the Front / Rear tabs ---------------------------
+    // Left column (under the setup): wheel size, axis directions as angles, chassis bottom. The
+    // hardpoints are handles in the car views (DrawCarViews); the clicked one also gets typed
+    // coordinates. Edits are made in the shown pose and taken back to the stored design pose
+    // through the part's own transform (arm, caster block / hub carrier, steering block), so a car
+    // measured at ride height or hanging at droop can be entered as measured. The pose re-solves
+    // after each edit (ride height and camber hold), so a moving-part point can settle elsewhere.
+    // Edits raise vehicleDirty (tables rebuilt, the running car kept); a wheel size edit also
+    // physicsDirty (the tire cylinders). The visual meshes are re-fitted on "Load visual...".
+    float geoTravel = 1.0f;             // shown pose: 0 full droop .. 1 live (where the car is now; the live steering always on)
+    int geoHot = -1;                    // hardpoint hovered (views)
+    int geoSelected = -1;               // hardpoint clicked: typed coordinates under the front view
+    int geoDrag = -1, geoDragView = -1; // hardpoint being dragged, and in which view
+    int geoFrameEnd = -1;               // geoSelected belongs to this view mode
+    float geoBounds[5] = {};            // xMax, y0, y1, z0, z1 -- frozen while dragging
 
-        // Centre of mass, chassis model frame: the override when there is one, else what the body
-        // ended up with (the shape's own). Dragging or typing it turns the override on.
-        Components::CollisionShape& cs = car.Get<Components::CollisionShape>();
-        float com[3];
-        store(cs.centerOfMass, com);
-        if (cs.overrideCenterOfMass == 0)
-            if (Runtime* rt = world.GetSystem<Manager>().Find(car); rt != nullptr && rt->built)
+    // group: which part carries the point -- 0 chassis, 1 arm, 2 caster block / hub carrier,
+    // 3 steering block (== the carrier at the rear), 4 bellcrank (the steering link's inner ball)
+    struct GeoPoint { const char* name; float3 Components::RCBuggyGeometry::* member; int group; };
+    static const GeoPoint* GeoPoints(int end, int& count)
+    {
+        using G = Components::RCBuggyGeometry;
+        static const GeoPoint front[] =
+        {
+            { "lower inner (hinge pin)", &G::frontLowerInner, 0 },
+            { "lower outer (outer pin)", &G::frontLowerOuter, 1 },
+            { "camber link, tower", &G::frontUpperInner, 0 },
+            { "camber link, caster block", &G::frontUpperOuter, 2 },
+            { "kingpin top", &G::frontKingpinTop, 2 },
+            { "kingpin bottom", &G::frontKingpinBottom, 2 },
+            { "steering link, bellcrank", &G::frontTieInner, 4 },
+            { "steering link, steering block", &G::frontTieOuter, 3 },
+            { "bellcrank pivot", &G::frontBellcrankPivot, 0 },
+            { "wheel centre", &G::frontWheelCenter, 3 },
+            { "shock top", &G::frontShockTop, 0 },
+            { "shock bottom", &G::frontShockBottom, 1 },
+        };
+        static const GeoPoint rear[] =
+        {
+            { "lower inner (hinge pin)", &G::rearLowerInner, 0 },
+            { "lower outer (outer pin)", &G::rearLowerOuter, 1 },
+            { "camber link, tower", &G::rearUpperInner, 0 },
+            { "camber link, hub carrier", &G::rearUpperOuter, 2 },
+            { "wheel centre", &G::rearWheelCenter, 3 },
+            { "shock top", &G::rearShockTop, 0 },
+            { "shock bottom", &G::rearShockBottom, 1 },
+            { "driveshaft inner", &G::driveshaftInner, 0 },
+        };
+        count = end == 0 ? IM_ARRAYSIZE(front) : IM_ARRAYSIZE(rear);
+        return end == 0 ? front : rear;
+    }
+
+    // Design -> shown pose, per group. Identity (the stored design pose) when the car is not built.
+    struct GeoPose
+    {
+        RCKin::Q q[5];
+        RCKin::V3 t[5];
+        RCKin::V3 tieInner;     // group 4: the bellcrank turns it (live steering)
+        double wheelY = 0.0;    // wheel centre height in this pose
+        bool posed = false;
+        RCKin::V3 Apply(int group, const RCKin::V3& p) const
+        {
+            if (group == 4) return posed ? tieInner : p;
+            return q[group].Rotate(p) + t[group];
+        }
+        // A move in the shown pose -> the same move of the stored design point.
+        RCKin::V3 Back(int group, const RCKin::V3& d) const
+        {
+            if (group == 4) return d;
+            const RCKin::Q& r = q[group];
+            return RCKin::Q(-r.x, -r.y, -r.z, r.w).Rotate(d);
+        }
+    };
+    // travel: 0 ride height .. 1 full droop; below 0 towards full bump (-1). live: travel measured
+    // from where the corner is right now instead of the ride height. steer: the live steering applied.
+    // side: the right (+1) or left (-1) corner -- its own live travel and steering, in the right side's frame.
+    static GeoPose PoseOf(const RCBuggySim::Runtime* rt, int end, double travel, bool steer, bool live = false, int side = 1)
+    {
+        GeoPose p;
+        if (rt == nullptr || !rt->built)
+            return p;
+        const RCKin::CornerTable& T = rt->P.end[end].table;
+        if (!T.ok || T.samples.empty())
+            return p;
+        const RCBuggySim::Corner& corner = rt->corner[end * 2 + (side > 0 ? 1 : 0)];
+        const double base = live && isfinite(corner.theta) ? corner.theta : T.thetaStatic;
+        const double theta = base + (travel >= 0.0 ? travel * (T.thetaDroop - base) : -travel * (T.thetaBump - base));
+        const double beta = steer ? (corner.side > 0 ? rt->beta : -rt->beta) : 0.0;
+        RCBuggySim::Lookup L;
+        RCBuggySim::Read(T, theta, beta, L);
+        p.q[1] = L.armQ;     p.t[1] = L.armT;
+        p.q[2] = L.carrierQ; p.t[2] = L.carrierT;
+        p.q[3] = L.knuckleQ; p.t[3] = L.knuckleT;
+        p.tieInner = L.tieInner;
+        p.wheelY = L.wheel.y;
+        p.posed = true;
+        return p;
+    }
+
+    static float Deg(double r) { return (float)(r * 180.0 / RCBuggySim::pi); }
+    static double Rad(float d) { return d * RCBuggySim::pi / 180.0; }
+
+    // A direction as two angles, its main axis' sign kept (the rear hinge pins point backwards).
+    // main/a/b: component indices; the angles are atan(a / main) and atan(b / main).
+    static bool AxisAngles(float3& axis, int main, int a, int b, const char* labelA, const char* labelB, const char* tip, float signA = 1.0f)
+    {
+        float v[3];
+        store(axis, v);
+        if (!(fabsf(v[main]) > 1e-6f)) { v[0] = v[1] = v[2] = 0.0f; v[main] = 1.0f; }
+        const float s = v[main] < 0.0f ? -1.0f : 1.0f;
+        float angA = signA * Deg(atan2(s * v[a], s * v[main])), angB = Deg(atan2(s * v[b], s * v[main]));
+        bool c = false;
+        c |= ImGui::DragFloat(labelA, &angA, 0.05f, -80.0f, 80.0f, "%.2f deg");
+        ImGui::SetItemTooltip("%s", tip);
+        c |= ImGui::DragFloat(labelB, &angB, 0.05f, -80.0f, 80.0f, "%.2f deg");
+        ImGui::SetItemTooltip("%s", tip);
+        if (c)
+        {
+            float r[3];
+            r[main] = s;
+            r[a] = s * (float)tan(Rad(signA * angA));
+            r[b] = s * (float)tan(Rad(angB));
+            float len = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+            axis = float3(r[0] / len, r[1] / len, r[2] / len);
+        }
+        return c;
+    }
+
+    // Under the end's setup. 0 nothing changed, 1 the kinematics, 2 also a wheel's size (the tire colliders).
+    int GeometrySection(World::Entity car, int end)
+    {
+        if (!car.Has<Components::RCBuggyGeometry>())
+            return 0;
+        Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
+        int changed = 0;
+        ImGui::PushID(end == 0 ? "geofront" : "georear");
+        ImGui::SeparatorText("geometry");
+        ImGui::TextDisabled("hardpoints: drag them in the views");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("reset"))
+            ImGui::OpenPopup("resetend");
+        ImGui::SetItemTooltip("This end's hardpoints, axes and wheel back to the reference (B5M CAD) geometry.");
+        if (ImGui::BeginPopup("resetend"))
+        {
+            if (ImGui::Selectable(end == 0 ? "reset the FRONT geometry to the reference" : "reset the REAR geometry to the reference"))
+            {
+                const Components::RCBuggyGeometry ref = RCBuggyReferenceGeometry();
+                int count;
+                const GeoPoint* pts = GeoPoints(end, count);
+                for (int i = 0; i < count; i++)
+                    g.*(pts[i].member) = ref.*(pts[i].member);
+                if (end == 0)
+                {
+                    g.frontLowerAxis = ref.frontLowerAxis; g.frontAxle = ref.frontAxle; g.frontBellcrankAxis = ref.frontBellcrankAxis;
+                    g.wheelRadiusFront = ref.wheelRadiusFront; g.wheelWidthFront = ref.wheelWidthFront;
+                }
+                else
+                {
+                    g.rearLowerAxis = ref.rearLowerAxis; g.rearAxle = ref.rearAxle;
+                    g.wheelRadiusRear = ref.wheelRadiusRear; g.wheelWidthRear = ref.wheelWidthRear;
+                }
+                changed = 2;
+            }
+            ImGui::EndPopup();
+        }
+
+        auto mm = [&](const char* label, float& metres, float lo, int level, const char* tip)
+        {
+            float shown = metres * 1000.0f;
+            if (ImGui::DragFloat(label, &shown, 0.05f, lo, 500.0f, "%.2f mm"))
+            {
+                metres = fmaxf(shown, lo) * 0.001f;
+                changed = changed > level ? changed : level;
+            }
+            ImGui::SetItemTooltip("%s", tip);
+        };
+        mm("tire radius", end == 0 ? g.wheelRadiusFront : g.wheelRadiusRear, 10.0f, 2, "Tire radius.");
+        mm("tire width", end == 0 ? g.wheelWidthFront : g.wheelWidthRear, 5.0f, 2, "Tire width.");
+        if (AxisAngles(end == 0 ? g.frontAxle : g.rearAxle, 0, 1, 2, "hub camber", "hub toe",
+            "The axle relative to its caster block / hub carrier, as stored (design pose):\nthe built-in camber and toe of the part. camber: - = top in. toe: + = toe in.\nThe static camber and toe of the setup above set the link lengths on top of it.", -1.0f))
+            changed = changed > 1 ? changed : 1;
+        if (AxisAngles(end == 0 ? g.frontLowerAxis : g.rearLowerAxis, 2, 1, 0, end == 0 ? "kick-up" : "anti-squat", "pin yaw",
+            "Inner hinge pin direction (the outer pin is parallel).\npitch: its front end up -- kick-up at the front, anti-squat at the rear.\nyaw: its front end outboard (- at the rear = toe-in)."))
+            changed = changed > 1 ? changed : 1;
+        if (end == 0)
+        {
+            if (AxisAngles(g.frontBellcrankAxis, 1, 2, 0, "bellcrank fwd", "bellcrank out",
+                "Bellcrank post lean: its top end forward / outboard."))
+                changed = changed > 1 ? changed : 1;
+            mm("chassis bottom", g.chassisBottom, 0.0f, 1, "Height of the chassis plate underside in the design pose (both ends).\nThe ride height is measured from it.");
+        }
+        ImGui::PopID();
+        return changed;
+    }
+
+    // ---- the right column: the whole car in four views -------------------------------------------
+    // front | side | rear on top (sharing Y), the top view under the side view (sharing Z): a
+    // drafting layout, one scale. Side and top: forward = left, the car's right side up in the top
+    // view. Front: looking at the nose (the car's right on the left); rear: looking at the tail.
+    // Every corner is posed by the pose slider (full droop .. live, the live steering applied) and
+    // the collider and centre of mass are drawn over the chassis.
+    // mode 0 / 1: the front / rear hardpoints (the right side) are handles in every view, the
+    //   clicked one gets typed coordinates under the front view. Edits are made in the shown pose
+    //   and taken back to the stored design pose through the part's own transform.
+    // mode 2: view only.
+    // mode 3: the collider is edited -- side and top views: the tub body moves it (Shift: the skids
+    //   come along), its edges resize it, the dot on its front-bottom corner is the rounding; a skid
+    //   body moves it, the dot on its rim is its radius (side), its cap ends its width (top); the
+    //   circled symbol is the centre of mass -- with the numbers under the views.
+    // Returns true when a hardpoint was edited (the caller raises vehicleDirty); collider edits are
+    // written to the car right here.
+    bool DrawCarViews(World::Entity car, const RCBuggySim::Runtime* rt, int mode, float reserveBelow)
+    {
+        using RCKin::V3;
+        using G = Components::RCBuggyGeometry;
+        using M = float3 G::*;
+        if (!car.Has<G>())
+            return false;
+        G& g = car.Get<G>();
+        ImGuiIO& io = ImGui::GetIO();
+        const bool editEnd = mode == 0 || mode == 1;
+        bool changed = false;           // hardpoints
+        bool colChanged = false;        // the collider layout
+
+        // ---- collider + centre of mass, chassis model frame
+        const bool hasCollider = car.Has<Components::CollisionShape>() && car.Get<Components::CollisionShape>().shapeType == 0;
+        const bool editCollider = mode == 3 && hasCollider;
+        RCBuggySim::ColliderLayout L;
+        float com[3] = {};
+        bool comEdited = false, comToggled = false;
+        if (hasCollider)
+        {
+            const Components::CollisionShape& cs = car.Get<Components::CollisionShape>();
+            L = RCBuggySim::ResolveColliderLayout(cs, g);
+            // the override when there is one, else what the body ended up with (the shape's own)
+            store(cs.centerOfMass, com);
+            if (cs.overrideCenterOfMass == 0 && rt != nullptr && rt->built)
             {
                 com[0] = (float)rt->P.centerOfMass.x; com[1] = (float)rt->P.centerOfMass.y; com[2] = (float)rt->P.centerOfMass.z;
             }
-        bool comEdited = false, comToggled = false;     // moved (drag / typed), override switched
-
-        // Wheels, for reference (design pose; the geometry holds the right side).
-        struct WheelRef { float z, y, x, radius, width; } wheels[2];
-        for (int end = 0; end < 2; end++)
-        {
-            RCKin::EndGeometry e = ReadEndGeometry(g, end);
-            wheels[end] = { (float)e.wheelCenter.z, (float)e.wheelCenter.y, (float)fabs(e.wheelCenter.x), (float)e.wheelRadius,
-                            (float)(end == 0 ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517)) };
         }
 
-        // Framing: everything plus a margin, frozen while a drag is in progress.
-        if (colDrag < 0)
+        // ---- pose: one slider for the four corners
+        const int labelEnd = editEnd ? mode : viewEnd;
+        GeoPose pose[4];        // FL FR RL RR: end * 2 + right
+        for (int c = 0; c < 4; c++)
+            pose[c] = PoseOf(rt, c >> 1, 1.0 - geoTravel, true, true, (c & 1) ? 1 : -1);
         {
-            float zMin = 1e9f, zMax = -1e9f, yMax = 0.0f, xMax = 0.0f;
-            for (const WheelRef& w : wheels)
+            // the label: how far the wheel hangs below where it is right now
+            const GeoPose now = PoseOf(rt, labelEnd, 0.0, true, true);
+            const GeoPose& shown = pose[labelEnd * 2 + 1];
+            char label[64];
+            if (shown.posed)
+                snprintf(label, sizeof(label), geoTravel >= 1.0f ? "live" : geoTravel <= 0.0f ? "full droop (%.1f mm)" : "%.1f mm droop",
+                    (now.wheelY - shown.wheelY) * 1000.0);
+            else
+                snprintf(label, sizeof(label), "%.2f", geoTravel);
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("pose", &geoTravel, 0.0f, 1.0f, label);
+            ImGui::SameLine();
+            ImGui::TextDisabled("(?)");
+            ImGui::SetItemTooltip("From hanging at full droop on the shock limiters (left) to where the car is right now\n(right; at rest, the ride height), with the car's live steering input applied.\nHardpoints are entered in the shown pose: measure the car where it sits and type or drag what you measured.");
+            if (!shown.posed)
             {
-                zMin = fminf(zMin, w.z - w.radius); zMax = fmaxf(zMax, w.z + w.radius);
-                yMax = fmaxf(yMax, w.y + w.radius); xMax = fmaxf(xMax, w.x + 0.5f * w.width);
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "not built -- showing the stored design pose (the log says why)");
             }
-            zMin = fminf(zMin, L.center[2] - L.half[2]); zMax = fmaxf(zMax, L.center[2] + L.half[2]);
-            yMax = fmaxf(yMax, L.center[1] + L.half[1]); xMax = fmaxf(xMax, fabsf(L.center[0]) + L.half[0]);
-            for (const ColliderLayout::Skid& k : L.skid)
+            if (mode == 3 && !hasCollider)
             {
-                zMin = fminf(zMin, k.z - k.radius); zMax = fmaxf(zMax, k.z + k.radius);
-                yMax = fmaxf(yMax, k.y + k.radius); xMax = fmaxf(xMax, fabsf(L.center[0]) + k.halfWidth + k.radius);
+                ImGui::SameLine();
+                ImGui::TextDisabled("The chassis needs a box CollisionShape.");
             }
-            const float margin = 0.03f;
-            colBounds[0] = zMin - margin; colBounds[1] = zMax + margin; colBounds[2] = yMax + margin; colBounds[3] = xMax + margin;
         }
-        const float bZMin = colBounds[0], bZMax = colBounds[1], bYMax = colBounds[2], bXMax = colBounds[3], bYMin = -0.015f;
-        const float W = ImGui::GetContentRegionAvail().x - 2.0f;
-        float scale = W / (bZMax - bZMin);
-        const float roomH = ImGui::GetContentRegionAvail().y - 260.0f;     // keep the fields below visible
-        if (roomH > 150.0f && scale * (bYMax - bYMin + 2.0f * bXMax) + 44.0f > roomH)
-            scale = (roomH - 44.0f) / (bYMax - bYMin + 2.0f * bXMax);
 
-        const ImU32 cBg = IM_COL32(25, 27, 32, 255), cGround = IM_COL32(120, 120, 130, 255), cAxis = IM_COL32(60, 62, 72, 255);
-        const ImU32 cWheel = IM_COL32(120, 120, 128, 255), cTireCol = IM_COL32(150, 150, 160, 110);
-        const ImU32 cTub = IM_COL32(70, 130, 220, 80), cTubLine = IM_COL32(110, 170, 255, 255);
-        const ImU32 cSkid = IM_COL32(255, 150, 50, 90), cSkidLine = IM_COL32(255, 180, 90, 255);
-        const ImU32 cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255), cText = IM_COL32(230, 230, 230, 255);
-
-        auto view = [&](int v)
+        // ---- per end
+        struct EndDef { M lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom; };
+        static const EndDef ends[2] =
         {
-            // v = 0 side: vertical = Y. v = 1 top: vertical = X (+X = the car's right = up).
-            const float vTop = v == 0 ? bYMax : bXMax, vBottom = v == 0 ? bYMin : -bXMax;
-            const ImVec2 size(W, (vTop - vBottom) * scale + 22.0f);
-            const ImVec2 p0 = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton(v == 0 ? "colside" : "coltop", size);
-            const bool hovered = ImGui::IsItemHovered(), activated = ImGui::IsItemActivated(), active = ImGui::IsItemActive();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float left = p0.x + 0.5f * (W - (bZMax - bZMin) * scale), top = p0.y + 22.0f;
-            auto P = [&](float z, float u) { return ImVec2(left + (bZMax - z) * scale, top + (vTop - u) * scale); };
-            auto Box = [&](float z0, float z1, float u0, float u1, ImVec2& a, ImVec2& b)
+            { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom },
+            { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom },
+        };
+        const double wheelRadius[2] = { RCBuggySim::Pos(g.wheelRadiusFront, 0.0425), RCBuggySim::Pos(g.wheelRadiusRear, 0.0434) };
+        const double wheelWidth[2] = { RCBuggySim::Pos(g.wheelWidthFront, 0.0325), RCBuggySim::Pos(g.wheelWidthRear, 0.0517) };
+        V3 hingeDesign[2], axleDesign[2];
+        for (int e = 0; e < 2; e++)
+        {
+            hingeDesign[e] = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontLowerAxis : g.rearLowerAxis));
+            axleDesign[e] = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
+            if (axleDesign[e].x < 0) axleDesign[e] = -axleDesign[e];
+        }
+        auto Mirror = [](const V3& v, int side) { return side > 0 ? v : V3(-v.x, v.y, v.z); };
+        // a stored point (right side, design pose) -> corner c's shown pose, on its side
+        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggySim::ToV3(g.*member)), (c & 1) ? 1 : -1); };
+        // the tire as two rims at +-width/2 along the axle
+        auto Rim = [&](int e, const V3& centre, const V3& axleIn, int face, int k, int n)
+        {
+            V3 axle = RCKin::Normalize(axleIn);
+            V3 e1 = RCKin::Normalize(RCKin::Cross(axle, V3(0, 0, 1)));
+            V3 e2 = RCKin::Cross(axle, e1);
+            double t = 2.0 * RCBuggySim::pi * k / n;
+            return centre + axle * ((face ? 0.5 : -0.5) * wheelWidth[e]) + e1 * (wheelRadius[e] * cos(t)) + e2 * (wheelRadius[e] * sin(t));
+        };
+
+        // the edited end's handles: the right corner
+        int count = 0;
+        const GeoPoint* pts = editEnd ? GeoPoints(mode, count) : nullptr;
+        const int editCorner = editEnd ? mode * 2 + 1 : -1;
+        if (geoSelected >= count || geoFrameEnd != mode) geoSelected = -1;
+        geoFrameEnd = mode;
+        auto Point = [&](int i) { return CP(editCorner, pts[i].member, pts[i].group); };
+        auto Move = [&](int i, const V3& shownDelta)
+        {
+            V3 d = pose[editCorner].Back(pts[i].group, shownDelta);
+            V3 p = RCBuggySim::ToV3(g.*(pts[i].member)) + d;
+            g.*(pts[i].member) = float3((float)p.x, (float)p.y, (float)p.z);
+            changed = true;
+        };
+
+        // ---- framing: every corner over the whole travel, the collider and the centre of mass, so
+        // the pose and driving keep the scale; frozen while dragging. geoBounds: xMax, y0, y1, z0, z1
+        if (geoDrag < 0 && colDrag < 0)
+        {
+            double xm = 0.0, b[4] = { 0.0, 0.0, 1e9, -1e9 };
+            auto grow = [&](const V3& q)
             {
-                ImVec2 p = P(z0, u0), q = P(z1, u1);
-                a = ImVec2(fminf(p.x, q.x), fminf(p.y, q.y)); b = ImVec2(fmaxf(p.x, q.x), fmaxf(p.y, q.y));
+                xm = fmax(xm, fabs(q.x));
+                b[0] = fmin(b[0], q.y); b[1] = fmax(b[1], q.y);
+                b[2] = fmin(b[2], q.z); b[3] = fmax(b[3], q.z);
             };
-            auto Inside = [](ImVec2 m, ImVec2 a, ImVec2 b) { return m.x >= a.x && m.x <= b.x && m.y >= a.y && m.y <= b.y; };
-
-            const float cz = L.center[2], hz = L.half[2];
-            const float tu = v == 0 ? L.center[1] : L.center[0], th = v == 0 ? L.half[1] : L.half[0];
-            const float cornerK = L.rounding * (1.0f - 0.70710678f);
-
-            // ---- handles + picking
-            struct Handle { int id; ImVec2 p; };
-            Handle pts[10];
-            int n = 0;
-            pts[n++] = { hCoM, P(com[2], v == 0 ? com[1] : com[0]) };
-            pts[n++] = { hTubFront, P(cz + hz, tu) };
-            pts[n++] = { hTubRear, P(cz - hz, tu) };
-            if (v == 0)
+            for (int e = 0; e < 2; e++)
+                for (double travel : { 0.0, 1.0, -1.0 })
+                {
+                    GeoPose f = PoseOf(rt, e, travel, false);
+                    int n;
+                    const GeoPoint* p = GeoPoints(e, n);
+                    for (int i = 0; i < n; i++)
+                        grow(f.Apply(p[i].group, RCBuggySim::ToV3(g.*(p[i].member))));
+                    V3 w = f.Apply(3, RCBuggySim::ToV3(g.*ends[e].wheel));
+                    V3 a = f.q[3].Rotate(axleDesign[e]);
+                    for (int face = 0; face < 2; face++)
+                        for (int k = 0; k < 16; k++) grow(Rim(e, w, a, face, k, 16));
+                    if (!f.posed) break;
+                }
+            if (hasCollider)
             {
-                pts[n++] = { hTubTop, P(cz, tu + th) };
-                pts[n++] = { hTubBottom, P(cz, tu - th) };
-                pts[n++] = { hTubRound, P(cz + hz - cornerK, tu - th + cornerK) };
+                for (int s = -1; s <= 1; s += 2)
+                    grow(V3(L.center[0] + s * L.half[0], L.center[1] + s * L.half[1], L.center[2] + s * L.half[2]));
+                for (const RCBuggySim::ColliderLayout::Skid& k : L.skid)
+                {
+                    grow(V3(fabs(L.center[0]) + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius));
+                    grow(V3(0.0, k.y - k.radius, k.z - k.radius));
+                }
+                grow(V3(com[0], com[1], com[2]));
+            }
+            const double m = 0.012;
+            geoBounds[0] = (float)(xm + m);
+            geoBounds[1] = (float)(b[0] - m); geoBounds[2] = (float)(b[1] + m);
+            geoBounds[3] = (float)(b[2] - m); geoBounds[4] = (float)(b[3] + m);
+        }
+        const float xm = geoBounds[0], y0 = geoBounds[1], y1 = geoBounds[2], z0 = geoBounds[3], z1 = geoBounds[4];
+        const float spanX = 2.0f * xm, spanY = y1 - y0, spanZ = z1 - z0;
+        const float gap = 8.0f, label = 20.0f;
+        const float W = ImGui::GetContentRegionAvail().x - 2.0f;
+        float scale = (W - 2.0f * gap) / (2.0f * spanX + spanZ);
+        const float roomH = ImGui::GetContentRegionAvail().y - reserveBelow;
+        if (roomH > 200.0f && scale * (spanY + spanX) + 2.0f * label + gap > roomH)
+            scale = (roomH - 2.0f * label - gap) / (spanY + spanX);
+
+        // views: 0 front, 1 side, 2 rear, 3 top
+        const float wX = spanX * scale, wZ = spanZ * scale, h1 = spanY * scale + label, h2 = spanX * scale + label;
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 org[4] = { p0, ImVec2(p0.x + wX + gap, p0.y), ImVec2(p0.x + wX + gap + wZ + gap, p0.y), ImVec2(p0.x + wX + gap, p0.y + h1 + gap) };
+        const ImVec2 ext[4] = { ImVec2(wX, h1), ImVec2(wZ, h1), ImVec2(wX, h1), ImVec2(wZ, h2) };
+        auto S = [&](int v, const V3& q)
+        {
+            switch (v)
+            {
+            case 0:  return ImVec2(org[0].x + (float)(xm - q.x) * scale, org[0].y + label + (float)(y1 - q.y) * scale);
+            case 1:  return ImVec2(org[1].x + (float)(z1 - q.z) * scale, org[1].y + label + (float)(y1 - q.y) * scale);
+            case 2:  return ImVec2(org[2].x + (float)(q.x + xm) * scale, org[2].y + label + (float)(y1 - q.y) * scale);
+            default: return ImVec2(org[3].x + (float)(z1 - q.z) * scale, org[3].y + label + (float)(xm - q.x) * scale);
+            }
+        };
+        // a mouse move in view v -> the same move in the model
+        auto Delta = [&](int v, float dx, float dy)
+        {
+            const double a = dx / scale, b = -dy / scale;
+            switch (v)
+            {
+            case 0:  return V3(-a, b, 0);
+            case 1:  return V3(0, b, -a);
+            case 2:  return V3(a, b, 0);
+            default: return V3(b, 0, -a);
+            }
+        };
+
+        // ---- one button per view
+        bool hovered[4], activated[4], active[4];
+        for (int v = 0; v < 4; v++)
+        {
+            ImGui::SetCursorScreenPos(org[v]);
+            ImGui::PushID(v);
+            ImGui::InvisibleButton("carview", ext[v]);
+            ImGui::PopID();
+            hovered[v] = ImGui::IsItemHovered(); activated[v] = ImGui::IsItemActivated(); active[v] = ImGui::IsItemActive();
+        }
+        const ImVec2 mouse = io.MousePos;
+
+        // ---- hardpoints: picking + drag
+        int hot = -1;
+        if (editEnd)
+        {
+            int hotView = -1;
+            if (geoDrag >= 0) { hot = geoDrag; hotView = geoDragView; }
+            else
+                for (int v = 0; v < 4; v++)
+                {
+                    if (!hovered[v]) continue;
+                    float best = 8.0f * 8.0f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        ImVec2 s = S(v, Point(i));
+                        float dx = mouse.x - s.x, dy = mouse.y - s.y;
+                        if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hot = i; hotView = v; }
+                    }
+                }
+            if (hotView >= 0 && activated[hotView] && hot >= 0) { geoDrag = hot; geoDragView = hotView; geoSelected = hot; }
+            if (geoDrag >= 0 && !active[geoDragView]) { geoDrag = -1; geoDragView = -1; }
+            if (geoDrag >= 0 && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
+                Move(geoDrag, Delta(geoDragView, io.MouseDelta.x, io.MouseDelta.y));
+            if (hot >= 0)
+            {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                V3 q = Point(hot);
+                ImGui::SetTooltip("%s\n%.2f, %.2f, %.2f mm", pts[hot].name, q.x * 1000.0, q.y * 1000.0, q.z * 1000.0);
+            }
+        }
+        else if (geoDrag >= 0) { geoDrag = -1; geoDragView = -1; }
+        geoHot = hot;
+
+        // ---- collider: handles in the side (1) and top (3) views; u = Y (side) or X (top)
+        auto Pzu = [&](int v, float z, float u) { return v == 1 ? S(1, V3(0, u, z)) : S(3, V3(u, 0, z)); };
+        struct Handle { int id; ImVec2 p; };
+        auto ColHandles = [&](int v, Handle* out)
+        {
+            int n = 0;
+            const float cz = L.center[2], hz = L.half[2];
+            const float tu = v == 1 ? L.center[1] : L.center[0], th = v == 1 ? L.half[1] : L.half[0];
+            const float cornerK = L.rounding * (1.0f - 0.70710678f);
+            out[n++] = { hCoM, Pzu(v, com[2], v == 1 ? com[1] : com[0]) };
+            out[n++] = { hTubFront, Pzu(v, cz + hz, tu) };
+            out[n++] = { hTubRear, Pzu(v, cz - hz, tu) };
+            if (v == 1)
+            {
+                out[n++] = { hTubTop, Pzu(v, cz, tu + th) };
+                out[n++] = { hTubBottom, Pzu(v, cz, tu - th) };
+                out[n++] = { hTubRound, Pzu(v, cz + hz - cornerK, tu - th + cornerK) };
             }
             else
             {
-                pts[n++] = { hTubSidePos, P(cz, tu + th) };
-                pts[n++] = { hTubSideNeg, P(cz, tu - th) };
+                out[n++] = { hTubSidePos, Pzu(v, cz, tu + th) };
+                out[n++] = { hTubSideNeg, Pzu(v, cz, tu - th) };
             }
-            for (int end = 0; end < 2; end++)
+            for (int e = 0; e < 2; e++)
             {
-                const ColliderLayout::Skid& k = L.skid[end];
-                if (v == 0)
-                    pts[n++] = { hSkidRadius + end, P(k.z + (end == 0 ? 0.70710678f : -0.70710678f) * k.radius, k.y + 0.70710678f * k.radius) };
-                else if (n + 2 <= 10)
+                const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                if (v == 1)
+                    out[n++] = { hSkidRadius + e, Pzu(v, k.z + (e == 0 ? 0.70710678f : -0.70710678f) * k.radius, k.y + 0.70710678f * k.radius) };
+                else
                 {
-                    pts[n++] = { hSkidWidthPos + end, P(k.z, L.center[0] + k.halfWidth + k.radius) };
-                    pts[n++] = { hSkidWidthNeg + end, P(k.z, L.center[0] - k.halfWidth - k.radius) };
+                    out[n++] = { hSkidWidthPos + e, Pzu(v, k.z, L.center[0] + k.halfWidth + k.radius) };
+                    out[n++] = { hSkidWidthNeg + e, Pzu(v, k.z, L.center[0] - k.halfWidth - k.radius) };
                 }
             }
+            return n;
+        };
+        auto Rect = [&](int v, const V3& a, const V3& b, ImVec2& lo, ImVec2& hi)
+        {
+            ImVec2 p = S(v, a), q = S(v, b);
+            lo = ImVec2(fminf(p.x, q.x), fminf(p.y, q.y)); hi = ImVec2(fmaxf(p.x, q.x), fmaxf(p.y, q.y));
+        };
+        auto Inside = [](ImVec2 m, ImVec2 a, ImVec2 b) { return m.x >= a.x && m.x <= b.x && m.y >= a.y && m.y <= b.y; };
+        // the tub and a skid's extents as boxes (a skid: its capsule's bounds)
+        auto TubBox = [&](V3& a, V3& b)
+        {
+            a = V3(L.center[0] - L.half[0], L.center[1] - L.half[1], L.center[2] - L.half[2]);
+            b = V3(L.center[0] + L.half[0], L.center[1] + L.half[1], L.center[2] + L.half[2]);
+        };
+        auto SkidBox = [&](int e, V3& a, V3& b)
+        {
+            const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+            a = V3(L.center[0] - k.halfWidth - k.radius, k.y - k.radius, k.z - k.radius);
+            b = V3(L.center[0] + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius);
+        };
 
-            const ImVec2 m = io.MousePos;
-            int hot = -1;
+        int colHot = -1;
+        if (editCollider)
+        {
             if (colDrag >= 0)
-                hot = colDragView == v ? colDrag : -1;
-            else if (hovered)
-            {
-                float best = 8.0f * 8.0f;
-                for (int i = 0; i < n; i++)
+                colHot = colDrag;
+            else
+                for (int v : { 1, 3 })
                 {
-                    float dx = m.x - pts[i].p.x, dy = m.y - pts[i].p.y;
-                    if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hot = pts[i].id; }
-                }
-                for (int end = 0; end < 2 && hot < 0; end++)
-                {
-                    const ColliderLayout::Skid& k = L.skid[end];
-                    if (v == 0)
+                    if (!hovered[v]) continue;
+                    Handle hs[12];
+                    const int n = ColHandles(v, hs);
+                    float best = 8.0f * 8.0f;
+                    for (int i = 0; i < n; i++)
                     {
-                        ImVec2 c = P(k.z, k.y);
-                        float dx = m.x - c.x, dy = m.y - c.y, r = k.radius * scale;
-                        if (dx * dx + dy * dy <= r * r) hot = hSkidMove + end;
+                        float dx = mouse.x - hs[i].p.x, dy = mouse.y - hs[i].p.y;
+                        if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; colHot = hs[i].id; }
                     }
-                    else
+                    for (int e = 0; e < 2 && colHot < 0; e++)
                     {
-                        ImVec2 a, b;
-                        Box(k.z - k.radius, k.z + k.radius, L.center[0] - k.halfWidth - k.radius, L.center[0] + k.halfWidth + k.radius, a, b);
-                        if (Inside(m, a, b)) hot = hSkidMove + end;
+                        const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                        if (v == 1)
+                        {
+                            ImVec2 c = Pzu(1, k.z, k.y);
+                            float dx = mouse.x - c.x, dy = mouse.y - c.y, r = k.radius * scale;
+                            if (dx * dx + dy * dy <= r * r) colHot = hSkidMove + e;
+                        }
+                        else
+                        {
+                            V3 a, b;
+                            ImVec2 lo, hi;
+                            SkidBox(e, a, b);
+                            Rect(v, a, b, lo, hi);
+                            if (Inside(mouse, lo, hi)) colHot = hSkidMove + e;
+                        }
                     }
+                    if (colHot < 0)
+                    {
+                        V3 a, b;
+                        ImVec2 lo, hi;
+                        TubBox(a, b);
+                        Rect(v, a, b, lo, hi);
+                        if (Inside(mouse, lo, hi)) colHot = hTubMove;
+                    }
+                    if (colHot >= 0 && activated[v]) { colDrag = colHot; colDragView = v; }
                 }
-                if (hot < 0)
-                {
-                    ImVec2 a, b;
-                    Box(cz - hz, cz + hz, tu - th, tu + th, a, b);
-                    if (Inside(m, a, b)) hot = hTubMove;
-                }
-            }
-            if (activated && hot >= 0) { colDrag = hot; colDragView = v; }
-            if (!active && colDragView == v) { colDrag = -1; colDragView = -1; }
-            if (hot >= 0)
+            if (colDrag >= 0 && !active[colDragView]) { colDrag = -1; colDragView = -1; }
+            if (colHot >= 0)
             {
                 ImGuiMouseCursor cursor = ImGuiMouseCursor_ResizeAll;
-                if (hot == hTubFront || hot == hTubRear) cursor = ImGuiMouseCursor_ResizeEW;
-                else if (hot == hTubTop || hot == hTubBottom || hot == hTubSidePos || hot == hTubSideNeg || hot >= hSkidWidthPos) cursor = ImGuiMouseCursor_ResizeNS;
-                else if (hot == hTubRound || (hot >= hSkidRadius && hot < hSkidWidthPos)) cursor = ImGuiMouseCursor_ResizeNWSE;
+                if (colHot == hTubFront || colHot == hTubRear) cursor = ImGuiMouseCursor_ResizeEW;
+                else if (colHot == hTubTop || colHot == hTubBottom || colHot == hTubSidePos || colHot == hTubSideNeg || (colHot >= hSkidWidthPos && colHot < hCoM)) cursor = ImGuiMouseCursor_ResizeNS;
+                else if (colHot == hTubRound || (colHot >= hSkidRadius && colHot < hSkidWidthPos)) cursor = ImGuiMouseCursor_ResizeNWSE;
                 ImGui::SetMouseCursor(cursor);
             }
 
             // ---- drag
-            if (active && colDrag >= 0 && colDragView == v && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
+            if (colDrag >= 0 && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
             {
+                const int v = colDragView;
                 const float dz = -io.MouseDelta.x / scale, du = -io.MouseDelta.y / scale;
-                const float mz = bZMax - (m.x - left) / scale, mu = vTop - (m.y - top) / scale;    // mouse, model units
-                const float minSpan = 2.0f * minColliderSize;
+                const float mz = z1 - (mouse.x - org[v].x) / scale;                                     // mouse, model units
+                const float mu = (v == 1 ? y1 : xm) - (mouse.y - org[v].y - label) / scale;
+                const float minSpan = 2.0f * RCBuggySim::minColliderSize;
                 float* c = L.center;
                 float* h = L.half;
                 switch (colDrag)
                 {
                 case hTubMove:
                     c[2] += dz;
-                    if (v == 0) c[1] += du;
+                    if (v == 1) c[1] += du;
                     if (io.KeyShift)
-                        for (ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 0) k.y += du; }
+                        for (RCBuggySim::ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 1) k.y += du; }
                     break;
                 case hTubFront: case hTubRear: case hTubTop: case hTubBottom:
                 {
@@ -2984,11 +3368,11 @@ public:
                 }
                 case hCoM:
                     com[2] += dz;
-                    if (v == 0) com[1] += du; else com[0] += du;
+                    if (v == 1) com[1] += du; else com[0] += du;
                     comEdited = true;
                     break;
-                case hTubSidePos: h[0] = fmaxf(h[0] + du, minColliderSize); break;
-                case hTubSideNeg: h[0] = fmaxf(h[0] - du, minColliderSize); break;
+                case hTubSidePos: h[0] = fmaxf(h[0] + du, RCBuggySim::minColliderSize); break;
+                case hTubSideNeg: h[0] = fmaxf(h[0] - du, RCBuggySim::minColliderSize); break;
                 case hTubRound:
                 {
                     // the dot sits where the arc crosses the corner's diagonal: r (1 - 1/sqrt 2) in from the sharp corner
@@ -2998,72 +3382,241 @@ public:
                 }
                 default:
                 {
-                    int end = colDrag & 1;
-                    ColliderLayout::Skid& k = L.skid[end];
-                    if (colDrag >= hSkidWidthNeg) k.halfWidth = fmaxf(k.halfWidth - du, 0.5f * minColliderSize);
-                    else if (colDrag >= hSkidWidthPos) k.halfWidth = fmaxf(k.halfWidth + du, 0.5f * minColliderSize);
-                    else if (colDrag >= hSkidRadius) k.radius = fmaxf(sqrtf((mz - k.z) * (mz - k.z) + (mu - k.y) * (mu - k.y)), minColliderSize);
-                    else { k.z += dz; if (v == 0) k.y += du; }
+                    int e = colDrag & 1;
+                    RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                    if (colDrag >= hSkidWidthNeg) k.halfWidth = fmaxf(k.halfWidth - du, 0.5f * RCBuggySim::minColliderSize);
+                    else if (colDrag >= hSkidWidthPos) k.halfWidth = fmaxf(k.halfWidth + du, 0.5f * RCBuggySim::minColliderSize);
+                    else if (colDrag >= hSkidRadius) k.radius = fmaxf(sqrtf((mz - k.z) * (mz - k.z) + (mu - k.y) * (mu - k.y)), RCBuggySim::minColliderSize);
+                    else { k.z += dz; if (v == 1) k.y += du; }
                     break;
                 }
                 }
                 if (colDrag != hCoM)
-                    changed = true;
+                    colChanged = true;
+            }
+        }
+        else if (colDrag >= 0) { colDrag = -1; colDragView = -1; }
+
+        // ---- the shown pose, after the edits
+        struct CornerDraw
+        {
+            V3 lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom;
+            V3 axle, hinge, hingeOuter, patch;
+            V3 kpTop, kpBottom, tieInner, tieOuter, crank, crankAxis, driveshaft;
+        };
+        CornerDraw cd[4];
+        for (int c = 0; c < 4; c++)
+        {
+            const int e = c >> 1, side = (c & 1) ? 1 : -1;
+            const EndDef& d = ends[e];
+            CornerDraw& k = cd[c];
+            k.lowerInner = CP(c, d.lowerInner, 0);
+            k.lowerOuter = CP(c, d.lowerOuter, 1);
+            k.upperInner = CP(c, d.upperInner, 0);
+            k.upperOuter = CP(c, d.upperOuter, 2);
+            k.wheel = CP(c, d.wheel, 3);
+            k.shockTop = CP(c, d.shockTop, 0);
+            k.shockBottom = CP(c, d.shockBottom, 1);
+            k.axle = Mirror(RCKin::Normalize(pose[c].q[3].Rotate(axleDesign[e])), side);
+            k.hinge = Mirror(hingeDesign[e], side);
+            k.hingeOuter = Mirror(pose[c].q[1].Rotate(hingeDesign[e]), side);
+            // the contact patch: the tire's lowest point, square to the axle
+            const V3 down(0, -1, 0);
+            k.patch = k.wheel + RCKin::Normalize(down - k.axle * RCKin::Dot(down, k.axle)) * wheelRadius[e];
+            if (e == 0)
+            {
+                k.kpTop = CP(c, &G::frontKingpinTop, 2);
+                k.kpBottom = CP(c, &G::frontKingpinBottom, 2);
+                k.tieInner = CP(c, &G::frontTieInner, 4);
+                k.tieOuter = CP(c, &G::frontTieOuter, 3);
+                k.crank = CP(c, &G::frontBellcrankPivot, 0);
+                k.crankAxis = Mirror(RCKin::Normalize(RCBuggySim::ToV3(g.frontBellcrankAxis)), side);
+            }
+            else
+                k.driveshaft = CP(c, &G::driveshaftInner, 0);
+        }
+
+        // ---- roll centres (the front / rear view construction, the right corner): the instant
+        // centre where the arm and camber link lines cross, the line from the contact patch through
+        // it, and where that crosses the centreline -- above the ground under the two patches.
+        struct V2 { double x, y; };
+        struct RollCentre { V2 ic, patch; double rcY = 0, height = 0; bool icFinite = false, valid = false; };
+        RollCentre rc[2];
+        for (int e = 0; e < 2; e++)
+        {
+            const CornerDraw& k = cd[e * 2 + 1];
+            RollCentre& r = rc[e];
+            auto cross2 = [](V2 a, V2 b) { return a.x * b.y - a.y * b.x; };
+            r.patch = { k.patch.x, k.patch.y };
+            const V2 dArm = { k.lowerOuter.x - k.lowerInner.x, k.lowerOuter.y - k.lowerInner.y };
+            const V2 dLink = { k.upperOuter.x - k.upperInner.x, k.upperOuter.y - k.upperInner.y };
+            V2 dPatch = dArm;
+            double det = cross2(dArm, dLink);
+            if (fabs(det) > 1e-12)
+            {
+                V2 w = { k.upperInner.x - k.lowerInner.x, k.upperInner.y - k.lowerInner.y };
+                double s = cross2(w, dLink) / det;
+                r.ic = { k.lowerInner.x + dArm.x * s, k.lowerInner.y + dArm.y * s };
+                r.icFinite = fabs(r.ic.x) < 100.0 && fabs(r.ic.y) < 100.0;
+                if (r.icFinite) dPatch = { r.ic.x - r.patch.x, r.ic.y - r.patch.y };
+            }
+            r.valid = fabs(dPatch.x) > 1e-12;
+            r.rcY = r.valid ? r.patch.y + dPatch.y * (0.0 - r.patch.x) / dPatch.x : 0.0;
+            r.height = r.rcY - 0.5 * (cd[e * 2].patch.y + cd[e * 2 + 1].patch.y);
+        }
+
+        // ---- draw
+        const ImU32 cBg = IM_COL32(25, 27, 32, 255), cGround = IM_COL32(120, 120, 130, 255), cAxis = IM_COL32(60, 62, 72, 255);
+        const ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
+        const ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
+        const ImU32 cGrey = IM_COL32(170, 170, 175, 255), cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255);
+        const ImU32 cRC = IM_COL32(90, 255, 120, 255), cRCLine = IM_COL32(90, 255, 120, 110), cIC = IM_COL32(150, 150, 160, 90);
+        const ImU32 cSel = IM_COL32(255, 120, 200, 255), cTireCol = IM_COL32(150, 150, 160, 110);
+        const ImU32 cTub = IM_COL32(70, 130, 220, editCollider ? 80 : 30), cTubLine = IM_COL32(110, 170, 255, editCollider ? 255 : 90);
+        const ImU32 cSkid = IM_COL32(255, 150, 50, editCollider ? 90 : 30), cSkidLine = IM_COL32(255, 180, 90, editCollider ? 255 : 90);
+        auto Dim = [](ImU32 col, bool dim) { return dim ? ((col & 0x00FFFFFFu) | ((((col >> 24) & 0xFF) * 2 / 5) << 24)) : col; };
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+
+        String titles[4];
+        titles[0] = rc[0].valid ? String(std::format("front   roll centre {:+.1f} mm", rc[0].height * 1000.0).c_str()) : String("front   roll centre: none");
+        titles[1] = String("side (forward = left)");
+        titles[2] = rc[1].valid ? String(std::format("rear   roll centre {:+.1f} mm", rc[1].height * 1000.0).c_str()) : String("rear   roll centre: none");
+        titles[3] = String("top (forward = left, right side up)");
+        for (int v = 0; v < 4; v++)
+        {
+            const ImVec2 a = org[v], b = ImVec2(org[v].x + ext[v].x, org[v].y + ext[v].y);
+            dl->AddRectFilled(a, b, cBg);
+            dl->PushClipRect(a, b, true);
+            auto Seg = [&](const V3& p, const V3& q, ImU32 col, float thick) { dl->AddLine(S(v, p), S(v, q), col, thick); };
+            // a line through p and q, across the whole view
+            auto Through = [&](const V3& p, const V3& q, ImU32 col)
+            {
+                ImVec2 s = S(v, p), t = S(v, q);
+                float dx = t.x - s.x, dy = t.y - s.y, len = sqrtf(dx * dx + dy * dy);
+                if (len < 1e-3f) { dx = 1.0f; dy = 0.0f; len = 1.0f; }
+                const float k = 4000.0f / len;
+                dl->AddLine(ImVec2(s.x - dx * k, s.y - dy * k), ImVec2(t.x + dx * k, t.y + dy * k), col, 1.0f);
+            };
+
+            // ground under the patches, centreline
+            if (v == 0) Through(cd[0].patch, cd[1].patch, cGround);
+            if (v == 2) Through(cd[2].patch, cd[3].patch, cGround);
+            if (v == 1) Through((cd[0].patch + cd[1].patch) * 0.5, (cd[2].patch + cd[3].patch) * 0.5, cGround);
+            if (v != 1) Seg(V3(0, y0 - 1, z0 - 1), V3(0, y1 + 1, z1 + 1), cAxis, 1.0f);
+
+            // collider
+            if (hasCollider)
+            {
+                const float round = L.rounding * scale;
+                V3 ta, tb;
+                ImVec2 lo, hi;
+                TubBox(ta, tb);
+                Rect(v, ta, tb, lo, hi);
+                const bool tubHot = colHot >= hTubMove && colHot <= hTubRound;
+                dl->AddRectFilled(lo, hi, cTub, round);
+                dl->AddRect(lo, hi, tubHot ? cHot : cTubLine, round, 0, tubHot ? 2.0f : 1.5f);
+                for (int e = 0; e < 2; e++)
+                {
+                    const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                    const bool skidHot = colHot >= hSkidMove && colHot < hCoM && (colHot & 1) == e;
+                    const ImU32 line = skidHot ? cHot : cSkidLine;
+                    if (v == 1)
+                    {
+                        ImVec2 c = S(1, V3(0, k.y, k.z));
+                        dl->AddCircleFilled(c, k.radius * scale, cSkid, 40);
+                        dl->AddCircle(c, k.radius * scale, line, 40, skidHot ? 2.0f : 1.5f);
+                    }
+                    else
+                    {
+                        V3 sa, sb;
+                        SkidBox(e, sa, sb);
+                        Rect(v, sa, sb, lo, hi);
+                        dl->AddRectFilled(lo, hi, cSkid, k.radius * scale);
+                        dl->AddRect(lo, hi, line, k.radius * scale, 0, skidHot ? 2.0f : 1.5f);
+                    }
+                }
             }
 
-            // ---- draw
-            dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), cBg);
-            dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
-            if (v == 0)
-                dl->AddLine(P(bZMax, 0.0f), P(bZMin, 0.0f), cGround, 1.0f);       // ground of the design pose
-            else
-                dl->AddLine(P(bZMax, 0.0f), P(bZMin, 0.0f), cAxis, 1.0f);         // centre line
-            for (const WheelRef& w : wheels)
+            // roll centre construction, under the links
+            if (v == 0 || v == 2)
             {
-                if (v == 0)
+                const RollCentre& r = rc[v == 0 ? 0 : 1];
+                const CornerDraw& k = cd[v == 0 ? 1 : 3];
+                if (r.icFinite)
                 {
-                    ImVec2 c = P(w.z, w.y);
-                    dl->AddCircle(c, w.radius * scale, cWheel, 48, 2.0f);
-                    dl->AddCircle(c, w.radius * collisionDebug.tireRadiusScale * scale, cTireCol, 48, 1.0f);
+                    Seg(k.lowerOuter, V3(r.ic.x, r.ic.y, 0), cIC, 1.0f);
+                    Seg(k.upperOuter, V3(r.ic.x, r.ic.y, 0), cIC, 1.0f);
+                    dl->AddCircle(S(v, V3(r.ic.x, r.ic.y, 0)), 3.0f, cIC, 12, 1.0f);
+                }
+                if (r.valid)
+                {
+                    Seg(V3(r.patch.x, r.patch.y, 0), V3(0, r.rcY, 0), cRCLine, 1.0f);
+                    dl->AddCircleFilled(S(v, V3(0, r.rcY, 0)), 4.5f, cRC, 16);
+                    dl->AddCircleFilled(S(v, V3(r.patch.x, r.patch.y, 0)), 2.5f, cRC, 12);
+                }
+            }
+
+            // the four corners; the end not edited dimmed
+            for (int c = 0; c < 4; c++)
+            {
+                const int e = c >> 1;
+                const CornerDraw& k = cd[c];
+                const bool dim = editEnd && e != mode;
+                for (int face = 0; face < 2; face++)
+                    for (int i = 0; i < 32; i++)
+                        Seg(Rim(e, k.wheel, k.axle, face, i, 32), Rim(e, k.wheel, k.axle, face, i + 1, 32), Dim(cWheel, dim), 1.0f);
+                for (int i = 0; i < 4; i++)
+                    Seg(Rim(e, k.wheel, k.axle, 0, i * 8, 32), Rim(e, k.wheel, k.axle, 1, i * 8, 32), Dim(cWheel, dim), 1.0f);
+                if (v == 1 && editCollider)
+                    dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggySim::collisionDebug.tireRadiusScale) * scale, cTireCol, 48, 1.0f);
+                Seg(k.wheel - k.axle * (0.6 * wheelWidth[e]), k.wheel + k.axle * (0.6 * wheelWidth[e]), Dim(cGrey, dim), 1.0f);
+                Seg(k.lowerInner - k.hinge * 0.025, k.lowerInner + k.hinge * 0.025, Dim(cWhite, dim), 1.0f);
+                Seg(k.lowerOuter - k.hingeOuter * 0.012, k.lowerOuter + k.hingeOuter * 0.012, Dim(cWhite, dim), 1.0f);
+                Seg(k.lowerInner, k.lowerOuter, Dim(cWhite, dim), 3.0f);
+                Seg(k.lowerOuter, k.upperOuter, Dim(cGrey, dim), 1.5f);
+                Seg(k.upperInner, k.upperOuter, Dim(cCyan, dim), 2.0f);
+                Seg(k.shockTop, k.shockBottom, Dim(cShock, dim), 4.0f);
+                if (e == 0)
+                {
+                    Seg(k.kpTop, k.kpBottom, Dim(cGrey, dim), 2.0f);
+                    Seg(k.tieInner, k.tieOuter, Dim(cSteer, dim), 2.0f);
+                    Seg(k.crank, k.tieInner, Dim(cCrank, dim), 2.0f);
+                    Seg(k.crank - k.crankAxis * 0.008, k.crank + k.crankAxis * 0.008, Dim(cCrank, dim), 1.0f);
                 }
                 else
-                    for (float side : { 1.0f, -1.0f })
-                    {
-                        ImVec2 a, b;
-                        Box(w.z - w.radius, w.z + w.radius, side * w.x - 0.5f * w.width, side * w.x + 0.5f * w.width, a, b);
-                        dl->AddRect(a, b, cWheel, 3.0f, 0, 2.0f);
-                    }
+                    Seg(k.driveshaft, k.wheel, Dim(cGrey, dim), 2.0f);
             }
+
+            // hardpoint handles
+            for (int i = 0; i < count; i++)
             {
-                ImVec2 a, b;
-                Box(cz - hz, cz + hz, tu - th, tu + th, a, b);
-                bool tubHot = hot >= hTubMove && hot <= hTubRound;
-                dl->AddRectFilled(a, b, cTub, L.rounding * scale);
-                dl->AddRect(a, b, tubHot ? cHot : cTubLine, L.rounding * scale, 0, tubHot ? 2.0f : 1.5f);
+                ImVec2 s = S(v, Point(i));
+                ImU32 col = i == hot ? cHot : cHandle;
+                float r = i == hot ? 4.5f : 3.5f;
+                dl->AddRectFilled(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), col);
+                if (i == geoSelected)
+                    dl->AddRect(ImVec2(s.x - 6.5f, s.y - 6.5f), ImVec2(s.x + 6.5f, s.y + 6.5f), cSel, 0.0f, 0, 1.5f);
             }
-            for (int end = 0; end < 2; end++)
+
+            // collider handles
+            if (editCollider && (v == 1 || v == 3))
             {
-                const ColliderLayout::Skid& k = L.skid[end];
-                bool skidHot = hot >= hSkidMove && (hot & 1) == end;
-                ImU32 line = skidHot ? cHot : cSkidLine;
-                if (v == 0)
+                Handle hs[12];
+                const int n = ColHandles(v, hs);
+                for (int i = 0; i < n; i++)
                 {
-                    dl->AddCircleFilled(P(k.z, k.y), k.radius * scale, cSkid, 40);
-                    dl->AddCircle(P(k.z, k.y), k.radius * scale, line, 40, skidHot ? 2.0f : 1.5f);
-                }
-                else
-                {
-                    ImVec2 a, b;
-                    Box(k.z - k.radius, k.z + k.radius, L.center[0] - k.halfWidth - k.radius, L.center[0] + k.halfWidth + k.radius, a, b);
-                    dl->AddRectFilled(a, b, cSkid, k.radius * scale);
-                    dl->AddRect(a, b, line, k.radius * scale, 0, skidHot ? 2.0f : 1.5f);
+                    if (hs[i].id == hCoM) continue;
+                    ImU32 col = hs[i].id == colHot ? cHot : cHandle;
+                    dl->AddRectFilled(ImVec2(hs[i].p.x - 3.5f, hs[i].p.y - 3.5f), ImVec2(hs[i].p.x + 3.5f, hs[i].p.y + 3.5f), col);
                 }
             }
+
+            // the centre-of-mass symbol: a circle with two filled quarters
+            if (hasCollider)
             {
-                // the centre-of-mass symbol: a circle with two filled quarters
-                ImVec2 c = P(com[2], v == 0 ? com[1] : com[0]);
-                const float r = 7.0f;
-                ImU32 col = hot == hCoM ? cHot : IM_COL32(240, 240, 240, 255);
+                ImVec2 c = S(v, V3(com[0], com[1], com[2]));
+                const float r = editCollider ? 7.0f : 5.0f;
+                ImU32 col = colHot == hCoM ? cHot : IM_COL32(240, 240, 240, editCollider ? 255 : 170);
                 dl->AddCircleFilled(c, r, IM_COL32(20, 20, 24, 255), 24);
                 for (int q = 0; q < 2; q++)
                 {
@@ -3073,27 +3626,70 @@ public:
                 }
                 dl->AddCircle(c, r, col, 24, 1.5f);
             }
-            for (int i = 0; i < n; i++)
-            {
-                if (pts[i].id == hCoM) continue;
-                ImU32 col = pts[i].id == hot ? cHot : cHandle;
-                dl->AddRectFilled(ImVec2(pts[i].p.x - 3.5f, pts[i].p.y - 3.5f), ImVec2(pts[i].p.x + 3.5f, pts[i].p.y + 3.5f), col);
-            }
             dl->PopClipRect();
-            dl->AddText(ImVec2(p0.x + 6, p0.y + 4), cText, v == 0 ? "side view (forward = left)   grey line = ground, design pose"
-                                                                 : "top view (forward = left, the car's right side up)");
-        };
-        view(0);
-        view(1);
+            dl->AddText(ImVec2(a.x + 6, a.y + 3), (v == 0 && rc[0].valid) || (v == 2 && rc[1].valid) ? cRC : cWhite, titles[v].c_str());
+        }
 
-        // ---- numbers
+        // ---- under the front view: the selected point's numbers, and the legend
+        {
+            const ImVec2 a(p0.x, p0.y + h1 + gap);
+            ImGui::SetCursorScreenPos(a);
+            ImGui::BeginGroup();
+            ImGui::PushItemWidth(fmaxf(wX - 4.0f, 120.0f));
+            if (editEnd)
+            {
+                if (geoSelected >= 0)
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.47f, 0.78f, 1.0f), "%s", pts[geoSelected].name);
+                    V3 q = Point(geoSelected);
+                    float vals[3] = { (float)(q.x * 1000.0), (float)(q.y * 1000.0), (float)(q.z * 1000.0) };
+                    if (ImGui::DragFloat3("##selected", vals, 0.05f, -500.0f, 500.0f, "%.2f"))
+                        Move(geoSelected, V3(vals[0] * 0.001 - q.x, vals[1] * 0.001 - q.y, vals[2] * 0.001 - q.z));
+                    ImGui::SetItemTooltip("X right, Y up, Z forward, mm, in the shown pose (the right side).\nA point on a moving part is taken back to the stored pose through that part;\nthe pose then re-solves (ride height, camber), so it can settle a little away.");
+                }
+                else
+                    ImGui::TextDisabled("click a point to type\nits coordinates");
+            }
+            ImGui::PopItemWidth();
+            ImGui::TextDisabled("roll centre (?)");
+            ImGui::SetItemTooltip("Front / rear view construction at the shown pose, on the right side: the instant\ncentre (grey) where the arm and camber link lines cross, the line from the contact\npatch through it, and where that line crosses the centreline. Measured above the\nground under the two patches; below it = negative.");
+            ImGui::EndGroup();
+
+            float y = ImGui::GetCursorScreenPos().y + 6.0f;
+            auto key = [&](ImU32 col, const char* name)
+            {
+                dl->AddLine(ImVec2(a.x, y + 7), ImVec2(a.x + 18, y + 7), col, 3.0f);
+                dl->AddText(ImVec2(a.x + 24, y), cGrey, name);
+                y += ImGui::GetTextLineHeight() + 2.0f;
+            };
+            key(cWhite, "arm + hinge pins");
+            key(cCyan, "camber link");
+            key(cShock, "shock");
+            key(cSteer, "steering link");
+            key(cCrank, "bellcrank");
+            key(cGrey, "kingpin, axle, driveshaft");
+            key(cRC, "roll centre");
+            if (hasCollider)
+            {
+                key(IM_COL32(110, 170, 255, 255), "tub collider");
+                key(IM_COL32(255, 180, 90, 255), "skids");
+            }
+        }
+        ImGui::SetCursorScreenPos(p0);
+        ImGui::Dummy(ImVec2(fmaxf(W, 2.0f * wX + wZ + 2.0f * gap), h1 + gap + h2));
+
+        if (!editCollider)
+            return changed;
+
+        // ---- collider numbers
+        Components::CollisionShape& cs = car.Get<Components::CollisionShape>();
         auto mm = [&](const char* label, float& metres, float factor, float lo)
         {
             float shown = metres * factor * 1000.0f;
             if (ImGui::DragFloat(label, &shown, 0.1f, lo, 1000.0f, "%.1f mm"))
             {
                 metres = fmaxf(shown, lo) * 0.001f / factor;
-                changed = true;
+                colChanged = true;
             }
         };
         ImGui::TextDisabled(L.authored ? "saved with the car" : "auto layout (derived from the tub) -- the first edit saves it with the car");
@@ -3102,7 +3698,7 @@ public:
         {
             L.skid[1] = L.skid[0];
             L.skid[1].z = 2.0f * L.center[2] - L.skid[0].z;
-            changed = true;
+            colChanged = true;
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("reset to auto"))
@@ -3112,7 +3708,7 @@ public:
             g.skidRadiusRear = g.skidHalfWidthRear = g.skidYRear = g.skidZRear = 0.0f;
             if (car.Has<Components::State>())
                 car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
-            return;
+            return changed;
         }
         ImGui::SetItemTooltip("Skids back to the derived layout (R 30 mm, tub width, bottom 5 mm above the tub flat).\nThe tub box keeps its size; its rounding is at least 15 mm again.");
         if (ImGui::BeginTable("colfields", 3, ImGuiTableFlags_SizingStretchSame))
@@ -3133,11 +3729,11 @@ public:
             ImGui::Text("bottom %.1f mm", (L.center[1] - L.half[1]) * 1000.0f);
             ImGui::SetItemTooltip("Above the ground of the design pose.");
             ImGui::PopItemWidth();
-            for (int end = 0; end < 2; end++)
+            for (int e = 0; e < 2; e++)
             {
-                ColliderLayout::Skid& k = L.skid[end];
-                ImGui::TableSetColumnIndex(1 + end);
-                ImGui::PushID(end);
+                RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                ImGui::TableSetColumnIndex(1 + e);
+                ImGui::PushID(e);
                 ImGui::PushItemWidth(-70);
                 mm("radius", k.radius, 1.0f, 1.0f);
                 mm("width", k.halfWidth, 2.0f, 1.0f);
@@ -3172,10 +3768,11 @@ public:
                 if (ImGui::DragFloat(labels[a], &shown, 0.1f, -500.0f, 500.0f, "%.1f mm")) { com[a] = shown * 0.001f; comEdited = true; }
             }
             ImGui::PopItemWidth();
-            float wheelbase = wheels[0].z - wheels[1].z;
-            float front = wheelbase > 1e-3f ? (com[2] - wheels[1].z) / wheelbase : 0.5f;
+            const float zf = (float)RCBuggySim::ToV3(g.frontWheelCenter).z, zr = (float)RCBuggySim::ToV3(g.rearWheelCenter).z;
+            const float wheelbase = zf - zr;
+            const float front = wheelbase > 1e-3f ? (com[2] - zr) / wheelbase : 0.5f;
             ImGui::Text("static weight %.1f%% front / %.1f%% rear, %.1f mm above the design ground, %.1f mm ahead of the rear axle",
-                front * 100.0f, (1.0f - front) * 100.0f, com[1] * 1000.0f, (com[2] - wheels[1].z) * 1000.0f);
+                front * 100.0f, (1.0f - front) * 100.0f, com[1] * 1000.0f, (com[2] - zr) * 1000.0f);
             ImGui::SetItemTooltip("Higher = more weight transfer and roll: more grip moves to the outside tires,\nand past a point the car tips over before it slides. Forward = more steering, less rear traction.");
         }
         if (comEdited || comToggled)
@@ -3189,13 +3786,13 @@ public:
                 car.Get<Components::State>().flags |= Components::State::Flags::vehicleDirty;      // static loads, inertia
             }
         }
-
-        if (changed)
+        if (colChanged)
         {
-            float maxR = MaxRounding(L.half);
+            float maxR = RCBuggySim::MaxRounding(L.half);
             if (L.rounding > maxR) L.rounding = maxR;
-            WriteColliderLayout(car, L);
+            RCBuggySim::WriteColliderLayout(car, L);
         }
+        return changed;
     }
 
     static bool Combo(const char* label, float& value, const float* options, const char* const* names, int count, const char* fmt = "%.1f")
@@ -3286,149 +3883,6 @@ public:
     }
 
     // ---- diagrams --------------------------------------------------------------------------------
-    struct Canvas
-    {
-        ImDrawList* dl;
-        ImVec2 origin;      // screen position of the model point (u0, v0)
-        float scale;        // px per metre
-        float u0, v0;
-        ImVec2 P(double u, double v) const { return ImVec2(origin.x + (float)((u - u0) * scale), origin.y - (float)((v - v0) * scale)); }
-    };
-
-    static ImVec2 Intersect(ImVec2 a0, ImVec2 a1, ImVec2 b0, ImVec2 b1, bool& ok)
-    {
-        float d = (a1.x - a0.x) * (b1.y - b0.y) - (a1.y - a0.y) * (b1.x - b0.x);
-        ok = fabsf(d) > 1e-6f;
-        if (!ok) return a0;
-        float t = ((b0.x - a0.x) * (b1.y - b0.y) - (b0.y - a0.y) * (b1.x - b0.x)) / d;
-        return ImVec2(a0.x + t * (a1.x - a0.x), a0.y + t * (a1.y - a0.y));
-    }
-
-    // Front view (X, Y) of one corner, right side, with the instant centre and roll centre drawn by
-    // construction: extend the arm and camber link to their crossing, aim the contact patch at it,
-    // and where that line crosses the car's centreline is the roll centre.
-    void DrawFront(const RCBuggySim::Runtime& rt, int end, int cornerIndex)
-    {
-        using namespace RCBuggySim;
-        const EndParams& E = rt.P.end[end];
-        const RCKin::EndGeometry& G = E.geometry;
-        const Corner& corner = rt.corner[cornerIndex];
-        Lookup L;
-        Read(E.table, corner.theta, corner.side > 0 ? rt.beta : -rt.beta, L);
-
-        ImVec2 size(ImGui::GetContentRegionAvail().x * 0.5f - 4, 210);
-        ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("front", size);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(25, 27, 32, 255));
-        dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
-
-        Canvas cv;
-        cv.dl = dl;
-        cv.scale = size.x / 0.15f;
-        cv.u0 = 0.0f; cv.v0 = 0.0f;
-        cv.origin = ImVec2(p0.x + 12, p0.y + size.y - 30);
-
-        // Ground in the chassis frame at the current pose: under the tire, along the chassis X.
-        double groundY = L.wheel.y - E.radius;
-        V3 lowerOuter = L.carrierQ.Rotate(G.lowerOuter) + L.carrierT;
-        V3 contact(L.wheel.x - L.axle.y * E.radius, groundY, L.wheel.z);
-        ImU32 grey = IM_COL32(120, 120, 130, 255), white = IM_COL32(230, 230, 230, 255), accent = IM_COL32(255, 170, 60, 255), cyan = IM_COL32(90, 200, 255, 255);
-
-        dl->AddLine(cv.P(-0.02, groundY), cv.P(0.15, groundY), grey, 1.0f);
-        // chassis plate, just under the inner hinge pins
-        dl->AddLine(cv.P(0.0, G.lowerInner.y - 0.008), cv.P(0.058, G.lowerInner.y - 0.008), white, 3.0f);
-        dl->AddLine(cv.P(0.0, -1), cv.P(0.0, 1), IM_COL32(70, 70, 80, 255), 1.0f);
-
-        // wheel: a rectangle at the axle's camber
-        {
-            double c = L.axle.x, s = L.axle.y;      // axle direction in X/Y
-            double r = E.radius, hw = 0.5 * E.width;
-            V3 w = L.wheel;
-            auto corner2 = [&](double a, double b) { return cv.P(w.x + c * a - s * b, w.y + s * a + c * b); };
-            ImVec2 q[4] = { corner2(-hw, -r), corner2(hw, -r), corner2(hw, r), corner2(-hw, r) };
-            dl->AddPolyline(q, 4, IM_COL32(160, 160, 160, 255), ImDrawFlags_Closed, 2.0f);
-        }
-        dl->AddLine(cv.P(G.lowerInner.x, G.lowerInner.y), cv.P(lowerOuter.x, lowerOuter.y), white, 3.0f);
-        dl->AddLine(cv.P(G.upperInner.x, G.upperInner.y), cv.P(L.upperOuter.x, L.upperOuter.y), cyan, 2.0f);
-        dl->AddLine(cv.P(G.shockTop.x, G.shockTop.y), cv.P(L.shockBottom.x, L.shockBottom.y), accent, 4.0f);
-        dl->AddLine(cv.P(lowerOuter.x, lowerOuter.y), cv.P(L.upperOuter.x, L.upperOuter.y), IM_COL32(200, 200, 200, 255), 2.0f);
-
-        bool ok1, ok2;
-        ImVec2 ic = Intersect(cv.P(G.lowerInner.x, G.lowerInner.y), cv.P(lowerOuter.x, lowerOuter.y), cv.P(G.upperInner.x, G.upperInner.y), cv.P(L.upperOuter.x, L.upperOuter.y), ok1);
-        ImVec2 patch = cv.P(contact.x, contact.y);
-        double rollCenter = 0;
-        if (ok1)
-        {
-            ImVec2 rc = Intersect(patch, ic, cv.P(0, -1), cv.P(0, 1), ok2);
-            dl->AddLine(patch, ic, IM_COL32(90, 255, 120, 120), 1.0f);
-            if (ok2)
-            {
-                dl->AddCircleFilled(rc, 4, IM_COL32(90, 255, 120, 255));
-                rollCenter = (cv.origin.y - rc.y) / cv.scale + cv.v0 - groundY;
-            }
-        }
-        dl->PopClipRect();
-        dl->AddText(ImVec2(p0.x + 6, p0.y + 4), white, std::format("{} -- front view   roll centre {:+.1f} mm", end == 0 ? "front" : "rear", rollCenter * 1000.0).c_str());
-    }
-
-    // Side view (Z, Y): the arm's hinge axis (kick-up / anti-squat), and the wheel's path.
-    void DrawSide(const RCBuggySim::Runtime& rt, int end, int cornerIndex)
-    {
-        using namespace RCBuggySim;
-        const EndParams& E = rt.P.end[end];
-        const RCKin::EndGeometry& G = E.geometry;
-        const Corner& corner = rt.corner[cornerIndex];
-        const RCKin::CornerTable& T = E.table;
-
-        ImVec2 size(ImGui::GetContentRegionAvail().x - 2, 210);
-        ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("side", size);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(25, 27, 32, 255));
-        dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
-
-        Lookup L;
-        Read(T, corner.theta, corner.side > 0 ? rt.beta : -rt.beta, L);
-        Canvas cv;
-        cv.dl = dl;
-        cv.scale = size.y / 0.11f;
-        cv.u0 = (float)L.wheel.z; cv.v0 = 0.0f;
-        cv.origin = ImVec2(p0.x + size.x * 0.5f, p0.y + size.y - 30);
-        auto P = [&](double z, double y) { return ImVec2(cv.origin.x - (float)((z - cv.u0) * cv.scale), cv.origin.y - (float)((y - cv.v0) * cv.scale)); };   // forward = left
-
-        ImU32 white = IM_COL32(230, 230, 230, 255), grey = IM_COL32(120, 120, 130, 255);
-        double groundY = L.wheel.y - E.radius;
-        dl->AddLine(P(L.wheel.z + 0.2, groundY), P(L.wheel.z - 0.2, groundY), grey, 1.0f);
-        dl->AddCircle(P(L.wheel.z, L.wheel.y), (float)(E.radius * cv.scale), IM_COL32(160, 160, 160, 255), 48, 2.0f);
-        V3 a = RCKin::Normalize(G.lowerAxis);
-        V3 i0 = G.lowerInner - a * 0.03, i1 = G.lowerInner + a * 0.03;
-        dl->AddLine(P(i0.z, i0.y), P(i1.z, i1.y), white, 3.0f);
-
-        // wheel-centre path over the whole travel, static pose marked
-        int ib = T.nBeta / 2;
-        for (int it = 0; it + 1 < T.nTheta; it++)
-        {
-            const RCKin::Sample& s0 = T.At(it, ib);
-            const RCKin::Sample& s1 = T.At(it + 1, ib);
-            dl->AddLine(P(s0.wheel[2], s0.wheel[1]), P(s1.wheel[2], s1.wheel[1]), IM_COL32(255, 170, 60, 255), 2.0f);
-        }
-        const RCKin::Sample& st = T.At(RCKin::itStaticClamp(T, T.thetaStatic), ib);
-        dl->AddCircleFilled(P(st.wheel[2], st.wheel[1]), 3, IM_COL32(90, 255, 120, 255));
-
-        double pathAngle = 0;
-        {
-            int is = RCKin::itStaticClamp(T, T.thetaStatic);
-            int j0 = is > 0 ? is - 1 : is, j1 = is < T.nTheta - 1 ? is + 1 : is;
-            double dz = T.At(j1, ib).wheel[2] - T.At(j0, ib).wheel[2];
-            double dy = T.At(j1, ib).wheel[1] - T.At(j0, ib).wheel[1];
-            pathAngle = atan2(dz, dy) * 180 / RCBuggySim::pi;    // + = wheel moves forward in bump
-        }
-        double axisAngle = atan2(a.y, fabs(a.z)) * 180 / RCBuggySim::pi;
-        dl->PopClipRect();
-        dl->AddText(ImVec2(p0.x + 6, p0.y + 4), white, std::format("side view (forward = left)   hinge pin {:.1f} deg   wheel path {:+.1f} deg from vertical", axisAngle, pathAngle).c_str());
-    }
-
     void Curves(const RCBuggySim::Runtime& rt, int end)
     {
         const RCKin::CornerTable& T = rt.P.end[end].table;
@@ -3656,20 +4110,34 @@ public:
         if (!RCBuggyVisual::status.empty())
             ImGui::TextWrapped("%s", RCBuggyVisual::status.c_str());
 
-        float columnWidth = 330.0f;
-        if (ImGui::BeginTable("rcsetup", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
+        // vertical tabs | the tab's fields | the views
+        if (ImGui::BeginTable("rcsetup3", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
         {
-            ImGui::TableSetupColumn("setup", ImGuiTableColumnFlags_WidthFixed, columnWidth);
+            ImGui::TableSetupColumn("tabs", ImGuiTableColumnFlags_WidthFixed, 100.0f);
+            ImGui::TableSetupColumn("setup", ImGuiTableColumnFlags_WidthFixed, 330.0f);
             ImGui::TableSetupColumn("view", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::PushItemWidth(170);
+            static const char* tabNames[] = { "Front", "Rear", "Drivetrain", "Electronics", "Tires & body", "Collision" };
+            for (int t = 0; t < IM_ARRAYSIZE(tabNames); t++)
+                if (ImGui::Selectable(tabNames[t], setupTab == t, 0, ImVec2(0.0f, ImGui::GetFrameHeight())))
+                    setupTab = t;
+            collisionTab = setupTab == 5;
 
-            if (ImGui::BeginTabBar("tabs"))
+            ImGui::TableSetColumnIndex(1);
+            ImGui::PushItemWidth(170);
             {
-                if (ImGui::BeginTabItem("Front")) { changed |= EndSection(s, true); viewEnd = 0; ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Rear")) { changed |= EndSection(s, false); viewEnd = 1; ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Drivetrain"))
+                for (int end = 0; end < 2; end++)
+                    if (setupTab == end)
+                    {
+                        changed |= EndSection(s, end == 0);
+                        int level = GeometrySection(car, end);
+                        if (level > 0) changed = true;
+                        if (level > 1 && car.Has<Components::State>())
+                            car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;     // tire cylinders
+                        viewEnd = end;
+                    }
+                if (setupTab == 2)
                 {
                     static const char* layouts[] = { "2WD (B7.1)", "4WD (B84.1)" };
                     changed |= ComboU("layout", s.fourWheelDrive, layouts, 2);
@@ -3694,9 +4162,8 @@ public:
                         changed |= SliderStep("ball diff", s.ballDiffTorque, 0.02f, 1.0f, 0.01f, "%.2f N.m");
                     double fdr = (s.pinion > 0 ? (double)s.spur / s.pinion : 0) * s.transmissionRatio;
                     ImGui::Text("FDR %.2f : 1", fdr);
-                    ImGui::EndTabItem();
                 }
-                if (ImGui::BeginTabItem("Electronics"))
+                if (setupTab == 3)
                 {
                     static const float winds[] = { 25.5f, 21.5f, 17.5f, 13.5f, 10.5f, 8.5f, 7.5f, 6.5f, 5.5f, 4.5f };
                     changed |= Combo("motor", s.motorTurns, winds, nullptr, IM_ARRAYSIZE(winds), "%.1fT");
@@ -3713,9 +4180,8 @@ public:
                     ImGui::SeparatorText("steering");
                     changed |= SliderStep("throw (EPA)", s.steeringThrow, 10.0f, 35.0f, 0.5f, "%.1f deg");
                     changed |= SliderStep("servo speed", s.servoSpeed, 0.03f, 0.2f, 0.005f, "%.3f s/60");
-                    ImGui::EndTabItem();
                 }
-                if (ImGui::BeginTabItem("Tires & body"))
+                if (setupTab == 4)
                 {
                     static const float surfaces[] = { 1.0f, 0.9f, 0.8f, 0.65f, 0.5f };
                     static const char* surfaceNames[] = { "carpet (CRC black)", "astro turf", "high-grip clay", "loose dirt", "dusty / cold" };
@@ -3734,40 +4200,26 @@ public:
                     changed |= Combo("wing angle", s.wingAngle, wings, wingNames, 3);
                     changed |= SliderStep("unsprung front", s.unsprungMassFront, 30.0f, 120.0f, 1.0f, "%.0f g");
                     changed |= SliderStep("unsprung rear", s.unsprungMassRear, 30.0f, 140.0f, 1.0f, "%.0f g");
-                    ImGui::EndTabItem();
                 }
-                collisionTab = false;
-                if (ImGui::BeginTabItem("Collision"))
-                {
+                if (setupTab == 5)
                     CollisionSection(car);
-                    collisionTab = true;
-                    ImGui::EndTabItem();
-                }
-                ImGui::EndTabBar();
             }
             ImGui::PopItemWidth();
 
-            ImGui::TableSetColumnIndex(1);
-            if (collisionTab)
+            ImGui::TableSetColumnIndex(2);
             {
-                DrawColliderEditor(car);
+                const bool built = rt != nullptr && rt->built;
+                const int viewMode = setupTab <= 1 ? setupTab : collisionTab ? 3 : 2;
+                changed |= DrawCarViews(car, rt, viewMode, collisionTab ? 300.0f : built ? 280.0f : 30.0f);
             }
-            else if (rt != nullptr && rt->built)
+            if (!collisionTab && rt != nullptr && rt->built)
             {
-                int cornerIndex = viewEnd == 0 ? 1 : 3;     // the right side, as drawn
-                DrawFront(*rt, viewEnd, cornerIndex);
-                ImGui::SameLine();
-                DrawSide(*rt, viewEnd, cornerIndex);
                 Curves(*rt, viewEnd);
                 Loads(*rt);
                 const RCBuggySim::EndParams& E = rt->P.end[viewEnd];
                 double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
                 ImGui::Text("camber link %.1f mm, preload %.1f N, wheel rate %.0f N/m%s", E.table.camberLinkLength * 1000.0, E.springForceStatic, wheelRate,
                     viewEnd == 0 ? std::format(", steering link {:.1f} mm, lock {:.0f}/{:.0f} deg", E.table.tieRodLength * 1000.0, E.table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -E.table.steerAtFullLock[1] * 180 / RCBuggySim::pi).c_str() : "");
-            }
-            else
-            {
-                ImGui::TextDisabled("not built yet -- the log says why");
             }
             ImGui::EndTable();
         }
