@@ -2242,9 +2242,33 @@ namespace RCBuggyVisual
         uint matched = 0, unmatchedMeshes = 0;
         bool found[5][10] = {};
         std::vector<String> notOnCar, unknown;
-        auto attach = [&](World::Entity node, World::Entity target)
+        // Re-fit (see RCBuggyVisual::Refit): the files are authored at the reference (B5M CAD)
+        // hardpoints; move each part group to this car's design pose so it spins and swings about
+        // the car's own axles and pins.
+        const bool refit = car.Has<Components::RCBuggyGeometry>();
+        const Components::RCBuggyGeometry refGeometry = RCBuggyReferenceGeometry();
+        const Components::RCBuggyGeometry carGeometry = refit ? car.Get<Components::RCBuggyGeometry>() : refGeometry;
+        uint refitCount = 0;
+        auto refitMatrix = [&](uint corner, uint part, float4x4& out) -> bool
+        {
+            RCKin::Q q; RCKin::V3 t;
+            if (!refit || !RCBuggyVisual::Refit(refGeometry, carGeometry, corner, part, q, t))
+                return false;
+            // row-vector convention (p' = p * M): rows are the images of the basis vectors
+            RCKin::V3 ex = q.Rotate(RCKin::V3(1, 0, 0)), ey = q.Rotate(RCKin::V3(0, 1, 0)), ez = q.Rotate(RCKin::V3(0, 0, 1));
+            out = float4x4((float)ex.x, (float)ex.y, (float)ex.z, 0,
+                           (float)ey.x, (float)ey.y, (float)ey.z, 0,
+                           (float)ez.x, (float)ez.y, (float)ez.z, 0,
+                           (float)t.x, (float)t.y, (float)t.z, 1);
+            refitCount++;
+            return true;
+        };
+
+        auto attach = [&](World::Entity node, World::Entity target, const float4x4* correction = nullptr)
         {
             float4x4 m = mul(ComputeWorldMatrix(node), importToModel);
+            if (correction)
+                m = mul(m, *correction);
             float3 scale = float3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
             float3x3 basis = float3x3(m);
             basis[0] = basis[0] / scale.x;
@@ -2275,7 +2299,9 @@ namespace RCBuggyVisual
                     notOnCar.push_back(name);       // e.g. front driveshafts on a 2WD car: ride on the chassis
                     target = holder;
                 }
-                attach(node, target);
+                float4x4 correction;
+                bool onPart = corner < 4 && target == parts[corner][part];
+                attach(node, target, onPart && refitMatrix(corner, part, correction) ? &correction : nullptr);
                 found[corner][part] = true;
                 matched++;
                 continue;
@@ -2313,6 +2339,8 @@ namespace RCBuggyVisual
         };
         report = std::format("{}: {} part groups attached ({} old entities replaced).",
             std::filesystem::path(path.c_str()).filename().string(), matched, removed);
+        if (refitCount)
+            report += std::format("\n{} part groups re-fitted from the reference (B5M CAD) hardpoints to this car's.", refitCount);
         if (!missing.empty())
             report += std::format("\nNo node for: {}", join(missing).c_str());
         if (!notOnCar.empty())

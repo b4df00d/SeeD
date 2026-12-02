@@ -2192,6 +2192,105 @@ namespace RCBuggyVisual
     void Dialog(World::Entity car);         // file browser on the project's Source dir, then Load
     inline String status;
     inline String lastPath;
+
+    // RE-FIT. The model files are authored at RCBuggyReferenceGeometry() (the B5M CAD), but the parts
+    // animate as deltas from the car's OWN design pose. When the car's hardpoints differ (measured
+    // B7.1 geometry), a mesh left where the CAD drew it spins about the wrong axle (wheel wobble) and
+    // floats off its pins. Load therefore moves every part group rigidly from the reference design
+    // pose to the car's design pose first. Rigid only: a B5 arm or link stays its own length, so a
+    // longer measured link shows a gap (split evenly at both balls for links).
+    using RCKin::V3;
+    using RCKin::Q;
+
+    // p' = q p + t taking r0 onto c0, the r0->r1 direction onto c0->c1, then rolled about that
+    // direction so r2 lies in the same half-plane as c2.
+    inline void FrameFit(V3 r0, V3 r1, V3 r2, V3 c0, V3 c1, V3 c2, Q& q, V3& t)
+    {
+        V3 dc = RCKin::Normalize(c1 - c0);
+        Q a = RCKin::FromTo(RCKin::Normalize(r1 - r0), dc);
+        V3 u = a.Rotate(r2 - r0), v = c2 - c0;
+        u = u - dc * RCKin::Dot(u, dc);
+        v = v - dc * RCKin::Dot(v, dc);
+        Q roll;
+        if (RCKin::Length(u) > 1e-9 && RCKin::Length(v) > 1e-9)
+            roll = Q::AxisAngle(dc, std::atan2(RCKin::Dot(RCKin::Cross(u, v), dc), RCKin::Dot(u, v)));
+        q = (roll * a).Normalized();
+        t = c0 - q.Rotate(r0);
+    }
+    // Shortest arc: r0 onto c0 and r0->r1 onto c0->c1, no roll (round parts, links).
+    inline void AimFit(V3 r0, V3 r1, V3 c0, V3 c1, Q& q, V3& t)
+    {
+        q = RCKin::FromTo(RCKin::Normalize(r1 - r0), RCKin::Normalize(c1 - c0));
+        t = c0 - q.Rotate(r0);
+    }
+
+    // The re-fit of one part (RCBuggyPart corner/part numbering), model frame. False = leave as is.
+    inline bool Refit(const Components::RCBuggyGeometry& ref, const Components::RCBuggyGeometry& cur, uint corner, uint part, Q& q, V3& t)
+    {
+        if (corner > 3)
+            return false;
+        const bool front = corner < 2;
+        struct End { V3 li, ax, lo, ui, uo, w, axle, kpTop, tieIn, tieOut, shockTop, shockBottom, bellPivot, dsInner; };
+        auto end = [&](const Components::RCBuggyGeometry& g)
+        {
+            using RCBuggySim::ToV3;
+            End e;
+            e.li = ToV3(front ? g.frontLowerInner : g.rearLowerInner);
+            e.ax = RCKin::Normalize(ToV3(front ? g.frontLowerAxis : g.rearLowerAxis));
+            e.lo = ToV3(front ? g.frontLowerOuter : g.rearLowerOuter);
+            e.ui = ToV3(front ? g.frontUpperInner : g.rearUpperInner);
+            e.uo = ToV3(front ? g.frontUpperOuter : g.rearUpperOuter);
+            e.w = ToV3(front ? g.frontWheelCenter : g.rearWheelCenter);
+            e.axle = RCKin::Normalize(ToV3(front ? g.frontAxle : g.rearAxle));
+            if (e.axle.x < 0) e.axle = -e.axle;
+            e.kpTop = ToV3(g.frontKingpinTop);
+            e.tieIn = ToV3(g.frontTieInner);
+            e.tieOut = ToV3(g.frontTieOuter);
+            e.shockTop = ToV3(front ? g.frontShockTop : g.rearShockTop);
+            e.shockBottom = ToV3(front ? g.frontShockBottom : g.rearShockBottom);
+            e.bellPivot = ToV3(g.frontBellcrankPivot);
+            e.dsInner = ToV3(g.driveshaftInner);
+            if (front) e.dsInner.z = -e.dsInner.z;      // the front gearbox, mirrored fore/aft (4WD)
+            return e;
+        };
+        End r = end(ref), c = end(cur);
+        if (RCKin::Dot(r.ax, c.ax) < 0)
+            c.ax = -c.ax;
+        auto mid = [](V3 a, V3 b) { return (a + b) * 0.5; };
+
+        switch (part)
+        {
+        case 0: AimFit(r.w, r.w + r.axle, c.w, c.w + c.axle, q, t); break;                              // wheel: exact axle -> no wobble
+        case 1: FrameFit(r.li, r.li + r.ax, r.lo, c.li, c.li + c.ax, c.lo, q, t); break;              // arm: on its pin, aimed at the outer pin
+        case 2:
+            if (front) FrameFit(r.lo, r.uo, r.w, c.lo, c.uo, c.w, q, t);                               // caster block: outer pin -> camber ball
+            else       FrameFit(r.w, r.w + r.axle, r.lo, c.w, c.w + c.axle, c.lo, q, t);               // hub carrier: holds the wheel
+            break;
+        case 3:
+            if (front) FrameFit(r.w, r.w + r.axle, r.kpTop, c.w, c.w + c.axle, c.kpTop, q, t);         // steering block: holds the wheel
+            else       FrameFit(r.w, r.w + r.axle, r.lo, c.w, c.w + c.axle, c.lo, q, t);
+            break;
+        case 4: AimFit(mid(r.ui, r.uo), r.uo, mid(c.ui, c.uo), c.uo, q, t); break;
+        case 5:
+            if (!front) return false;
+            AimFit(mid(r.tieIn, r.tieOut), r.tieOut, mid(c.tieIn, c.tieOut), c.tieOut, q, t);
+            break;
+        case 6: AimFit(r.shockTop, r.shockBottom, c.shockTop, c.shockBottom, q, t); break;            // body hangs from the top eyelet
+        case 9: AimFit(r.shockBottom, r.shockTop, c.shockBottom, c.shockTop, q, t); break;            // shaft rides the bottom eyelet
+        case 7: AimFit(mid(r.dsInner, r.w), r.w, mid(c.dsInner, c.w), c.w, q, t); break;
+        case 8:
+            if (!front) return false;
+            q = Q(); t = c.bellPivot - r.bellPivot;
+            break;
+        default: return false;
+        }
+        if (corner % 2 == 0)        // left side: the mirror image of the right
+        {
+            q = q.MirrorX();
+            t = RCKin::MirrorX(t);
+        }
+        return true;
+    }
 }
 
 void RCBuggySetInput(World::Entity chassis, float throttle, float steering)
@@ -3683,10 +3782,11 @@ RCSetupWindow rcSetupWindow;
 
 // "New Entity > RC Buggy": the chassis plus every moving part as a child entity, ready for the
 // in-place meshes. fourWD picks the B84.1 numbers over the B7.1 ones.
+Components::RCBuggyGeometry RCBuggyReferenceGeometry();
+void MakeRCBuggyParts(World::Entity chassis, bool fourWD);
+
 void MakeRCBuggy(bool fourWD)
 {
-    auto mm = [](float x, float y, float z) { return float3(x * 1e-3f, y * 1e-3f, z * 1e-3f); };
-
     World::Entity chassis;
     chassis.Make(Components::Transform::mask | Components::RigidBody::mask | Components::CollisionShape::mask
         | Components::RCBuggy::mask | Components::RCBuggyGeometry::mask, fourWD ? "RC10B84.1" : "RC10B7.1");
@@ -3739,8 +3839,22 @@ void MakeRCBuggy(bool fourWD)
     }
     chassis.Get<Components::RCBuggy>() = setup;
 
-    // Measured off BuggyRef.blend (Team Associated B5M), converted from Blender (+X left, -Y
-    // forward, +Z up, mm) to the model frame here.
+    Components::RCBuggyGeometry g = RCBuggyReferenceGeometry();
+    if (fourWD)
+    {
+        g.wheelWidthFront = 0.040f;
+        g.wheelRadiusFront = 0.0430f;
+    }
+    chassis.Get<Components::RCBuggyGeometry>() = g;
+    MakeRCBuggyParts(chassis, fourWD);
+}
+
+// Measured off BuggyRef.blend (Team Associated B5M), converted from Blender (+X left, -Y forward,
+// +Z up, mm) to the model frame. The new-car default AND the pose the visual model files are
+// authored in (RCBuggyVisual::Refit moves each part from here to the car's own hardpoints).
+Components::RCBuggyGeometry RCBuggyReferenceGeometry()
+{
+    auto mm = [](float x, float y, float z) { return float3(x * 1e-3f, y * 1e-3f, z * 1e-3f); };
     Components::RCBuggyGeometry g;
     g.frontLowerInner = mm(19.0f, 32.7f, 163.0f);
     g.frontLowerAxis = float3(0.0f, 0.5f, 0.866f);          // 30 deg kick-up
@@ -3770,14 +3884,12 @@ void MakeRCBuggy(bool fourWD)
     g.rearShockTop = mm(34.7f, 98.0f, -160.7f);
     g.rearShockBottom = mm(68.0f, 35.0f, -137.0f);
     g.driveshaftInner = mm(28.0f, 43.75f, -124.7f);
-    if (fourWD)
-    {
-        g.wheelWidthFront = 0.040f;
-        g.wheelRadiusFront = 0.0430f;
-    }
-    chassis.Get<Components::RCBuggyGeometry>() = g;
+    return g;
+}
 
-    // Moving parts. Names follow the corner, so the hierarchy reads like the setup sheet.
+// Moving parts. Names follow the corner, so the hierarchy reads like the setup sheet.
+void MakeRCBuggyParts(World::Entity chassis, bool fourWD)
+{
     for (uint corner = 0; corner < 4; corner++)
     {
         bool front = corner < 2;
