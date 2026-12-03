@@ -174,6 +174,13 @@ namespace Components
         float  skidHalfWidthRear = 0.0f;
         float  skidYRear = 0.0f;
         float  skidZRear = 0.0f;
+
+        // Distance constraints between hardpoints (RC Setup > Front / Rear, constraints mode), held in
+        // the shown pose whenever a hardpoint of that end is edited. One per element: x, y the two
+        // points (end * 32 + point * 2 + left, + 1; point = RCSetupWindow::GeoPoints order), z the
+        // length in metres, w unused. Only the first constraintCount are used.
+        uint   constraintCount = 0;     // @hidden
+        float4 constraints[32];         // @hidden
     };
 
     // A moving piece of the car, on a CHILD entity of the chassis. Its Transform is output.
@@ -2552,12 +2559,13 @@ namespace RCSetupFile
         return nullptr;
     }
 
-    // The car's sections for ComponentTextFile (scalars only: no arrays in a setup sheet).
+    // The car's sections for ComponentTextFile (the only array: the geometry constraints).
     static std::vector<ComponentTextFile::Section> TextSections(World::Entity car)
     {
         std::vector<ComponentTextFile::Section> out;
+        static const Components::RCBuggyGeometry geometryDefaults;      // trims the constraints array
         for (const Section& s : Sections())
-            out.push_back({ s.name, Data(car, s.mask), nullptr, s.skip });
+            out.push_back({ s.name, Data(car, s.mask), s.mask == Components::RCBuggyGeometry::mask ? (const char*)&geometryDefaults : nullptr, s.skip });
         return out;
     }
 
@@ -2567,7 +2575,7 @@ namespace RCSetupFile
                           "# Loading is partial: keys left out keep the car's current values.\n";
         if (car.Has<Components::Name>())
             out += std::format("# car: {}\n", (const char*)car.Get<Components::Name>().name);
-        ComponentTextFile::Write(out, TextSections(car), false);
+        ComponentTextFile::Write(out, TextSections(car), true);
         std::ofstream f(std::filesystem::path(path.c_str()), std::ios::binary);
         if (!f)
         {
@@ -2597,7 +2605,7 @@ namespace RCSetupFile
     static void Apply(World::Entity car, std::istream& f, const std::string& source, String& report)
     {
         std::string skipped;
-        int applied = ComponentTextFile::Read(f, TextSections(car), false, skipped);
+        int applied = ComponentTextFile::Read(f, TextSections(car), true, skipped);
         if (car.Has<Components::State>())
         {
             car.Get<Components::State>().flags |= Components::State::Flags::vehicleDirty;
@@ -2660,10 +2668,22 @@ public:
     // physicsDirty (the tire cylinders). The visual meshes are re-fitted on "Load visual...".
     float geoTravel = 1.0f;             // shown pose: 0 full droop .. 1 live (where the car is now; the live steering always on)
     int geoHot = -1;                    // hardpoint hovered (views)
-    int geoSelected = -1;               // hardpoint clicked: typed coordinates under the front view
+    int geoSelected = -1;               // handle clicked (point * 2 + left): typed coordinates under the front view
+    bool geoConstraints = false;        // constraints mode: drag point to point adds one, click selects, right click deletes
+    int geoConsSelected = -1;           // constraint selected (index in RCBuggyGeometry::constraints): its length under the front view
     int geoDrag = -1, geoDragView = -1; // hardpoint being dragged, and in which view
     int geoFrameEnd = -1;               // geoSelected belongs to this view mode
     float geoBounds[5] = {};            // xMax, y0, y1, z0, z1 -- frozen while dragging
+    // inline edit of a constraint's length, on its label (double click): validated on Enter or when
+    // the field loses focus, Escape cancels
+    int geoConsEdit = -1, geoConsEditView = -1, geoConsEditFrames = 0;
+    bool geoConsEditCancel = false;     // Escape seen while editing
+    char geoConsEditText[32] = {};
+    // the views' zoom (mouse wheel, about the cursor) and pan (middle drag); middle double click fits
+    float viewZoom[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    double viewCentre[4][2] = {};       // view coordinates at the view's centre, once zoomed or panned
+    bool viewMoved[4] = {};             // false: centred on the fit
+    int viewPan = -1;                   // view being panned
 
     // group: which part carries the point -- 0 chassis, 1 arm, 2 caster block / hub carrier,
     // 3 steering block (== the carrier at the rear), 4 bellcrank (the steering link's inner ball)
@@ -2860,7 +2880,10 @@ public:
     //   circled symbol is the centre of mass -- with the numbers under the views.
     // Returns true when a hardpoint was edited (the caller raises vehicleDirty); collider edits are
     // written to the car right here.
-    bool DrawCarViews(World::Entity car, const RCBuggySim::Runtime* rt, int mode, float reserveBelow)
+    // panel == false: the toolbar, the four views (and the collider numbers in mode 3) -- the right
+    // column. panel == true: the selected point / constraint's numbers and the legend -- the left
+    // column, under the setup fields. Both run the same set-up; the panel shows last frame's picks.
+    bool DrawCarViews(World::Entity car, const RCBuggySim::Runtime* rt, int mode, float reserveBelow, bool panel)
     {
         using RCKin::V3;
         using G = Components::RCBuggyGeometry;
@@ -2896,6 +2919,7 @@ public:
         GeoPose pose[4];        // FL FR RL RR: end * 2 + right
         for (int c = 0; c < 4; c++)
             pose[c] = PoseOf(rt, c >> 1, 1.0 - geoTravel, true, true, (c & 1) ? 1 : -1);
+        if (!panel)
         {
             // the label: how far the wheel hangs below where it is right now
             const GeoPose now = PoseOf(rt, labelEnd, 0.0, true, true);
@@ -2911,6 +2935,16 @@ public:
             ImGui::SameLine();
             ImGui::TextDisabled("(?)");
             ImGui::SetItemTooltip("From hanging at full droop on the shock limiters (left) to where the car is right now\n(right; at rest, the ride height), with the car's live steering input applied.\nHardpoints are entered in the shown pose: measure the car where it sits and type or drag what you measured.");
+            if (editEnd)
+            {
+                ImGui::SameLine();
+                ImGui::Checkbox("constraints", &geoConstraints);
+                ImGui::SetItemTooltip("Distance constraints between this end's hardpoints (either side), held whenever a point is edited.\nDrag from a point to another: a new constraint at the shown length.\nClick one: select it (its length under the front view). Right click one: delete it.");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("fit views"))
+                for (int v = 0; v < 4; v++) { viewZoom[v] = 1.0f; viewMoved[v] = false; }
+            ImGui::SetItemTooltip("Zoom the views with the mouse wheel, pan with the middle button;\na middle double click fits one view again.");
             if (!shown.posed)
             {
                 ImGui::SameLine();
@@ -2956,7 +2990,7 @@ public:
         int count = 0;
         const GeoPoint* pts = editEnd ? GeoPoints(mode, count) : nullptr;
         const int editCorner = editEnd ? mode * 2 + 1 : -1;
-        if (geoSelected >= count || geoFrameEnd != mode) geoSelected = -1;
+        if (geoSelected >= 2 * count || geoFrameEnd != mode) { geoSelected = -1; geoConsSelected = -1; }
         geoFrameEnd = mode;
         auto Point = [&](int i) { return CP(editCorner, pts[i].member, pts[i].group); };
         auto Move = [&](int i, const V3& shownDelta)
@@ -2966,6 +3000,162 @@ public:
             g.*(pts[i].member) = float3((float)p.x, (float)p.y, (float)p.z);
             changed = true;
         };
+        // handles: h = point * 2 + left; the left side is the mirror of the stored right side
+        auto Pos = [&](int h) { return Mirror(Point(h >> 1), (h & 1) ? -1 : 1); };
+        auto HandleName = [&](int h) { return std::format("{} ({})", pts[h >> 1].name, (h & 1) ? "left" : "right"); };
+
+        // distance constraints of this end: two handles and a length
+        struct Cons { int a, b; double length; };
+        const int consCount = editEnd ? (int)std::min<uint>(g.constraintCount, (uint)std::size(g.constraints)) : 0;
+        auto ReadCons = [&](int k, Cons& c) -> bool
+        {
+            float v[4];
+            store(g.constraints[k], v);
+            const int ca = (int)v[0] - 1, cb = (int)v[1] - 1;
+            if (ca < 0 || cb < 0 || (ca >> 5) != mode || (cb >> 5) != mode) return false;
+            c = { ca & 31, cb & 31, (double)v[2] };
+            return (c.a >> 1) < count && (c.b >> 1) < count;
+        };
+        auto DeleteCons = [&](int k)
+        {
+            for (int i = k; i + 1 < consCount; i++) g.constraints[i] = g.constraints[i + 1];
+            g.constraints[consCount - 1] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            g.constraintCount = consCount - 1;
+            if (geoConsSelected == k) geoConsSelected = -1;
+            else if (geoConsSelected > k) geoConsSelected--;
+            if (geoConsEdit == k) geoConsEdit = -1;
+            else if (geoConsEdit > k) geoConsEdit--;
+        };
+        if (geoConsSelected >= consCount) geoConsSelected = -1;
+
+        // Moves this end's points so every constraint holds -- the edited handle (-1: none) taken to
+        // pinAt, shown pose -- then takes the moves back to the stored points (Move). Gauss-Seidel over
+        // the distances, the gradient through the mirror for a left-side handle. The edited point is
+        // not pinned, only heavy (1000x): the other points do the moving, but a constraint only it can
+        // satisfy -- to its own mirror (left / right shock towers), or between points that cannot
+        // move -- still holds, so the drag slides along what the constraints allow.
+        auto Solve = [&](int pin, const V3& pinAt)
+        {
+            std::vector<V3> base(count), x(count);
+            std::vector<double> w(count, 1.0);
+            for (int i = 0; i < count; i++) base[i] = x[i] = Point(i);
+            if (pin >= 0) { x[pin >> 1] = Mirror(pinAt, (pin & 1) ? -1 : 1); w[pin >> 1] = 1e-3; }
+            auto Side = [&](const V3& v, int h) { return Mirror(v, (h & 1) ? -1 : 1); };
+            for (int iter = 0; iter < 64; iter++)
+                for (int k = 0; k < consCount; k++)
+                {
+                    Cons c;
+                    if (!ReadCons(k, c)) continue;
+                    const int ia = c.a >> 1, ib = c.b >> 1;
+                    const V3 d = Side(x[ib], c.b) - Side(x[ia], c.a);
+                    const double len = RCKin::Length(d);
+                    if (len < 1e-9) continue;
+                    const V3 n = d * (1.0 / len);
+                    const double C = len - c.length;
+                    const V3 gA = -Side(n, c.a), gB = Side(n, c.b);
+                    if (ia == ib)
+                    {
+                        const V3 gs = gA + gB;
+                        const double den = w[ia] * RCKin::Dot(gs, gs);
+                        if (den > 1e-12) x[ia] = x[ia] + gs * (-C / den * w[ia]);
+                    }
+                    else
+                    {
+                        const double den = w[ia] * RCKin::Dot(gA, gA) + w[ib] * RCKin::Dot(gB, gB);
+                        if (den < 1e-12) continue;
+                        const double l = -C / den;
+                        x[ia] = x[ia] + gA * (l * w[ia]);
+                        x[ib] = x[ib] + gB * (l * w[ib]);
+                    }
+                }
+            for (int i = 0; i < count; i++)
+            {
+                const V3 d = x[i] - base[i];
+                if (RCKin::Dot(d, d) > 1e-18) Move(i, d);
+            }
+        };
+
+        // ---- colours
+        const ImU32 cBg = IM_COL32(25, 27, 32, 255), cGround = IM_COL32(120, 120, 130, 255), cAxis = IM_COL32(60, 62, 72, 255);
+        const ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
+        const ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
+        const ImU32 cGrey = IM_COL32(170, 170, 175, 255), cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255);
+        const ImU32 cRC = IM_COL32(90, 255, 120, 255), cRCLine = IM_COL32(90, 255, 120, 110), cIC = IM_COL32(150, 150, 160, 90);
+        const ImU32 cSel = IM_COL32(255, 120, 200, 255), cTireCol = IM_COL32(150, 150, 160, 110);
+
+        // ---- the panel (left column): the selected point / constraint's numbers, and the legend
+        if (panel)
+        {
+            ImGui::PushItemWidth(-FLT_MIN);
+            if (editEnd && geoConstraints)
+            {
+                Cons c;
+                if (geoConsSelected >= 0 && ReadCons(geoConsSelected, c))
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.47f, 0.78f, 1.0f), "%s\n%s", HandleName(c.a).c_str(), HandleName(c.b).c_str());
+                    float shown = (float)(c.length * 1000.0);
+                    if (ImGui::DragFloat("##length", &shown, 0.05f, 0.0f, 1000.0f, "%.2f mm") && shown >= 0.0f)
+                    {
+                        float v[4];
+                        store(g.constraints[geoConsSelected], v);
+                        g.constraints[geoConsSelected] = float4(v[0], v[1], shown * 0.001f, v[3]);
+                        Solve(-1, V3());
+                    }
+                    ImGui::SetItemTooltip("The length to hold, mm. Both points move to reach it (and the others with them,\nso every constraint still holds). Or double click its label in the views.");
+                    ImGui::Text("now %.2f mm", RCKin::Length(Pos(c.b) - Pos(c.a)) * 1000.0);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("delete")) DeleteCons(geoConsSelected);
+                }
+                else
+                    ImGui::TextDisabled("drag point to point: add\nclick: select, double click: type its length\nright click: delete");
+            }
+            else if (editEnd)
+            {
+                if (geoSelected >= 0)
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.47f, 0.78f, 1.0f), "%s", HandleName(geoSelected).c_str());
+                    V3 q = Pos(geoSelected);
+                    float vals[3] = { (float)(q.x * 1000.0), (float)(q.y * 1000.0), (float)(q.z * 1000.0) };
+                    if (ImGui::DragFloat3("##selected", vals, 0.05f, -500.0f, 500.0f, "%.2f"))
+                        Solve(geoSelected, V3(vals[0] * 0.001, vals[1] * 0.001, vals[2] * 0.001));
+                    ImGui::SetItemTooltip("X right, Y up, Z forward, mm, in the shown pose.\nA point on a moving part is taken back to the stored pose through that part;\nthe pose then re-solves (ride height, camber), so it can settle a little away.\nThe constraints are held: other points move with it.");
+                }
+                else
+                    ImGui::TextDisabled("click a point to type its coordinates");
+            }
+            ImGui::PopItemWidth();
+            ImGui::TextDisabled("roll centre (?)");
+            ImGui::SetItemTooltip("Front / rear view construction at the shown pose, on the right side: the instant\ncentre (grey) where the arm and camber link lines cross, the line from the contact\npatch through it, and where that line crosses the centreline. Measured above the\nground under the two patches; below it = negative.");
+
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 a = ImGui::GetCursorScreenPos();
+            float y = a.y + 2.0f;
+            const float half = 0.5f * ImGui::GetContentRegionAvail().x;
+            int n = 0;
+            auto key = [&](ImU32 col, const char* name)
+            {
+                const float x = a.x + (n & 1) * half;
+                dl->AddLine(ImVec2(x, y + 7), ImVec2(x + 18, y + 7), col, 3.0f);
+                dl->AddText(ImVec2(x + 24, y), cGrey, name);
+                if (n++ & 1) y += ImGui::GetTextLineHeight() + 2.0f;
+            };
+            key(cWhite, "arm + hinge pins");
+            key(cCyan, "camber link");
+            key(cShock, "shock");
+            key(cSteer, "steering link");
+            key(cCrank, "bellcrank");
+            key(cGrey, "kingpin, axle, shaft");
+            key(cRC, "roll centre");
+            if (editEnd) key(IM_COL32(235, 60, 60, 255), "constraint");
+            if (hasCollider)
+            {
+                key(IM_COL32(110, 170, 255, 255), "tub collider");
+                key(IM_COL32(255, 180, 90, 255), "skids");
+            }
+            if (n & 1) y += ImGui::GetTextLineHeight() + 2.0f;
+            ImGui::Dummy(ImVec2(1.0f, y - a.y));
+            return changed;
+        }
 
         // ---- framing: every corner over the whole travel, the collider and the centre of mass, so
         // the pose and driving keep the scale; frozen while dragging. geoBounds: xMax, y0, y1, z0, z1
@@ -3009,33 +3199,64 @@ public:
             geoBounds[3] = (float)(b[2] - m); geoBounds[4] = (float)(b[3] + m);
         }
         const float xm = geoBounds[0], y0 = geoBounds[1], y1 = geoBounds[2], z0 = geoBounds[3], z1 = geoBounds[4];
-        const float spanX = 2.0f * xm, spanY = y1 - y0, spanZ = z1 - z0;
-        const float gap = 8.0f, label = 20.0f;
-        const float W = ImGui::GetContentRegionAvail().x - 2.0f;
-        float scale = (W - 2.0f * gap) / (2.0f * spanX + spanZ);
-        const float roomH = ImGui::GetContentRegionAvail().y - reserveBelow;
-        if (roomH > 200.0f && scale * (spanY + spanX) + 2.0f * label + gap > roomH)
-            scale = (roomH - 2.0f * label - gap) / (spanY + spanX);
-
-        // views: 0 front, 1 side, 2 rear, 3 top
-        const float wX = spanX * scale, wZ = spanZ * scale, h1 = spanY * scale + label, h2 = spanX * scale + label;
+        // Four square views, two by two: side | rear over top | front -- the top view under the side
+        // view (forward = left in both). Each is fitted on its own, then zoomed / panned. A view
+        // works in its own 2D coordinates (a right, b down, metres): front (-x, -y), side (-z, -y),
+        // rear (x, -y), top (-z, -x).
+        const float gap = 6.0f, label = 20.0f;
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        float cell = 0.5f * (avail.x - 2.0f - gap);
+        const float roomH = avail.y - reserveBelow;
+        if (roomH > 200.0f && 2.0f * cell + gap > roomH)
+            cell = 0.5f * (roomH - gap);
+        cell = fmaxf(cell, 120.0f);
         const ImVec2 p0 = ImGui::GetCursorScreenPos();
-        const ImVec2 org[4] = { p0, ImVec2(p0.x + wX + gap, p0.y), ImVec2(p0.x + wX + gap + wZ + gap, p0.y), ImVec2(p0.x + wX + gap, p0.y + h1 + gap) };
-        const ImVec2 ext[4] = { ImVec2(wX, h1), ImVec2(wZ, h1), ImVec2(wX, h1), ImVec2(wZ, h2) };
-        auto S = [&](int v, const V3& q)
+        static const int cellOf[4] = { 3, 0, 1, 2 };     // front, side, rear, top -> row-major cell
+        ImVec2 org[4], ext[4], mid[4];
+        double sc[4], fitScale[4], fitCentre[4][2], centre[4][2];
+        auto ViewCoords = [](int v, const V3& q, double& a, double& b)
         {
             switch (v)
             {
-            case 0:  return ImVec2(org[0].x + (float)(xm - q.x) * scale, org[0].y + label + (float)(y1 - q.y) * scale);
-            case 1:  return ImVec2(org[1].x + (float)(z1 - q.z) * scale, org[1].y + label + (float)(y1 - q.y) * scale);
-            case 2:  return ImVec2(org[2].x + (float)(q.x + xm) * scale, org[2].y + label + (float)(y1 - q.y) * scale);
-            default: return ImVec2(org[3].x + (float)(z1 - q.z) * scale, org[3].y + label + (float)(xm - q.x) * scale);
+            case 0:  a = -q.x; b = -q.y; break;
+            case 1:  a = -q.z; b = -q.y; break;
+            case 2:  a = q.x;  b = -q.y; break;
+            default: a = -q.z; b = -q.x; break;
             }
+        };
+        for (int v = 0; v < 4; v++)
+        {
+            org[v] = ImVec2(p0.x + (cellOf[v] & 1) * (cell + gap), p0.y + (cellOf[v] >> 1) * (cell + gap));
+            ext[v] = ImVec2(cell, cell);
+            mid[v] = ImVec2(org[v].x + 0.5f * cell, org[v].y + label + 0.5f * (cell - label));
+            double a0, a1, b0, b1;
+            if (v == 0 || v == 2) { a0 = -xm; a1 = xm; b0 = -y1; b1 = -y0; }
+            else if (v == 1)      { a0 = -z1; a1 = -z0; b0 = -y1; b1 = -y0; }
+            else                  { a0 = -z1; a1 = -z0; b0 = -xm; b1 = xm; }
+            const double fit = fmin((cell - 8.0) / fmax(a1 - a0, 1e-3), (cell - label - 8.0) / fmax(b1 - b0, 1e-3));
+            fitCentre[v][0] = 0.5 * (a0 + a1); fitCentre[v][1] = 0.5 * (b0 + b1);
+            if (!viewMoved[v]) viewZoom[v] = 1.0f;
+            fitScale[v] = fit;
+            sc[v] = fit * viewZoom[v];
+            centre[v][0] = viewMoved[v] ? viewCentre[v][0] : fitCentre[v][0];
+            centre[v][1] = viewMoved[v] ? viewCentre[v][1] : fitCentre[v][1];
+        }
+        auto S = [&](int v, const V3& q)
+        {
+            double a, b;
+            ViewCoords(v, q, a, b);
+            return ImVec2(mid[v].x + (float)((a - centre[v][0]) * sc[v]), mid[v].y + (float)((b - centre[v][1]) * sc[v]));
+        };
+        // a screen point in view v -> its view coordinates
+        auto Unproject = [&](int v, ImVec2 s, double& a, double& b)
+        {
+            a = centre[v][0] + (s.x - mid[v].x) / sc[v];
+            b = centre[v][1] + (s.y - mid[v].y) / sc[v];
         };
         // a mouse move in view v -> the same move in the model
         auto Delta = [&](int v, float dx, float dy)
         {
-            const double a = dx / scale, b = -dy / scale;
+            const double a = dx / sc[v], b = -dy / sc[v];
             switch (v)
             {
             case 0:  return V3(-a, b, 0);
@@ -3044,46 +3265,172 @@ public:
             default: return V3(b, 0, -a);
             }
         };
+        auto ViewAt = [&](ImVec2 m)
+        {
+            for (int v = 0; v < 4; v++)
+                if (m.x >= org[v].x && m.y >= org[v].y && m.x < org[v].x + ext[v].x && m.y < org[v].y + ext[v].y) return v;
+            return -1;
+        };
+        const ImVec2 mouse = io.MousePos;
 
-        // ---- one button per view
+        // ---- a constraint's label: its length, beside the middle of its line
+        auto LabelText = [&](int k)
+        {
+            float v[4];
+            store(g.constraints[k], v);
+            return std::format("{:.2f}", v[2] * 1000.0);
+        };
+        auto LabelAt = [&](int v, const Cons& c) { ImVec2 pa = S(v, Pos(c.a)), pb = S(v, Pos(c.b)); return ImVec2(0.5f * (pa.x + pb.x) + 4.0f, 0.5f * (pa.y + pb.y) - 16.0f); };
+
+        // ---- one button per view; the wheel zooms instead of scrolling the window
         bool hovered[4], activated[4], active[4];
         for (int v = 0; v < 4; v++)
         {
             ImGui::SetCursorScreenPos(org[v]);
             ImGui::PushID(v);
+            ImGui::SetNextItemAllowOverlap();
             ImGui::InvisibleButton("carview", ext[v]);
+            ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             ImGui::PopID();
             hovered[v] = ImGui::IsItemHovered(); activated[v] = ImGui::IsItemActivated(); active[v] = ImGui::IsItemActive();
         }
-        const ImVec2 mouse = io.MousePos;
+
+        // ---- zoom about the cursor, pan, fit
+        {
+            auto Moved = [&](int v)
+            {
+                if (!viewMoved[v]) { viewMoved[v] = true; viewCentre[v][0] = fitCentre[v][0]; viewCentre[v][1] = fitCentre[v][1]; }
+            };
+            const int under = ViewAt(mouse);
+            if (under >= 0 && hovered[under])
+            {
+                if (io.MouseWheel != 0.0f)
+                {
+                    double a, b;
+                    Unproject(under, mouse, a, b);
+                    Moved(under);
+                    const float zoom = fminf(fmaxf(viewZoom[under] * powf(1.25f, io.MouseWheel), 0.5f), 60.0f);
+                    viewZoom[under] = zoom;
+                    sc[under] = fitScale[under] * zoom;
+                    viewCentre[under][0] = a - (mouse.x - mid[under].x) / sc[under];      // the point under the cursor stays
+                    viewCentre[under][1] = b - (mouse.y - mid[under].y) / sc[under];
+                }
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Middle)) { viewMoved[under] = false; viewPan = -1; }
+                else if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) viewPan = under;
+            }
+            if (viewPan >= 0)
+            {
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) viewPan = -1;
+                else
+                {
+                    Moved(viewPan);
+                    viewCentre[viewPan][0] -= io.MouseDelta.x / sc[viewPan];
+                    viewCentre[viewPan][1] -= io.MouseDelta.y / sc[viewPan];
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                }
+            }
+            for (int v = 0; v < 4; v++)
+            {
+                if (!viewMoved[v]) viewZoom[v] = 1.0f;
+                sc[v] = fitScale[v] * viewZoom[v];
+                centre[v][0] = viewMoved[v] ? viewCentre[v][0] : fitCentre[v][0];
+                centre[v][1] = viewMoved[v] ? viewCentre[v][1] : fitCentre[v][1];
+            }
+        }
 
         // ---- hardpoints: picking + drag
-        int hot = -1;
+        // Handles on both sides. Constraints mode: a drag from a handle to another adds a constraint,
+        // a click on one selects it, a right click deletes it; points are not moved.
+        int hot = -1, consHot = -1;
+        auto NearestHandle = [&](int v)
+        {
+            int best = -1;
+            float bd = 8.0f * 8.0f;
+            for (int h = 0; h < 2 * count; h++)
+            {
+                ImVec2 s = S(v, Pos(h));
+                float dx = mouse.x - s.x, dy = mouse.y - s.y;
+                if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = h; }
+            }
+            return best;
+        };
+        auto NearestCons = [&](int v)
+        {
+            int best = -1;
+            float bd = 5.0f;
+            for (int k = 0; k < consCount; k++)
+            {
+                Cons c;
+                if (!ReadCons(k, c)) continue;
+                ImVec2 a = S(v, Pos(c.a)), b = S(v, Pos(c.b));
+                float dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+                float t = l2 > 0.0f ? fminf(fmaxf(((mouse.x - a.x) * dx + (mouse.y - a.y) * dy) / l2, 0.0f), 1.0f) : 0.0f;
+                float ex = a.x + dx * t - mouse.x, ey = a.y + dy * t - mouse.y, dist = sqrtf(ex * ex + ey * ey);
+                if (dist < bd) { bd = dist; best = k; }
+            }
+            return best;
+        };
         if (editEnd)
         {
-            int hotView = -1;
-            if (geoDrag >= 0) { hot = geoDrag; hotView = geoDragView; }
-            else
-                for (int v = 0; v < 4; v++)
+            const int under = ViewAt(mouse);
+            if (geoDrag >= 0 && !geoConstraints) hot = geoDrag;
+            else if (under >= 0 && (hovered[under] || geoDrag >= 0)) hot = NearestHandle(under);
+            if (geoConstraints && hot < 0 && geoDrag < 0 && under >= 0 && hovered[under])
+            {
+                Cons c;
+                if (geoConsSelected >= 0 && ReadCons(geoConsSelected, c))
                 {
-                    if (!hovered[v]) continue;
-                    float best = 8.0f * 8.0f;
-                    for (int i = 0; i < count; i++)
-                    {
-                        ImVec2 s = S(v, Point(i));
-                        float dx = mouse.x - s.x, dy = mouse.y - s.y;
-                        if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hot = i; hotView = v; }
-                    }
+                    const ImVec2 lo = LabelAt(under, c), size = ImGui::CalcTextSize(LabelText(geoConsSelected).c_str());
+                    if (mouse.x >= lo.x - 2.0f && mouse.y >= lo.y - 2.0f && mouse.x <= lo.x + size.x + 2.0f && mouse.y <= lo.y + size.y + 2.0f)
+                        consHot = geoConsSelected;
                 }
-            if (hotView >= 0 && activated[hotView] && hot >= 0) { geoDrag = hot; geoDragView = hotView; geoSelected = hot; }
-            if (geoDrag >= 0 && !active[geoDragView]) { geoDrag = -1; geoDragView = -1; }
-            if (geoDrag >= 0 && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
-                Move(geoDrag, Delta(geoDragView, io.MouseDelta.x, io.MouseDelta.y));
+                if (consHot < 0) consHot = NearestCons(under);
+                if (consHot >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                {
+                    geoConsSelected = consHot;
+                    geoConsEdit = consHot;
+                    geoConsEditView = under;
+                    geoConsEditFrames = 0;
+                    snprintf(geoConsEditText, sizeof(geoConsEditText), "%s", LabelText(consHot).c_str());
+                }
+            }
+            if (geoDrag < 0)
+                for (int v = 0; v < 4; v++)
+                    if (activated[v])
+                    {
+                        if (hot >= 0) { geoDrag = hot; geoDragView = v; if (!geoConstraints) geoSelected = hot; }
+                        else if (geoConstraints) geoConsSelected = consHot;
+                    }
+            if (geoDrag >= 0 && !active[geoDragView])
+            {
+                // a constraint drag released on another handle: a new constraint at the shown length
+                if (geoConstraints && hot >= 0 && hot != geoDrag && consCount < (int)std::size(g.constraints))
+                {
+                    const double length = RCKin::Length(Pos(hot) - Pos(geoDrag));
+                    g.constraints[consCount] = float4((float)(mode * 32 + geoDrag + 1), (float)(mode * 32 + hot + 1), (float)length, 0.0f);
+                    g.constraintCount = consCount + 1;
+                    geoConsSelected = consCount;
+                }
+                geoDrag = -1; geoDragView = -1;
+            }
+            if (geoConstraints && geoDrag < 0 && under >= 0 && hovered[under] && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            {
+                const int k = NearestCons(under);
+                if (k >= 0) { DeleteCons(k); consHot = -1; }
+            }
+            if (!geoConstraints && geoDrag >= 0 && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
+                Solve(geoDrag, Pos(geoDrag) + Delta(geoDragView, io.MouseDelta.x, io.MouseDelta.y));
             if (hot >= 0)
             {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-                V3 q = Point(hot);
-                ImGui::SetTooltip("%s\n%.2f, %.2f, %.2f mm", pts[hot].name, q.x * 1000.0, q.y * 1000.0, q.z * 1000.0);
+                ImGui::SetMouseCursor(geoConstraints ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_ResizeAll);
+                V3 q = Pos(hot);
+                ImGui::SetTooltip("%s\n%.2f, %.2f, %.2f mm", HandleName(hot).c_str(), q.x * 1000.0, q.y * 1000.0, q.z * 1000.0);
+            }
+            else if (consHot >= 0)
+            {
+                Cons c;
+                if (ReadCons(consHot, c))
+                    ImGui::SetTooltip("%s\n%s\n%.2f mm (now %.2f)", HandleName(c.a).c_str(), HandleName(c.b).c_str(), c.length * 1000.0, RCKin::Length(Pos(c.b) - Pos(c.a)) * 1000.0);
             }
         }
         else if (geoDrag >= 0) { geoDrag = -1; geoDragView = -1; }
@@ -3167,7 +3514,7 @@ public:
                         if (v == 1)
                         {
                             ImVec2 c = Pzu(1, k.z, k.y);
-                            float dx = mouse.x - c.x, dy = mouse.y - c.y, r = k.radius * scale;
+                            float dx = mouse.x - c.x, dy = mouse.y - c.y, r = k.radius * (float)sc[1];
                             if (dx * dx + dy * dy <= r * r) colHot = hSkidMove + e;
                         }
                         else
@@ -3203,9 +3550,10 @@ public:
             if (colDrag >= 0 && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
             {
                 const int v = colDragView;
-                const float dz = -io.MouseDelta.x / scale, du = -io.MouseDelta.y / scale;
-                const float mz = z1 - (mouse.x - org[v].x) / scale;                                     // mouse, model units
-                const float mu = (v == 1 ? y1 : xm) - (mouse.y - org[v].y - label) / scale;
+                const float dz = -io.MouseDelta.x / (float)sc[v], du = -io.MouseDelta.y / (float)sc[v];
+                double ma, mb;
+                Unproject(v, mouse, ma, mb);
+                const float mz = (float)-ma, mu = (float)-mb;                                           // mouse, model units
                 const float minSpan = 2.0f * RCBuggySim::minColliderSize;
                 float* c = L.center;
                 float* h = L.half;
@@ -3327,12 +3675,6 @@ public:
         }
 
         // ---- draw
-        const ImU32 cBg = IM_COL32(25, 27, 32, 255), cGround = IM_COL32(120, 120, 130, 255), cAxis = IM_COL32(60, 62, 72, 255);
-        const ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
-        const ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
-        const ImU32 cGrey = IM_COL32(170, 170, 175, 255), cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255);
-        const ImU32 cRC = IM_COL32(90, 255, 120, 255), cRCLine = IM_COL32(90, 255, 120, 110), cIC = IM_COL32(150, 150, 160, 90);
-        const ImU32 cSel = IM_COL32(255, 120, 200, 255), cTireCol = IM_COL32(150, 150, 160, 110);
         const ImU32 cTub = IM_COL32(70, 130, 220, editCollider ? 80 : 30), cTubLine = IM_COL32(110, 170, 255, editCollider ? 255 : 90);
         const ImU32 cSkid = IM_COL32(255, 150, 50, editCollider ? 90 : 30), cSkidLine = IM_COL32(255, 180, 90, editCollider ? 255 : 90);
         auto Dim = [](ImU32 col, bool dim) { return dim ? ((col & 0x00FFFFFFu) | ((((col >> 24) & 0xFF) * 2 / 5) << 24)) : col; };
@@ -3368,6 +3710,7 @@ public:
             // collider
             if (hasCollider)
             {
+                const float scale = (float)sc[v];
                 const float round = L.rounding * scale;
                 V3 ta, tb;
                 ImVec2 lo, hi;
@@ -3429,7 +3772,7 @@ public:
                 for (int i = 0; i < 4; i++)
                     Seg(Rim(e, k.wheel, k.axle, 0, i * 8, 32), Rim(e, k.wheel, k.axle, 1, i * 8, 32), Dim(cWheel, dim), 1.0f);
                 if (v == 1 && editCollider)
-                    dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggySim::collisionDebug.tireRadiusScale) * scale, cTireCol, 48, 1.0f);
+                    dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggySim::collisionDebug.tireRadiusScale * sc[1]), cTireCol, 48, 1.0f);
                 Seg(k.wheel - k.axle * (0.6 * wheelWidth[e]), k.wheel + k.axle * (0.6 * wheelWidth[e]), Dim(cGrey, dim), 1.0f);
                 Seg(k.lowerInner - k.hinge * 0.025, k.lowerInner + k.hinge * 0.025, Dim(cWhite, dim), 1.0f);
                 Seg(k.lowerOuter - k.hingeOuter * 0.012, k.lowerOuter + k.hingeOuter * 0.012, Dim(cWhite, dim), 1.0f);
@@ -3448,14 +3791,42 @@ public:
                     Seg(k.driveshaft, k.wheel, Dim(cGrey, dim), 2.0f);
             }
 
-            // hardpoint handles
-            for (int i = 0; i < count; i++)
+            // constraints: dashed; red when held, orange when off by more than 0.05 mm
+            for (int k = 0; k < consCount; k++)
             {
-                ImVec2 s = S(v, Point(i));
-                ImU32 col = i == hot ? cHot : cHandle;
-                float r = i == hot ? 4.5f : 3.5f;
+                Cons c;
+                if (!ReadCons(k, c)) continue;
+                const ImVec2 pa = S(v, Pos(c.a)), pb = S(v, Pos(c.b));
+                const double now = RCKin::Length(Pos(c.b) - Pos(c.a));
+                const bool sel = k == geoConsSelected, isHot = k == consHot;
+                ImU32 col = fabs(now - c.length) > 5e-5 ? IM_COL32(255, 150, 60, 255) : IM_COL32(235, 60, 60, 255);
+                if (!geoConstraints && !sel) col = (col & 0x00FFFFFFu) | (130u << 24);
+                if (sel) col = cSel;
+                if (isHot) col = cHot;
+                const float thick = sel || isHot ? 2.5f : 1.5f;
+                const float dx = pb.x - pa.x, dy = pb.y - pa.y, len = sqrtf(dx * dx + dy * dy);
+                const int n = (int)(len / 4.0f);
+                if (n < 2) dl->AddLine(pa, pb, col, thick);
+                for (int i = 0; i + 1 <= n; i += 2)
+                    dl->AddLine(ImVec2(pa.x + dx * i / n, pa.y + dy * i / n), ImVec2(pa.x + dx * (i + 1) / n, pa.y + dy * (i + 1) / n), col, thick);
+                if ((sel || isHot) && !(k == geoConsEdit && v == geoConsEditView))
+                {
+                    const ImVec2 at = LabelAt(v, c);
+                    const std::string text = LabelText(k);
+                    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+                    dl->AddRectFilled(ImVec2(at.x - 2.0f, at.y - 1.0f), ImVec2(at.x + size.x + 2.0f, at.y + size.y + 1.0f), IM_COL32(25, 27, 32, 200), 2.0f);
+                    dl->AddText(at, col, text.c_str());
+                }
+            }
+
+            // hardpoint handles, both sides
+            for (int h = 0; h < 2 * count; h++)
+            {
+                ImVec2 s = S(v, Pos(h));
+                ImU32 col = h == hot ? cHot : (h & 1) ? IM_COL32(170, 170, 175, 255) : cHandle;
+                float r = h == hot ? 4.5f : 3.5f;
                 dl->AddRectFilled(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), col);
-                if (i == geoSelected)
+                if (h == geoSelected && !geoConstraints)
                     dl->AddRect(ImVec2(s.x - 6.5f, s.y - 6.5f), ImVec2(s.x + 6.5f, s.y + 6.5f), cSel, 0.0f, 0, 1.5f);
             }
 
@@ -3488,56 +3859,50 @@ public:
                 dl->AddCircle(c, r, col, 24, 1.5f);
             }
             dl->PopClipRect();
+            dl->AddRectFilled(a, ImVec2(b.x, a.y + label), IM_COL32(25, 27, 32, 230));
             dl->AddText(ImVec2(a.x + 6, a.y + 3), (v == 0 && rc[0].valid) || (v == 2 && rc[1].valid) ? cRC : cWhite, titles[v].c_str());
         }
 
-        // ---- under the front view: the selected point's numbers, and the legend
-        {
-            const ImVec2 a(p0.x, p0.y + h1 + gap);
-            ImGui::SetCursorScreenPos(a);
-            ImGui::BeginGroup();
-            ImGui::PushItemWidth(fmaxf(wX - 4.0f, 120.0f));
-            if (editEnd)
-            {
-                if (geoSelected >= 0)
-                {
-                    ImGui::TextColored(ImVec4(1.0f, 0.47f, 0.78f, 1.0f), "%s", pts[geoSelected].name);
-                    V3 q = Point(geoSelected);
-                    float vals[3] = { (float)(q.x * 1000.0), (float)(q.y * 1000.0), (float)(q.z * 1000.0) };
-                    if (ImGui::DragFloat3("##selected", vals, 0.05f, -500.0f, 500.0f, "%.2f"))
-                        Move(geoSelected, V3(vals[0] * 0.001 - q.x, vals[1] * 0.001 - q.y, vals[2] * 0.001 - q.z));
-                    ImGui::SetItemTooltip("X right, Y up, Z forward, mm, in the shown pose (the right side).\nA point on a moving part is taken back to the stored pose through that part;\nthe pose then re-solves (ride height, camber), so it can settle a little away.");
-                }
-                else
-                    ImGui::TextDisabled("click a point to type\nits coordinates");
-            }
-            ImGui::PopItemWidth();
-            ImGui::TextDisabled("roll centre (?)");
-            ImGui::SetItemTooltip("Front / rear view construction at the shown pose, on the right side: the instant\ncentre (grey) where the arm and camber link lines cross, the line from the contact\npatch through it, and where that line crosses the centreline. Measured above the\nground under the two patches; below it = negative.");
-            ImGui::EndGroup();
+        if (editEnd && geoConstraints && geoDrag >= 0)
+            dl->AddLine(S(geoDragView, Pos(geoDrag)), mouse, cSel, 1.5f);      // the constraint being drawn
 
-            float y = ImGui::GetCursorScreenPos().y + 6.0f;
-            auto key = [&](ImU32 col, const char* name)
+        // ---- the inline length field, over the views (their buttons allow the overlap)
+        if (geoConsEdit >= 0)
+        {
+            Cons c;
+            if (!editEnd || !geoConstraints || geoConsEditView < 0 || !ReadCons(geoConsEdit, c))
+                geoConsEdit = -1;
+            else
             {
-                dl->AddLine(ImVec2(a.x, y + 7), ImVec2(a.x + 18, y + 7), col, 3.0f);
-                dl->AddText(ImVec2(a.x + 24, y), cGrey, name);
-                y += ImGui::GetTextLineHeight() + 2.0f;
-            };
-            key(cWhite, "arm + hinge pins");
-            key(cCyan, "camber link");
-            key(cShock, "shock");
-            key(cSteer, "steering link");
-            key(cCrank, "bellcrank");
-            key(cGrey, "kingpin, axle, driveshaft");
-            key(cRC, "roll centre");
-            if (hasCollider)
-            {
-                key(IM_COL32(110, 170, 255, 255), "tub collider");
-                key(IM_COL32(255, 180, 90, 255), "skids");
+                ImGui::SetCursorScreenPos(LabelAt(geoConsEditView, c));
+                ImGui::SetNextItemWidth(80.0f);
+                if (geoConsEditFrames == 0) { ImGui::SetKeyboardFocusHere(); geoConsEditCancel = false; }
+                // Escape: the window procedure drops ImGui's focus before ImGui sees the key (IO.h), so the
+                // field just deactivates -- read the key itself
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) geoConsEditCancel = true;
+                ImGui::InputText("##consLength", geoConsEditText, sizeof(geoConsEditText), ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+                geoConsEditFrames++;
+                if (ImGui::IsItemDeactivated())
+                {
+                    // Enter or a click elsewhere: validate; Escape: cancel
+                    char* end = nullptr;
+                    const double typed = strtod(geoConsEditText, &end);
+                    if (!geoConsEditCancel && end != geoConsEditText && isfinite(typed) && typed >= 0.0)
+                    {
+                        float v[4];
+                        store(g.constraints[geoConsEdit], v);
+                        g.constraints[geoConsEdit] = float4(v[0], v[1], (float)(typed * 0.001), v[3]);
+                        Solve(-1, V3());
+                    }
+                    geoConsEdit = -1;
+                }
+                else if (!ImGui::IsItemActive() && geoConsEditFrames > 3)
+                    geoConsEdit = -1;      // never got the focus
             }
         }
+
         ImGui::SetCursorScreenPos(p0);
-        ImGui::Dummy(ImVec2(fmaxf(W, 2.0f * wX + wZ + 2.0f * gap), h1 + gap + h2));
+        ImGui::Dummy(ImVec2(2.0f * cell + gap, 2.0f * cell + gap));
 
         if (!editCollider)
             return changed;
@@ -3759,14 +4124,12 @@ public:
             double dy = T.At(b, ib).wheel[1] - T.At(a, ib).wheel[1];
             ratio[it] = fabs(dy) > 1e-9 ? (float)(-(T.At(b, ib).shockLength - T.At(a, ib).shockLength) / dy) : 0.0f;
         }
-        float w = ImGui::GetContentRegionAvail().x / 3.0f - 6;
-        ImGui::PlotLines("##camber", camber, n, 0, std::format("camber {:.1f}..{:.1f} deg", camber[0], camber[n - 1]).c_str(), FLT_MAX, FLT_MAX, ImVec2(w, 70));
+        const ImVec2 size(ImGui::GetContentRegionAvail().x, 52.0f);
+        ImGui::PlotLines("##camber", camber, n, 0, std::format("camber {:.1f}..{:.1f} deg", camber[0], camber[n - 1]).c_str(), FLT_MAX, FLT_MAX, size);
         ImGui::SetItemTooltip("Camber over the travel, droop (left) to bump (right).");
-        ImGui::SameLine();
-        ImGui::PlotLines("##toe", toe, n, 0, std::format("toe {:+.2f}..{:+.2f} deg", toe[0], toe[n - 1]).c_str(), FLT_MAX, FLT_MAX, ImVec2(w, 70));
+        ImGui::PlotLines("##toe", toe, n, 0, std::format("toe {:+.2f}..{:+.2f} deg", toe[0], toe[n - 1]).c_str(), FLT_MAX, FLT_MAX, size);
         ImGui::SetItemTooltip("Toe over the travel (bump steer), steering centred. + = toe in.");
-        ImGui::SameLine();
-        ImGui::PlotLines("##ratio", ratio, n, 0, std::format("motion ratio {:.2f}..{:.2f}", ratio[0], ratio[n - 1]).c_str(), FLT_MAX, FLT_MAX, ImVec2(w, 70));
+        ImGui::PlotLines("##ratio", ratio, n, 0, std::format("motion ratio {:.2f}..{:.2f}", ratio[0], ratio[n - 1]).c_str(), FLT_MAX, FLT_MAX, size);
         ImGui::SetItemTooltip("Shock travel per wheel travel. Rising = progressive.");
     }
 
@@ -3895,6 +4258,15 @@ public:
         ImGui::SetItemTooltip("touching: kept contacts actually penetrating. near: kept SPECULATIVE contacts --\nJolt reports every pair closer than 20 mm; they only push if the gap would close within the step.\ngap: the closest of those this frame.\ndropped: rejected by the filter. deepest: deepest kept penetration this frame.\npeak: deepest penetration (and most touching contacts in one frame) since the reset.");
         if (ImGui::Button("reset peaks"))
             d.ResetPeaks();
+    }
+
+    // Escape while a constraint length is typed: cancels it (and is not passed on: no deselect, no quit)
+    bool KeyEvent() override
+    {
+        if (geoConsEdit < 0 || !ios.keys.pressed[VK_ESCAPE])
+            return false;
+        geoConsEditCancel = true;
+        return true;
     }
 
     void Update() override final
@@ -4067,21 +4439,25 @@ public:
             }
             ImGui::PopItemWidth();
 
-            ImGui::TableSetColumnIndex(2);
+            // under the fields: the selected point / constraint and the legend, then the curves and loads
+            const bool built = rt != nullptr && rt->built;
+            const int viewMode = setupTab <= 1 ? setupTab : collisionTab ? 3 : 2;
+            ImGui::Spacing();
+            ImGui::Separator();
+            changed |= DrawCarViews(car, rt, viewMode, 0.0f, true);
+            if (!collisionTab && built)
             {
-                const bool built = rt != nullptr && rt->built;
-                const int viewMode = setupTab <= 1 ? setupTab : collisionTab ? 3 : 2;
-                changed |= DrawCarViews(car, rt, viewMode, collisionTab ? 300.0f : built ? 280.0f : 30.0f);
-            }
-            if (!collisionTab && rt != nullptr && rt->built)
-            {
+                ImGui::Separator();
                 Curves(*rt, viewEnd);
                 Loads(*rt);
                 const RCBuggySim::EndParams& E = rt->P.end[viewEnd];
                 double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
-                ImGui::Text("camber link %.1f mm, preload %.1f N, wheel rate %.0f N/m%s", E.table.camberLinkLength * 1000.0, E.springForceStatic, wheelRate,
+                ImGui::TextWrapped("camber link %.1f mm, preload %.1f N, wheel rate %.0f N/m%s", E.table.camberLinkLength * 1000.0, E.springForceStatic, wheelRate,
                     viewEnd == 0 ? std::format(", steering link {:.1f} mm, lock {:.0f}/{:.0f} deg", E.table.tieRodLength * 1000.0, E.table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -E.table.steerAtFullLock[1] * 180 / RCBuggySim::pi).c_str() : "");
             }
+
+            ImGui::TableSetColumnIndex(2);
+            changed |= DrawCarViews(car, rt, viewMode, collisionTab ? 300.0f : 0.0f, false);
             ImGui::EndTable();
         }
 

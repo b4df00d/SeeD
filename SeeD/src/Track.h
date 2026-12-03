@@ -2860,7 +2860,7 @@ namespace Systems
         // mesh collider. Then the lights.
         template<typename MaterialOf>
         uint SpawnPieces(World::Entity owner, Record& rec, const char* prefix, uint id, uint matCount, const char* const* matNames,
-                         MaterialOf materialOf, bool colliders, float friction)
+                         MaterialOf materialOf, bool colliders, float friction, uint visualOnlyMat = ~0u)
         {
             uint written = 0;
             for (const TrackGen::Piece& piece : rec.build->pieces)
@@ -2891,7 +2891,9 @@ namespace Systems
 
                     Components::Handle<Components::Material> material = materialOf(mat);
                     bool render = material.IsValid() && World::Entity(material).IsValid();
-                    bool collide = colliders && piece.collider;
+                    // visualOnlyMat (the jump tape): its mm-thin slabs stand proud of the ramp, so a
+                    // collider there catches the car's colliders on the edge and launches it
+                    bool collide = colliders && piece.collider && mat != visualOnlyMat;
                     Components::Mask mask = 0;
                     if (render) mask |= Components::Instance::mask;
                     if (collide) mask |= Components::RigidBody::mask | Components::CollisionShape::mask;
@@ -2971,7 +2973,7 @@ namespace Systems
             if (!rec.build->ok)
                 return;
             uint written = SpawnPieces(owner, rec, "Track", t.trackId, TrackGen::matCount, TrackGen::materialNames,
-                                       [&](uint m) { return TrackMaterial(t, m); }, t.colliders, t.friction);
+                                       [&](uint m) { return TrackMaterial(t, m); }, t.colliders, t.friction, TrackGen::matTape);
 
             // the lap timer's gates (LapTimer.h): you drive through them along their local +Z
             const TrackGen::Build& b = *rec.build;

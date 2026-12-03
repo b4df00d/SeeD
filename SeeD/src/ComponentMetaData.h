@@ -432,6 +432,8 @@ knownComponents.push_back(
 			{ "skidHalfWidthRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggyGeometry, skidHalfWidthRear), sizeof(Components::RCBuggyGeometry::skidHalfWidthRear) },
 			{ "skidYRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggyGeometry, skidYRear), sizeof(Components::RCBuggyGeometry::skidYRear) },
 			{ "skidZRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggyGeometry, skidZRear), sizeof(Components::RCBuggyGeometry::skidZRear) },
+			{ "constraintCount", PropertyTypes::_uint, NULL, 1, offsetof(Components::RCBuggyGeometry, constraintCount), sizeof(Components::RCBuggyGeometry::constraintCount), "@hidden" },
+			{ "constraints", PropertyTypes::_float4, NULL, 32, offsetof(Components::RCBuggyGeometry, constraints), sizeof(Components::RCBuggyGeometry::constraints), "@hidden" },
 		}
  	}); 
 // RCBuggy.h
