@@ -570,6 +570,15 @@ public:
 			{
 				ImGui::SetWindowFocus(NULL);
 			}
+			// F1 (editor on/off) always reaches the engine, even while an ImGui field has the keyboard;
+			// once per press, not on auto-repeat (bit 30 of lparam = the key was already down)
+			if ((unsigned int)wparam == VK_F1)
+			{
+				if (!(lparam & (1 << 30)))
+					_keys.pressed[VK_F1] = true;
+				_keys.down[VK_F1] = true;
+				break;
+			}
 			if (WantCaptureKeyboard)
 			{
 				// If a key is pressed send it to the input object so it can record that state.
@@ -582,7 +591,7 @@ public:
 		// Check if a key has been released on the keyboard.
 		case WM_KEYUP:
 		{
-			if (WantCaptureKeyboard)
+			if (WantCaptureKeyboard || (unsigned int)wparam == VK_F1)
 			{
 				// If a key is released then send it to the input object so it can unset the state for that key.
 				_keys.down[((unsigned int)wparam)] = false;

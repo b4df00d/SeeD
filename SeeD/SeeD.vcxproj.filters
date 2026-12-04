@@ -104,6 +104,12 @@
     <ClInclude Include="src\LapTimer.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\CarHud.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\GameMenu.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\Physic.h">
       <Filter>Source Files</Filter>
     </ClInclude>

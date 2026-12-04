@@ -33,6 +33,25 @@ static float4 complexity[10] =
 #endif
 };
 
+// A normal through a world matrix (column vectors, mul(m, v)): the inverse transpose, as the
+// cofactor matrix times sign(det) -- same direction, no inverse needed, unnormalized. Equals
+// mul(m, n) up to scale for rotation + uniform scale; differs (correctly) for a non-uniform scale
+// (the RC buggy's wheels are squashed to the setup's tire size).
+float3 NormalToWorld(float3x3 m, float3 n)
+{
+    float3 c0 = float3(m[0][0], m[1][0], m[2][0]);
+    float3 c1 = float3(m[0][1], m[1][1], m[2][1]);
+    float3 c2 = float3(m[0][2], m[1][2], m[2][2]);
+    float3 r = n.x * cross(c1, c2) + n.y * cross(c2, c0) + n.z * cross(c0, c1);
+    return dot(c0, cross(c1, c2)) >= 0.0f ? r : -r;
+}
+// max / min column length: 1 for rotation + uniform scale
+float MatrixAnisotropy(float3x3 m)
+{
+    float3 l = float3(length(float3(m[0][0], m[1][0], m[2][0])), length(float3(m[0][1], m[1][1], m[2][1])), length(float3(m[0][2], m[1][2], m[2][2])));
+    return max(max(l.x, l.y), l.z) / max(min(min(l.x, l.y), l.z), 1e-20f);
+}
+
 float4 QuaternionFromMatrix(const in float3x3 mat)
 {
     float4 quat;
@@ -1350,7 +1369,7 @@ bool GetVisibilityHit(uint2 pixel, out VisibilityHit hit)
     // same frame as the mesh shaders' BuildOutputVertex + the pixel shaders' binormal rebuild
     float3x3 rotation = (float3x3)worldMatrix;
     float detSign = determinant(rotation) >= 0.0f ? 1.0f : -1.0f;
-    hit.normal = mul(rotation, w.x * i_octahedral_32(v0.normalOct, 16) + w.y * i_octahedral_32(v1.normalOct, 16) + w.z * i_octahedral_32(v2.normalOct, 16));
+    hit.normal = NormalToWorld(rotation, w.x * i_octahedral_32(v0.normalOct, 16) + w.y * i_octahedral_32(v1.normalOct, 16) + w.z * i_octahedral_32(v2.normalOct, 16));
     hit.tangent = mul(rotation, w.x * i_octahedral_32(v0.tangentOct, 16) + w.y * i_octahedral_32(v1.tangentOct, 16) + w.z * i_octahedral_32(v2.tangentOct, 16));
     hit.bitangent = cross(hit.normal, hit.tangent) * (DecodeMeshVertexHandedness(v0) * detSign);
     return true;
@@ -1430,7 +1449,7 @@ RTHit GetRTHit(uint committedInstanceIndex, uint committedPrimitiveIndex, float2
                       + w.y * i_octahedral_32(verticesData[i2].normalOct, 16)
                       + w.z * i_octahedral_32(verticesData[i3].normalOct, 16);
         float4x4 worldMatrix = instance.unpack(instance.current);
-        hit.normal = normalize(mul((float3x3)worldMatrix, normal));
+        hit.normal = normalize(NormalToWorld((float3x3)worldMatrix, normal));
     }
     return hit;
 }

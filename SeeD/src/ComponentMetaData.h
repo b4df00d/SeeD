@@ -387,6 +387,11 @@ knownComponents.push_back(
 			{ "unsprungMassFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, unsprungMassFront), sizeof(Components::RCBuggy::unsprungMassFront), "g per corner: wheel, tire, hub, half the arm and shock" },
 			{ "unsprungMassRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, unsprungMassRear), sizeof(Components::RCBuggy::unsprungMassRear) },
 			{ "tireSlideGrip", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireSlideGrip), sizeof(Components::RCBuggy::tireSlideGrip), "share of the peak grip a fully sliding tire keeps (spinning, locked or sideways)" },
+			{ "tireWidthFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireWidthFront), sizeof(Components::RCBuggy::tireWidthFront), "mm, tire width (grip, cornering stiffness, colliders; the 3D wheel is scaled to it)" },
+			{ "tireWidthRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireWidthRear), sizeof(Components::RCBuggy::tireWidthRear), "mm" },
+			{ "escPunch", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, escPunch), sizeof(Components::RCBuggy::escPunch), "s for the ESC to ramp from neutral to full throttle, 0 = instant" },
+			{ "tireDiameterFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireDiameterFront), sizeof(Components::RCBuggy::tireDiameterFront), "mm, outside diameter of wheel + tire (the sim's rolling radius; the 3D wheel is scaled to it)" },
+			{ "tireDiameterRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireDiameterRear), sizeof(Components::RCBuggy::tireDiameterRear), "mm" },
 		}
  	}); 
 // RCBuggy.h

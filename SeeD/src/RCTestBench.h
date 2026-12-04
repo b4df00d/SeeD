@@ -13,7 +13,7 @@
 //
 // The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
 // far from the scene's origin, and removed after. The tests drive through Systems::Driver::autopilot,
-// so they keep running with the editor hidden (TAB); the chase camera is switched to follow for the
+// so they keep running with the editor hidden (F1); the chase camera is switched to follow for the
 // run, and the car goes back where it was.
 //
 // Batch mode, for scripted checks (no clicks): SEED_RC_BENCH="launch;lateral 25 1 4;slide 15" runs
@@ -22,10 +22,12 @@
 // SEED_RC_BENCH_SETUP=<file.rcsetup> and SEED_RC_BENCH_SET="tireGripRear=2,surfaceGrip=0.9"
 // (RCBuggy fields) are applied first, in that order.
 
+std::vector<EntityBase> CollectHierarchy(World::Entity root);   // Editor.h (included after this file)
+
 namespace RCBench
 {
-    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, count };
-    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift" };
+    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, count };
+    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit" };
 
     // speed: km/h. a, b: per kind, see Defaults.
     struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0; };
@@ -35,11 +37,13 @@ namespace RCBench
         switch (k)
         {
         case Kind::launch:    return { k, 0.0f, 1.0f, 3.0f };    // a: throttle, b: seconds
-        case Kind::lateral:   return { k, 25.0f, 1.0f, 4.0f };   // speed held; a: final steering (sign = side), b: ramp seconds
+        case Kind::lateral:   return { k, 35.0f, 0.5f, 3.0f };   // speed held; a: final steering (sign = side), b: ramp seconds
         case Kind::slide:     return { k, 15.0f, 0.0f, 0.0f };   // speed: sideways, to the right
         case Kind::brakeTurn: return { k, 30.0f, 0.6f, 0.8f };   // speed held, then a: brake, b: steering, for 2 s
         case Kind::jump:      return { k, 0.0f, 0.0f, 15.0f };   // a: throttle in the air, b: ramp angle deg
         case Kind::accelLift: return { k, 0.0f, 1.0f, 2.0f };    // a: throttle, b: seconds of it, then 4 s at neutral
+        case Kind::stepSteer: return { k, 35.0f, 0.6f, 1.5f };   // speed held; a: steering snapped in (servo speed), b: seconds held
+        case Kind::powerExit: return { k, 25.0f, 0.7f, 1.0f };   // speed held; a: steering, 1 s to settle in the corner, then b: throttle for 1.5 s
         default:              return { k };
         }
     }
@@ -53,6 +57,8 @@ namespace RCBench
         case Kind::brakeTurn: return std::format("brakeTurn {:.0f} km/h brake {:.2f} steer {:+.2f}", t.speed, t.a, t.b);
         case Kind::jump:      return std::format("jump {:.0f} deg ramp, thr {:.2f} in the air", t.b, t.a);
         case Kind::accelLift: return std::format("accelLift thr {:.2f} for {:.1f} s, then neutral", t.a, t.b);
+        case Kind::stepSteer: return std::format("stepSteer {:.0f} km/h steer {:+.2f} held {:.1f} s", t.speed, t.a, t.b);
+        case Kind::powerExit: return std::format("powerExit {:.0f} km/h steer {:+.2f} then thr {:.2f}", t.speed, t.a, t.b);
         default:              return "?";
         }
     }
@@ -160,6 +166,11 @@ public:
                 savedFollow = player.camera.Get<Components::FollowCamera>();
             Components::FollowCamera& f = player.camera.Get<Components::FollowCamera>();
             f.mode = Components::FollowCamera::Mode::follow;
+            if (getenv("SEED_RC_BENCH_CAM"))
+            {
+                f.mode = Components::FollowCamera::Mode::targetOnly;   // parked at each test's start (Phase::place)
+                f.fovByDistance = false;
+            }
             cameraTouched = true;
         }
 
@@ -174,6 +185,23 @@ public:
     // From the UI thread, every frame: the clean-up that may change the world's structure.
     void UpdateUI()
     {
+        // SEED_RC_BENCH_CAM="right,up,forward": the camera rides at that offset (metres, car yaw
+        // frame) and only aims at the car (targetOnly) -- wheel close-ups for window captures.
+        if (const char* cam = running ? getenv("SEED_RC_BENCH_CAM") : nullptr)
+        {
+            Systems::Player& player = world.GetSystem<Systems::Player>();
+            if (player.camera.IsValid() && car.IsValid())
+            {
+                float3 o = float3(0.6f, 0.15f, 0.0f);
+                sscanf_s(cam, "%f,%f,%f", &o.x, &o.y, &o.z);
+                float4x4 m = ComputeWorldMatrix(car);
+                float3 fwd = normalize(float3((float)m[2].x, 0.0f, (float)m[2].z));
+                float3 right = float3((float)fwd.z, 0.0f, -(float)fwd.x);
+                auto& t = player.camera.Get<Components::Transform>();
+                t.position = m[3].xyz + right * o.x + float3(0, o.y, 0) + fwd * o.z;
+                t.version++;
+            }
+        }
         if (running && !engineState.playing)
         {
             // play stopped under us: Tick no longer runs
@@ -248,6 +276,7 @@ public:
             result.setup = SetupSummary(car.Get<Components::RCBuggy>(), rt->P);
             result.peakSlipRatio = (float)rt->P.tirePeakSlipRatio;
             holdReachedAt = -1;
+            steadyThrottle = -1;
             airborne = false; landedAt = -1; airTime = 0;
             status = std::format("{}/{} {}: settling", current + 1, queue.size(), result.name);
             break;
@@ -302,9 +331,9 @@ public:
     // ---------------------------------------------------------------------------------------------
     static std::string SetupSummary(const Components::RCBuggy& s, const RCBuggySim::Params& P)
     {
-        return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A slipper {:.2f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | peak {:.1f} deg / {:.2f} | wing {:.0f} | {:.3f} kg",
-            s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.slipperTorque, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
-            s.tirePeakSlipAngle, s.tirePeakSlipRatio, s.wingAngle, P.totalMass);
+        return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A punch {:.2f} s slipper {:.2f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | width F {:.0f} R {:.0f} mm | peak {:.1f} deg (F {:.1f} R {:.1f}) / {:.2f} | wing {:.0f} | {:.3f} kg",
+            s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.escPunch, s.slipperTorque, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
+            s.tireWidthFront, s.tireWidthRear, s.tirePeakSlipAngle, atan(P.end[0].tirePeakTanAlpha) * 57.2958, atan(P.end[1].tirePeakTanAlpha) * 57.2958, s.tirePeakSlipRatio, s.wingAngle, P.totalMass);
     }
 
     static std::string CsvHeader()
@@ -378,6 +407,7 @@ private:
 
     // per-test drive state
     double holdReachedAt = -1;
+    float steadyThrottle = -1;          // stepSteer / powerExit: the throttle at turn-in, then held -- a driver does not floor it mid-corner
     bool airborne = false; double landedAt = -1, airTime = 0;
 
     void MakePad(JPH::BodyInterface& bi, float wantRamp)
@@ -474,9 +504,17 @@ private:
         bool spun = fabsf(sideslip) > 35.0f || s.upY < 0.3f;
         auto reached = [&]()
         {
-            if (holdReachedAt < 0 && ((time > 1.5 && fabsf(s.fwd - target) < 0.3f) || time > 5.0))
+            if (holdReachedAt < 0 && ((time > 1.5 && fabsf(s.fwd - target) < 0.3f) || time > 6.0))
                 holdReachedAt = time;
             return holdReachedAt >= 0;
+        };
+        // Getting up to speed is not what these tests measure: part throttle off the line, opening up
+        // with speed (duty also caps the speed, so it must reach 1), so a car that cannot launch at
+        // full throttle -- the launch test's job -- still reaches the corner.
+        auto runUp = [&]()
+        {
+            float k = target > 0.1f ? Clamp(s.fwd / target, 0.0f, 1.0f) : 1.0f;
+            return std::min(Hold(target, s.fwd), runUpThrottle + (1.0f - runUpThrottle) * k * k);
         };
         switch (t.kind)
         {
@@ -485,8 +523,9 @@ private:
             return time >= (t.b > 0.5f ? t.b : 3.0f);
         case RCBench::Kind::lateral:
         {
-            thr = Hold(target, s.fwd);
+            thr = runUp();
             if (!reached()) return false;
+            thr = Hold(target, s.fwd);
             double ramp = t.b > 0.1f ? t.b : 4.0;
             double k = (time - holdReachedAt) / ramp;
             steer = t.a * (float)(k < 1.0 ? k : 1.0);
@@ -500,7 +539,7 @@ private:
         }
         case RCBench::Kind::brakeTurn:
         {
-            thr = Hold(target, s.fwd);
+            thr = runUp();
             if (!reached()) return false;
             thr = -t.a; steer = t.b;
             float speed = sqrtf(s.vx * s.vx + s.vz * s.vz);
@@ -516,10 +555,35 @@ private:
         case RCBench::Kind::accelLift:
             thr = time < t.b ? t.a : 0.0f;
             return time >= t.b + 4.0 || (time > t.b + 0.3 && fabsf(s.fwd) < 0.05f);
+        case RCBench::Kind::stepSteer:
+        {
+            // A snap of the wheel at speed, the way a driver turns in: the servo is the only ramp.
+            thr = runUp();
+            if (!reached()) return false;
+            if (steadyThrottle < 0) steadyThrottle = Hold(target, s.fwd);
+            thr = steadyThrottle;
+            steer = t.a;
+            if (spun) { thr = 0; steer = 0; return true; }
+            return time - holdReachedAt > (t.b > 0.2f ? t.b : 1.5f);
+        }
+        case RCBench::Kind::powerExit:
+        {
+            // Corner at a held speed, then the throttle while still turned: the 2WD corner exit.
+            thr = runUp();
+            if (!reached()) return false;
+            double k = time - holdReachedAt;
+            steer = t.a;
+            if (steadyThrottle < 0) steadyThrottle = Hold(target, s.fwd);
+            thr = k < powerExitSettle ? steadyThrottle : t.b;
+            if (spun) { thr = 0; steer = 0; return true; }
+            return k > powerExitSettle + 1.5;
+        }
         default:
             return true;
         }
     }
+    static constexpr float runUpThrottle = 0.6f;
+    static constexpr double powerExitSettle = 1.0;
 
     // ---------------------------------------------------------------------------------------------
     static void Analyse(RCBench::Result& r)
@@ -681,6 +745,59 @@ private:
             r.outcome = std::format("rear {:+.1f} mm on power, {:+.1f} mm 0.5-1 s after the lift", avg(tb - 0.5f, tb, 2, 3), avg(tb + 0.5f, tb + 1.0f, 2, 3));
             break;
         }
+        case Kind::stepSteer:
+        case Kind::powerExit:
+        {
+            // the part being judged: from the steering snap (stepSteer) / the throttle (powerExit) on
+            float from = -1;
+            for (const Sample& s : tr)
+                if (s.steer != 0) { from = s.t; break; }
+            if (from < 0) { r.outcome = "never got to the test (run-up)"; break; }
+            if (r.test.kind == Kind::powerExit)
+            {
+                from += (float)powerExitSettle;
+                if (tr.back().t < from)
+                {
+                    add("maxSideslip_deg", 0); for (const Sample& s : tr) r.metrics.back().second = std::max(r.metrics.back().second, fabsf(sideslip(s)));
+                    r.outcome = "spun in the corner, before the throttle";
+                    break;
+                }
+            }
+            float peakAy = 0, peakYaw = 0, maxSs = 0, peakRearUse = 0, minInsideRear = 1e9f, kMean = 0, useF = 0, useR = 0;
+            float yawEnd = 0, ayEnd = 0, v0 = -1, v1 = 0, yaw0 = 0, ssEnd = 0;
+            int n = 0, nEnd = 0;
+            const float endT = tr.back().t;
+            const int inside = r.test.a > 0 ? 3 : 2;    // steering right (+) = the right wheels inside
+            for (const Sample& s : tr)
+            {
+                if (s.t < from) { yaw0 = s.yawRate; continue; }
+                if (v0 < 0) v0 = s.fwd * 3.6f;
+                v1 = s.fwd * 3.6f;
+                peakAy = std::max(peakAy, fabsf(s.ay));
+                peakYaw = std::max(peakYaw, fabsf(s.yawRate));
+                maxSs = std::max(maxSs, fabsf(sideslip(s)));
+                peakRearUse = std::max(peakRearUse, use(s, 2, 3));
+                minInsideRear = std::min(minInsideRear, s.load[inside]);
+                kMean += rearKappa(s); useF += use(s, 0, 1); useR += use(s, 2, 3); n++;
+                if (s.t > endT - 0.4f) { yawEnd += fabsf(s.yawRate); ayEnd += fabsf(s.ay); ssEnd += sideslip(s); nEnd++; }
+            }
+            if (n) { kMean /= n; useF /= n; useR /= n; }
+            if (nEnd) { yawEnd /= nEnd; ayEnd /= nEnd; ssEnd /= nEnd; }
+            add("peakLateral_g", peakAy); add("peakYawRate_dps", peakYaw); add("endYawRate_dps", yawEnd);
+            add("yawOvershoot", yawEnd > 1 ? peakYaw / yawEnd : 0); add("endLateral_g", ayEnd);
+            add("maxSideslip_deg", maxSs); add("endSideslip_deg", ssEnd);
+            add("meanFrontGripUse", useF); add("meanRearGripUse", useR); add("peakRearGripUse", peakRearUse);
+            add("rearSlipRatio_mean", kMean); add("minInsideRearLoad_N", minInsideRear);
+            add("speedStart_kmh", v0); add("speedEnd_kmh", v1);
+            if (r.test.kind == Kind::powerExit) add("yawRateBeforeThrottle_dps", fabsf(yaw0));
+            const Sample& e = tr.back();
+            if (fabsf(sideslip(e)) > 35.0f || e.upY < 0.3f) r.outcome = "spun";
+            else if (maxSs > 15.0f) r.outcome = "big slide, caught";
+            else if (r.test.kind == Kind::powerExit && kMean > r.peakSlipRatio) r.outcome = "wheelspin on exit";
+            else if (useF > useR + 0.1f) r.outcome = "front-limited (push)";
+            else r.outcome = "held";
+            break;
+        }
         default: break;
         }
         float probeMax = 0; int probeFrames = 0, colliderFrames = 0;
@@ -711,14 +828,43 @@ RCTestBench rcTestBench;
 class RCTestBenchWindow : public EditorWindow
 {
 public:
-    RCTestBenchWindow() : EditorWindow("RC Test Bench")
-    {
-        if (getenv("SEED_RC_BENCH"))
-            isOpen = true;
-    }
+    RCTestBenchWindow() : EditorWindow("RC Test Bench") {}
     int batchFrames = 0;
     std::string fileStatus;
     int plot = 0;
+
+    World::Entity dumpCar;
+    int dumpFrames = -1;
+    int visual2Frames = -1;
+    int dump2Frames = -1;
+    // SEED_RC_BENCH_DUMP: what hangs under the car, and every rim instance in the world (Load visual leftovers)
+    void DumpVisual(World::Entity car, const char* when)
+    {
+        std::ofstream dump(getenv("SEED_RC_BENCH_DUMP"), std::ios::app);
+            // direct children of the car: name, part?, how many mesh instances below
+            World::EntityList all = world.Query(Components::Parent::mask);
+            for (uint i = 0; i < all.size(); i++)
+            {
+                World::Entity e = all[i].Get<Components::Entity>();
+                if (World::Entity(e.Get<Components::Parent>().entity) != car) continue;
+                uint inst = 0;
+                for (auto& d : CollectHierarchy(e)) inst += World::Entity(d).Has<Components::Instance>();
+                std::string nm = e.Has<Components::Name>() ? e.Get<Components::Name>().name : "";
+                dump << (std::format("VISDUMP {} child {} '{}' part {} instances {}\n", when, (uint)e.id, nm, e.Has<Components::RCBuggyPart>(), inst));
+            }
+            World::EntityList inst = world.Query(Components::Instance::mask);
+            dump << std::format("VISDUMP {} counts world instances {} renderer instances {}\n", when, inst.size(), renderer.mainView.viewWorld.instances.Size());
+            for (uint i = 0; i < inst.size(); i++)
+            {
+                World::Entity e = inst[i].Get<Components::Entity>();
+                const char* n = e.Has<Components::Name>() ? e.Get<Components::Name>().name : "";
+                if (strncmp(n, "2735-04", 7) && strncmp(n, "2736-04", 7)) continue;
+                World::Entity p = e.Has<Components::Parent>() ? World::Entity(e.Get<Components::Parent>().entity) : World::Entity();
+                std::string pn = p.IsValid() && p.Has<Components::Name>() ? p.Get<Components::Name>().name : "-";
+                dump << (std::format("VISDUMP {} rim {} '{}' parent '{}' transient {}\n", when, (uint)e.id, n, pn,
+                    (e.Get<Components::State>().flags & Components::State::Flags::transient) != 0));
+            }
+    }
 
     void BatchStart()
     {
@@ -728,6 +874,9 @@ public:
         World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
         if (!car.IsValid()) { IOs::Log("RC bench: no car"); TerminateProcess(GetCurrentProcess(), 1); }
         if (const char* file = getenv("SEED_RC_BENCH_SETUP")) { String rep; RCSetupFile::Load(car, String(file), rep); }
+        if (getenv("SEED_RC_BENCH_DUMP")) DumpVisual(car, "before");
+        if (const char* file = getenv("SEED_RC_BENCH_VISUAL")) { String rep; RCBuggyVisual::Load(car, String(file), rep); }   // "Load visual..." (re-import)
+        dumpCar = car; dumpFrames = 10; visual2Frames = 1800;   // the "after" dump, once the released entities are gone
         if (const char* set = getenv("SEED_RC_BENCH_SET"))
         {
             std::string text = "[RCBuggy]\n" + std::string(set);
@@ -750,13 +899,24 @@ public:
         if (const char* out = getenv("SEED_RC_BENCH_OUT")) rcTestBench.batchOut = out;
         rcTestBench.batch = true;
         rcTestBench.Start(car, tests);
+        if (getenv("SEED_RC_BENCH_HIDE_EDITOR")) editorState.show = false;    // a clean 3D view, for window captures
+    }
+
+    // Batch mode and the bench's clean-up run even with the window closed or the editor hidden.
+    void Background() override final
+    {
+        BatchStart();
+        if (dumpFrames >= 0 && dumpFrames-- == 0 && getenv("SEED_RC_BENCH_DUMP") && dumpCar.IsValid()) DumpVisual(dumpCar, "after");
+        // SEED_RC_BENCH_VISUAL2: a second "Load visual" ~1800 frames in, while the parts move (leftover-mesh check)
+        if (visual2Frames >= 0 && visual2Frames-- == 0 && dumpCar.IsValid())
+            if (const char* file = getenv("SEED_RC_BENCH_VISUAL2")) { if (getenv("SEED_RC_BENCH_DUMP")) DumpVisual(dumpCar, "before2"); String rep; RCBuggyVisual::Load(dumpCar, String(file), rep); dump2Frames = 120; }
+        if (dump2Frames >= 0 && dump2Frames-- == 0 && getenv("SEED_RC_BENCH_DUMP") && dumpCar.IsValid()) DumpVisual(dumpCar, "after2");
+        rcTestBench.UpdateUI();
     }
 
     void Update() override final
     {
         ZoneScoped;
-        BatchStart();
-        rcTestBench.UpdateUI();
         if (!ImGui::Begin("RC Test Bench", &isOpen, ImGuiWindowFlags_None))
         {
             ImGui::End();
@@ -780,8 +940,8 @@ public:
         ImGui::Checkbox("put the car back after", &b.returnCar);
         if (ImGui::BeginTable("tests", 5, ImGuiTableFlags_SizingFixedFit))
         {
-            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle" };
-            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds" };
+            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle", "steer", "steer" };
+            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds", "hold s", "throttle" };
             for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
             {
                 RCBench::Test& t = b.edit[k];

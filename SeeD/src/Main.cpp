@@ -118,6 +118,7 @@ struct EngineState
 #else
     bool playing = false;
 #endif
+    bool quitRequested = false;     // the game's Exit button: Engine::IsRunning ends the loop
 };
 EngineState engineState;
 
@@ -136,12 +137,14 @@ EngineState engineState;
 #include "RCBuggy.h"
 #include "Driver.h"
 #include "LapTimer.h"
+#include "CarHud.h"         // after LapTimer.h: HUD of the driven car (RCBuggy.h, Driver.h)
 #include "ImageWriter.h"
 #include "Renderer.h"
 #include "Track.h"     // after Renderer.h: its editor draws through UI (Renderer.h)
 #include "Calibration.h"
 #include "Project.h"
 #include "RCTestBench.h"     // after Project.h (project dir) and Driver.h (autopilot)
+#include "GameMenu.h"     // after Track.h and RCBuggy.h: opens their editor windows
 #include "Engine.h"
 #include "Editor.h"
 

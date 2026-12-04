@@ -122,6 +122,11 @@ namespace Components
 
         // ---- tires, added later (fields go at the end: scene files migrate by name)
         float tireSlideGrip = 0.81f;        // share of the peak grip a fully sliding tire keeps (spinning, locked or sideways)
+        float tireWidthFront = 21.0f;       // mm, tire width (grip, cornering stiffness, colliders; the 3D wheel is scaled to it)
+        float tireWidthRear = 40.0f;        // mm
+        float escPunch = 0.15f;             // s for the ESC to ramp from neutral to full throttle, 0 = instant
+        float tireDiameterFront = 77.0f;    // mm, outside diameter of wheel + tire (the sim's rolling radius; the 3D wheel is scaled to it)
+        float tireDiameterRear = 81.0f;     // mm
     };
 
     // CAD hardpoints, metres, right side, chassis model frame (see the top of this file). Defaults
@@ -546,6 +551,10 @@ namespace RCBuggySim
         double arbRate;                     // N/m at the wheel, per metre of left/right travel difference
         double tireRate, tireDamping;
         double grip;
+        double treadWidth;                  // mm: contact pressure, ground cast, tire collider
+        double visualRadialScale;           // setup tire radius / the 3D model's (geometry wheelRadius*): the wheel part's scale across the axle
+        double visualWidthScale;            // setup tire width / the 3D model's (geometry wheelWidth*): along the axle
+        double tirePeakTanAlpha;            // where cornering force peaks, this end's tires
         double staticLoad;                  // N per tire
         double wheelInertia;
         double motionRatio;                 // shock / wheel travel at static, for the property window
@@ -571,7 +580,8 @@ namespace RCBuggySim
         V3 wingPoint, bodyLiftPoint, dragPoint;
         V3 driveshaftInner;
         double rollingResistance;
-        double tirePeakTanAlpha, tirePeakSlipRatio;
+        double tirePeakSlipRatio;
+        double escPunch;                    // s, neutral to full throttle
         double tireShapeC, tireShapeB;      // sin(C atan(B s)): C from the slide grip, B puts the peak at s = 1
         double totalMass;
         V3 centerOfMass;                    // chassis model frame
@@ -620,6 +630,7 @@ namespace RCBuggySim
         double motorOmega = 0;
         bool   slipping = false;
         bool   reversing = false;
+        double punchThrottle = 0;           // the throttle after the ESC's punch ramp
         bool   reverseArmed = false;      // neutral seen with the car stopped: the next push back reverses
         double beta = 0;                    // bellcrank angle, rad
 
@@ -684,6 +695,7 @@ namespace RCBuggySim
             carrierOmega = 0;
             diffOmega[0] = diffOmega[1] = 0;
             motorOmega = 0;
+            punchThrottle = 0;
             slipping = false;
             reversing = false;
             reverseArmed = false;
@@ -696,7 +708,7 @@ namespace RCBuggySim
         // sets the force along that vector. C = 1.3 keeps ~89% of the peak at full slide, about
         // what a soft carpet tire does.
         struct TireOut { double fx, fy, slipRatio, slipAngle; };
-        TireOut Tire(double omega, double radius, double vx, double vy, double load, double mu) const
+        TireOut Tire(double omega, double radius, double vx, double vy, double load, double mu, double tanAlphaPeak) const
         {
             const double v0 = 1.0;                      // below this, slips are measured against v0 (stability, see OnStep)
             // C = 1.4 keeps ~80% of the peak at full slide, like a soft carpet tire. Both ends of
@@ -705,7 +717,6 @@ namespace RCBuggySim
             // fight itself -- at 8 deg each rear pushed 1.5x its own load inward at 3 deg toe-in,
             // and through the arms' scrub that jacked the rear down 11 mm at speed.
             const double kappaPeak = P.tirePeakSlipRatio;
-            const double tanAlphaPeak = P.tirePeakTanAlpha;
             const double C = P.tireShapeC;              // 1.4 for the default slide grip 0.81
             const double B = P.tireShapeB;              // tan(pi / (2C)): puts the peak at s = 1
             TireOut out = { 0, 0, 0, 0 };
@@ -748,7 +759,7 @@ namespace RCBuggySim
         {
             double rTotal = P.resistance;
             double emf = omegaMotor / P.kvRad;
-            double t = throttle;
+            double t = throttle > 0.0 ? punchThrottle : throttle;
             double duty = 0, brake = 0;
             // Forward / brake / reverse the way an RC ESC does it: pushing back brakes, and only a
             // push that comes after a return to neutral with the car stopped reverses (the
@@ -985,6 +996,14 @@ namespace RCBuggySim
 
         for (int sub = 0; sub < n; sub++)
         {
+            // ESC punch: the forward throttle (= current = torque) can only rise at 1/escPunch per
+            // second, so the weight gets to the rear before the full torque does. Lifting, braking
+            // and neutral are immediate, and the next squeeze ramps again from where it is.
+            if (throttle > 0.0)
+                punchThrottle = P.escPunch > 1e-4 ? std::min(throttle, punchThrottle + h / P.escPunch) : throttle;
+            else
+                punchThrottle = 0;
+
             // -- 1. kinematics, contact and tire forces at the current state
             for (int i = 0; i < 4; i++)
             {
@@ -1025,7 +1044,7 @@ namespace RCBuggySim
                     float edge = na > 0 ? -1.0f : 1.0f;
                     float lean = fabsf(na) * 4.0f;
                     if (lean > 1.0f) lean = 1.0f;
-                    return Wp - uh * (float)E.radius + a * (edge * lean * (float)(0.25 * E.width));
+                    return Wp - uh * (float)E.radius + a * (edge * lean * (float)(0.25e-3 * E.treadWidth));
                 };
                 f.C = contactPoint(f.pose);
                 f.dCdTheta = (contactPoint(f.poseUp) - contactPoint(f.poseDown)) / (float)(2 * dTh);
@@ -1057,9 +1076,13 @@ namespace RCBuggySim
                 f.vy = vC.Dot(f.lat);
                 f.camber = -asin(Clamp(f.axleOut.Dot(f.n), -1, 1));  // negative = top in (RCKin::Linkage::Camber)
 
-                // Load sensitivity: a tire gives less friction per newton the harder it is pressed.
-                double loadRatio = f.load / (E.staticLoad > 0.1 ? E.staticLoad : 0.1);
-                f.mu = E.grip * Clamp(1.0 - 0.08 * (loadRatio - 1.0), 0.6, 1.2);
+                // Load sensitivity through the contact pressure: rubber gives less friction per newton
+                // the harder each mm of tread is pressed, mu ~ (load / width)^-n. The grip setting is
+                // the mu at pressRef (a 21 mm front at its static load), so a wide rear carrying the
+                // same newtons grips more, and a loaded outside tire loses some.
+                const double pressRef = 0.15, pressExp = 0.15;     // N per mm of tread; exponent
+                double press = f.load / E.treadWidth;
+                f.mu = E.grip * Clamp(pow((press > 1e-3 ? press : 1e-3) / pressRef, -pressExp), 0.6, 1.4);
                 double rEff = E.radius - f.pen * 0.33;
                 f.radius = rEff;
 
@@ -1076,8 +1099,8 @@ namespace RCBuggySim
                 f.capY = effMass(f.lat) * fabs(f.vy) / dt * contactShare;
                 f.capX = effMass(f.fwd) * fabs(f.vx) / dt * contactShare;
 
-                TireOut t0 = Tire(c.omega, rEff, f.vx, f.vy, f.load, f.mu);
-                TireOut t1 = Tire(c.omega + 0.5, rEff, f.vx, f.vy, f.load, f.mu);
+                TireOut t0 = Tire(c.omega, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
+                TireOut t1 = Tire(c.omega + 0.5, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
                 f.fx = t0.fx;
                 f.fy = t0.fy;
                 f.dfx = (t1.fx - t0.fx) / 0.5;
@@ -1238,7 +1261,7 @@ namespace RCBuggySim
                 JPH::Vec3 F = JPH::Vec3::sZero();
                 if (f.contact)
                 {
-                    TireOut t = Tire(c.omega, f.radius, f.vx, f.vy, f.load, f.mu);
+                    TireOut t = Tire(c.omega, f.radius, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
                     double fx = t.fx, fy = t.fy;
                     // Camber thrust, towards the side the top of the tire leans.
                     JPH::Vec3 outwardFlat = (f.axleOut - f.n * f.axleOut.Dot(f.n)).NormalizedOr(f.lat);
@@ -1523,7 +1546,16 @@ namespace RCBuggySim
     // Build: components -> Params + tables
     // =============================================================================================
 
-    static RCKin::EndGeometry ReadEndGeometry(const Components::RCBuggyGeometry& g, int end)
+    // The real tire's radius (setup tireDiameter*), vs the geometry's wheelRadius* = the 3D model's tire.
+    static double TireRadius(const Components::RCBuggy& s, int end)
+    {
+        return Clamp((end == 0 ? Pos(s.tireDiameterFront, 77.0) : Pos(s.tireDiameterRear, 81.0)) * 0.5e-3, 0.01, 0.1);
+    }
+    static double TireWidth(const Components::RCBuggy& s, int end)
+    {
+        return Clamp(end == 0 ? Pos(s.tireWidthFront, 21.0) : Pos(s.tireWidthRear, 40.0), 5.0, 120.0) * 1e-3;
+    }
+    static RCKin::EndGeometry ReadEndGeometry(const Components::RCBuggyGeometry& g, int end, const Components::RCBuggy* tires = nullptr)
     {
         RCKin::EndGeometry e;
         if (end == 0)
@@ -1563,6 +1595,8 @@ namespace RCBuggySim
         if (RCKin::Length(e.lowerAxis) < 1e-6) e.lowerAxis = V3(0, 0, 1);
         if (RCKin::Length(e.axle) < 1e-6) e.axle = V3(1, 0, 0);
         if (e.steered && RCKin::Length(e.bellcrankAxis) < 1e-6) e.bellcrankAxis = V3(0, 1, 0);
+        if (tires)
+            e.wheelRadius = TireRadius(*tires, end);
         return e;
     }
 
@@ -1626,7 +1660,8 @@ namespace RCBuggySim
         P.dragPoint = V3(0, 0.05, 0.5 * (frontWheel.z + rearWheel.z));
         P.driveshaftInner = ToV3(g.driveshaftInner);
         P.rollingResistance = 0.025;
-        P.tirePeakTanAlpha = tan(Clamp(Pos(s.tirePeakSlipAngle, 20.0), 3.0, 45.0) * pi / 180.0);
+        const double tanAlphaCar = tan(Clamp(Pos(s.tirePeakSlipAngle, 20.0), 3.0, 45.0) * pi / 180.0);
+        P.escPunch = Clamp(Fin(s.escPunch, 0.15), 0.0, 2.0);
         P.tirePeakSlipRatio = Clamp(Pos(s.tirePeakSlipRatio, 0.15), 0.03, 1.0);
         // The curve's tail: sin(C pi / 2) is what a full slide keeps, so C = 2 - 2 asin(slide) / pi
         // (slide 0.81 -> C 1.4). Below 1.05 the curve would have no peak to speak of.
@@ -1648,9 +1683,9 @@ namespace RCBuggySim
         {
             EndParams& E = P.end[end];
             bool front = end == 0;
-            E.geometry = ReadEndGeometry(g, end);
+            E.geometry = ReadEndGeometry(g, end, &s);
             E.radius = E.geometry.wheelRadius;
-            E.width = front ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517);
+            E.width = front ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517);   // the 3D model's tire
             E.unsprungMass = (front ? Pos(s.unsprungMassFront, 60) : Pos(s.unsprungMassRear, 85)) * 1e-3;
             E.armInertia = 0.008 * 0.073 * 0.073 / 3.0;
             E.wheelInertia = (front ? 0.035 : 0.050) * E.radius * E.radius * 0.6;
@@ -1658,6 +1693,12 @@ namespace RCBuggySim
             E.tireDamping = 2.0 * 0.15 * sqrt(E.tireRate * E.unsprungMass);
             E.grip = (front ? Pos(s.tireGripFront, 1.6) : Pos(s.tireGripRear, 1.8)) * Pos(s.surfaceGrip, 1.0);
             E.staticLoad = totalMass * gravity * (front ? frontShare : 1.0 - frontShare) * 0.5;
+            E.treadWidth = Clamp(front ? Pos(s.tireWidthFront, 21.0) : Pos(s.tireWidthRear, 40.0), 5.0, 120.0);
+            // The setup's tire is the one the car drives on (cast, colliders); the 3D wheel is
+            // scaled from the model's tire to it.
+            E.visualRadialScale = E.radius / (front ? Pos(g.wheelRadiusFront, 0.0425) : Pos(g.wheelRadiusRear, 0.0434));
+            E.visualWidthScale = E.treadWidth * 1e-3 / E.width;
+            E.width = E.treadWidth * 1e-3;
 
             double rideHeight = (front ? Pos(s.rideHeightFront, 13.0) : Pos(s.rideHeightRear, 13.0)) * 1e-3;
             double stroke = (front ? Pos(s.shockStrokeFront, 23.0) : Pos(s.shockStrokeRear, 29.0)) * 1e-3;
@@ -1720,6 +1761,19 @@ namespace RCBuggySim
             {
                 E.arbRate = 0;
             }
+        }
+
+        // Peak slip angle per end. Brush model: cornering stiffness ~ tread width x contact length^2,
+        // contact length^2 ~ radius x deflection, deflection = load / tire rate -- so the slip angle
+        // at the peak goes as tireRate / (width x radius), load cancels. The setting is the car's
+        // (geometric) mean: a wide, soft rear peaks earlier = a stiffer, more stable rear.
+        {
+            double stiff[2];
+            for (int end = 0; end < 2; end++)
+                stiff[end] = P.end[end].tireRate / (P.end[end].treadWidth * P.end[end].radius);
+            double mean = sqrt(stiff[0] * stiff[1]);
+            for (int end = 0; end < 2; end++)
+                P.end[end].tirePeakTanAlpha = Clamp(tanAlphaCar * stiff[end] / mean, tan(3.0 * pi / 180.0), tan(45.0 * pi / 180.0));
         }
         return true;
     }
@@ -2051,7 +2105,7 @@ namespace RCBuggySim
         }
 
         // ---- output transforms -------------------------------------------------------------------
-        static void SetTransform(World::Entity e, const Q& q, const V3& t)
+        static void SetTransform(World::Entity e, const Q& q, const V3& t, float scaleX = 1.0f, float scaleYZ = 1.0f)
         {
             if (!e.Has<Components::Transform>())
                 return;
@@ -2066,11 +2120,14 @@ namespace RCBuggySim
                 changed |= !isfinite(cur[a]) || fabsf(cur[a] - nxt[a]) > 1e-6f;
             for (uint k = 0; k < 4; k++)
                 changed |= !isfinite(transform.rotation.f32[k]) || fabsf(transform.rotation.f32[k] - rotation.f32[k]) > 1e-6f;
+            float curScale[3];
+            store(transform.scale, curScale);
+            changed |= fabsf(curScale[0] - scaleX) > 1e-6f || fabsf(curScale[1] - scaleYZ) > 1e-6f || fabsf(curScale[2] - scaleYZ) > 1e-6f;
             if (!changed)
                 return;
             transform.position = position;
             transform.rotation = rotation;
-            transform.scale = float3(1, 1, 1);
+            transform.scale = float3(scaleX, scaleYZ, scaleYZ);
             transform.version++;
         }
 
@@ -2102,6 +2159,7 @@ namespace RCBuggySim
                 ReadSide(E.table, c.theta, rt.beta, side, L);
 
                 Q q; V3 t;
+                double scaleX = 1.0, scaleYZ = 1.0;
                 switch (info.part)
                 {
                 case 0:     // wheel: spin about its own design axle, then the steering block's pose
@@ -2111,6 +2169,12 @@ namespace RCBuggySim
                     Q spin = Q::AxisAngle(axleDesign * (double)side, c.spin);   // + about the chassis' right = rolling forward
                     q = (L.knuckleQ * spin).Normalized();
                     t = L.knuckleQ.Rotate(wheelDesign - spin.Rotate(wheelDesign)) + L.knuckleT;
+                    // The 3D wheel scaled to the setup's tire (width, diameter), about the wheel centre.
+                    // The part's local X is the design frame's, within a few degrees of the axle (hub
+                    // toe/camber): X stands in for "along the axle", Y and Z for "across" it.
+                    scaleX = Clamp(E.visualWidthScale, 0.2, 5.0);
+                    scaleYZ = Clamp(E.visualRadialScale, 0.3, 3.0);
+                    t = t + q.Rotate(V3((1.0 - scaleX) * wheelDesign.x, (1.0 - scaleYZ) * wheelDesign.y, (1.0 - scaleYZ) * wheelDesign.z));
                     break;
                 }
                 case 1: q = L.armQ; t = L.armT; break;
@@ -2143,7 +2207,7 @@ namespace RCBuggySim
                 }
                 default: q = Q(); t = V3(); break;
                 }
-                SetTransform(part, q, t);
+                SetTransform(part, q, t, (float)scaleX, (float)scaleYZ);
             }
         }
     };
@@ -2344,8 +2408,10 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
     for (int i = 0; i < 4; i++)
     {
         int end = i < 2 ? 0 : 1;
-        RCKin::EndGeometry e = ReadEndGeometry(g, end);
-        double width = end == 0 ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517);
+        // the setup's tire (width, diameter), not the 3D model's
+        const Components::RCBuggy* tires = ent.Has<Components::RCBuggy>() ? &ent.Get<Components::RCBuggy>() : nullptr;
+        RCKin::EndGeometry e = ReadEndGeometry(g, end, tires);
+        double width = tires ? TireWidth(*tires, end) : (end == 0 ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517));
         V3 wheel = e.wheelCenter, axle = e.axle;
         if (i % 2 == 0)
         {
@@ -2845,8 +2911,8 @@ public:
             }
             ImGui::SetItemTooltip("%s", tip);
         };
-        mm("tire radius", end == 0 ? g.wheelRadiusFront : g.wheelRadiusRear, 10.0f, 2, "Tire radius.");
-        mm("tire width", end == 0 ? g.wheelWidthFront : g.wheelWidthRear, 5.0f, 2, "Tire width.");
+        mm("model tire radius", end == 0 ? g.wheelRadiusFront : g.wheelRadiusRear, 10.0f, 2, "Radius of the tire in the imported 3D model (B5WithShocks: 42.5 front, 43.5 rear).\nThe sim rolls on the setup's tire diameter (Tires tab) and the 3D wheel is scaled to it.");
+        mm("model tire width", end == 0 ? g.wheelWidthFront : g.wheelWidthRear, 5.0f, 2, "Width of the tire in the imported 3D model (B5WithShocks: 32.5 front, 51.7 rear).\nThe sim uses the setup's tire width (Tires tab) and the 3D wheel is scaled to it.");
         if (AxisAngles(end == 0 ? g.frontAxle : g.rearAxle, 0, 1, 2, "hub camber", "hub toe",
             "The axle relative to its caster block / hub carrier, as stored (design pose):\nthe built-in camber and toe of the part. camber: - = top in. toe: + = toe in.\nThe static camber and toe of the setup above set the link lengths on top of it.", -1.0f))
             changed = changed > 1 ? changed : 1;
@@ -2964,8 +3030,15 @@ public:
             { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom },
             { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom },
         };
-        const double wheelRadius[2] = { RCBuggySim::Pos(g.wheelRadiusFront, 0.0425), RCBuggySim::Pos(g.wheelRadiusRear, 0.0434) };
-        const double wheelWidth[2] = { RCBuggySim::Pos(g.wheelWidthFront, 0.0325), RCBuggySim::Pos(g.wheelWidthRear, 0.0517) };
+        // the setup's tire (width, diameter), not the 3D model's
+        double wheelRadius[2] = { RCBuggySim::Pos(g.wheelRadiusFront, 0.0425), RCBuggySim::Pos(g.wheelRadiusRear, 0.0434) };
+        double wheelWidth[2] = { RCBuggySim::Pos(g.wheelWidthFront, 0.0325), RCBuggySim::Pos(g.wheelWidthRear, 0.0517) };
+        if (car.Has<Components::RCBuggy>())
+            for (int e = 0; e < 2; e++)
+            {
+                wheelRadius[e] = RCBuggySim::TireRadius(car.Get<Components::RCBuggy>(), e);
+                wheelWidth[e] = RCBuggySim::TireWidth(car.Get<Components::RCBuggy>(), e);
+            }
         V3 hingeDesign[2], axleDesign[2];
         for (int e = 0; e < 2; e++)
         {
@@ -4410,6 +4483,8 @@ public:
                     changed |= SliderStep("brake", s.brakeStrength, 0.0f, 1.0f, 0.01f, "%.2f");
                     ImGui::SetItemTooltip("Braking current at full brake, as a share of the current limit.\nThe trigger is proportional below it; the motor brakes the rear (2WD) only.");
                     changed |= SliderStep("reverse", s.reverseStrength, 0.0f, 1.0f, 0.05f, "%.2f");
+                    changed |= SliderStep("punch", s.escPunch, 0.0f, 0.5f, 0.01f, s.escPunch > 0 ? "%.2f s to full" : "instant");
+                    ImGui::SetItemTooltip("ESC punch: how long the throttle takes to ramp from neutral to full.\nSofter (longer) lets the weight reach the rear before the torque -- less wheelspin.\nLifting and braking are immediate.");
                     ImGui::SeparatorText("steering");
                     changed |= SliderStep("throw (EPA)", s.steeringThrow, 10.0f, 35.0f, 0.5f, "%.1f deg");
                     changed |= SliderStep("servo speed", s.servoSpeed, 0.03f, 0.2f, 0.005f, "%.3f s/60");
@@ -4419,12 +4494,22 @@ public:
                     static const float surfaces[] = { 1.0f, 0.9f, 0.8f, 0.65f, 0.5f };
                     static const char* surfaceNames[] = { "carpet (CRC black)", "astro turf", "high-grip clay", "loose dirt", "dusty / cold" };
                     changed |= Combo("surface", s.surfaceGrip, surfaces, surfaceNames, IM_ARRAYSIZE(surfaces));
-                    changed |= SliderStep("front grip", s.tireGripFront, 0.6f, 2.5f, 0.05f, "%.2f");
-                    changed |= SliderStep("rear grip", s.tireGripRear, 0.6f, 2.5f, 0.05f, "%.2f");
+                    changed |= SliderStep("front grip", s.tireGripFront, 0.6f, 3.0f, 0.05f, "%.2f");
+                    ImGui::SetItemTooltip("Peak friction at 0.15 N per mm of tread (a 21 mm front at its static load).\nLess pressure grips more: a wide rear, an unloaded inside tire.");
+                    changed |= SliderStep("rear grip", s.tireGripRear, 0.6f, 3.0f, 0.05f, "%.2f");
+                    bool sizeEdit = SliderStep("front tire width", s.tireWidthFront, 10.0f, 80.0f, 0.5f, "%.1f mm");
+                    sizeEdit |= SliderStep("rear tire width", s.tireWidthRear, 10.0f, 80.0f, 0.5f, "%.1f mm");
+                    ImGui::SetItemTooltip("Tire width: contact pressure (wider = more grip per newton), cornering stiffness\n(wider peaks at a smaller slip angle), the wheel colliders. The 3D wheel is scaled to it.");
+                    sizeEdit |= SliderStep("front diameter", s.tireDiameterFront, 50.0f, 120.0f, 0.5f, "%.1f mm");
+                    sizeEdit |= SliderStep("rear diameter", s.tireDiameterRear, 50.0f, 120.0f, 0.5f, "%.1f mm");
+                    ImGui::SetItemTooltip("Outside diameter of wheel + tire: the rolling radius (gearing, wheel torque, ride geometry).\nThe 3D wheel is scaled to it.");
+                    if (sizeEdit && car.Has<Components::State>())
+                        car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;     // tire cylinders
+                    changed |= sizeEdit;
                     changed |= SliderStep("front tire rate", s.tireRateFront, 2.0f, 15.0f, 0.5f, "%.1f N/mm");
                     changed |= SliderStep("rear tire rate", s.tireRateRear, 2.0f, 15.0f, 0.5f, "%.1f N/mm");
                     changed |= SliderStep("peak slip angle", s.tirePeakSlipAngle, 5.0f, 30.0f, 0.5f, "%.1f deg");
-                    ImGui::SetItemTooltip("Where cornering force peaks. Lower = a stiffer, more responsive tire --\nand the more static toe (3 deg at the rear) fights itself.");
+                    ImGui::SetItemTooltip("Where cornering force peaks, averaged over the car. Each end scales with\ntire rate / (width x radius): the wide rears peak earlier than the narrow fronts.\nLower = a stiffer, more responsive tire -- and the more static toe fights itself.");
                     changed |= SliderStep("peak slip ratio", s.tirePeakSlipRatio, 0.05f, 0.5f, 0.01f, "%.2f");
                     changed |= SliderStep("slide grip", s.tireSlideGrip, 0.5f, 0.99f, 0.01f, "%.2f");
                     ImGui::SetItemTooltip("Share of the peak grip a fully sliding tire keeps -- spinning, locked or sideways.\nCarpet tires barely fall off (0.9+), dirt and dust fall off more (0.7-0.8).");

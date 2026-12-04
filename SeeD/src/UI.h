@@ -9,7 +9,7 @@
 struct EditorState
 {
 #ifdef SEED_DEPLOY
-    bool show = false;              // a deployed game starts with the editor hidden (Tab still toggles it)
+    bool show = false;              // a deployed game starts with the editor hidden (F1 still toggles it)
 #else
     bool show = true;
 #endif
@@ -40,6 +40,7 @@ public:
         isOpen = false;
     }
     virtual void Update() = 0;
+    virtual void Background() {}    // every frame, open or not, editor shown or not
     virtual bool KeyEvent() { return false; } // return true if the event is consumed, false if it should be passed to the next window
 
     // static load save status
@@ -47,8 +48,11 @@ public:
     static std::vector<EditorWindow*> guiWindows;
     static void UpdateWindows()
     {
-        if (ios.keys.pressed[VK_TAB])
+        if (ios.keys.pressed[VK_F1])
             editorState.show = !editorState.show;
+
+        for (uint i = 0; i < guiWindows.size(); i++)
+            guiWindows[i]->Background();
 
         if (editorState.show)
         {
@@ -147,7 +151,7 @@ namespace GameStyle
 }
 
 // In-game UI (HUD), as opposed to EditorWindow tools: own list, own update loop, own style. Not in
-// the View menu, not in the project's UI layout, not hidden by TAB, only drawn while playing.
+// the View menu, not in the project's UI layout, not hidden by F1, only drawn while playing.
 // Engine schedules GameWindow::UpdateWindows BEFORE EditorWindow::UpdateWindows -- game frame and
 // HUD first, editor on top -- and the windows never take the front, so the editor stays above.
 // Owned by whatever drives them (a system registers its window in On and removes it in Off).

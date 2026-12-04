@@ -751,7 +751,11 @@ public:
             return false;
         }
 
-    private:
+        // Release() runs these at once AND DeferredRelease runs them again just before the free:
+        // until then the entity is still in the world, and a system that touches it later in the
+        // same frame re-registers it (a spinning wheel is dirty every frame -> the renderer's
+        // AddOrUpdate put a released Load-visual mesh back in the instance list, drawn forever).
+        // Every callback must therefore be idempotent (find, erase if present).
         void CallRemoveCallbacks()
         {
             Components::Mask mask = GetMask();
@@ -1570,7 +1574,10 @@ public:
         ZoneScoped;
         for (Entity& ent : deferredRelease)
             if (entitySlots[ent.id].pool != poolInvalid && entitySlots[ent.id].rev == ent.rev) // released twice in the frame
+            {
+                ent.CallRemoveCallbacks();      // again: see CallRemoveCallbacks
                 FreeEntity(ent.id);
+            }
         deferredRelease.clear();
     }
 
@@ -1885,6 +1892,12 @@ namespace Systems
         float3 chaseLookAtVelocity = float3(0);
         uint chaseEntity = chaseCameraNoTarget;   // what the rig is locked onto, to know when to snap
         Components::FollowCamera::Mode chaseMode = Components::FollowCamera::Mode::follow;
+        // The driver's spot: where the camera stood when it last left targetOnly (or when a follow
+        // rig first locked on), put back when targetOnly comes again -- so follow and back returns
+        // to a plausible driver point of view instead of leaving the camera wherever the chase did.
+        // Runtime only for now; gym-authored driver stands could feed it later.
+        float3 driverSpot = float3(0);
+        bool hasDriverSpot = false;
         float3 chaseCarPosition = float3(0);      // the followed car's origin this frame, for the zoom
         // FollowCamera::fovByDistance overwrites Camera::fovY while it drives it; the authored value
         // is kept here and put back the frame it stops, so the zoom never sticks to the free camera.
@@ -1955,6 +1968,13 @@ namespace Systems
             {
                 chaseEntity = packed;
                 chaseMode = mode;
+                if (mode != Components::FollowCamera::Mode::targetOnly && !hasDriverSpot)
+                {
+                    driverSpot = trans.position;     // the free camera's place: the best guess there is
+                    hasDriverSpot = true;
+                }
+                else if (mode == Components::FollowCamera::Mode::targetOnly && hasDriverSpot)
+                    trans.position = driverSpot;
                 chasePosition = mode == Components::FollowCamera::Mode::targetOnly ? trans.position : desiredPosition;
                 chaseLookAt = desiredLookAt;
                 chasePositionVelocity = float3(0);
@@ -1967,6 +1987,13 @@ namespace Systems
                 // teleporting it. cameraOnly freezes the aim on the point it had at this instant.
                 if (chaseMode != mode)
                 {
+                    if (chaseMode == Components::FollowCamera::Mode::targetOnly)
+                    {
+                        driverSpot = trans.position;
+                        hasDriverSpot = true;
+                    }
+                    else if (mode == Components::FollowCamera::Mode::targetOnly && hasDriverSpot)
+                        trans.position = driverSpot;    // a cut back to the driver's spot
                     chaseMode = mode;
                     chasePosition = trans.position;
                     chasePositionVelocity = float3(0);

@@ -225,6 +225,8 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\IO.h" />
     <ClInclude Include="src\Loading.h" />
     <ClInclude Include="src\LapTimer.h" />
+    <ClInclude Include="src\CarHud.h" />
+    <ClInclude Include="src\GameMenu.h" />
     <ClInclude Include="src\Physic.h" />
     <ClInclude Include="src\RCBuggy.h" />
     <ClInclude Include="src\RCTestBench.h" />

@@ -38,6 +38,8 @@ public:
         if (options.playerSystem) world.Register(player);
         world.Register(driver);
         world.Register(lapTimer);      // after driver: it runsAfter it
+        GameWindow::Register(&carHud);
+        GameWindow::Register(&gameMenu);
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear
@@ -172,6 +174,8 @@ public:
     {
         if (calibration.Finished())
             return false; // every [calibration] capture is written; quit
+        if (engineState.quitRequested)
+            return false; // the game menu's Exit button (GameMenu.h)
 
         bool consumed = false;
         for (auto& window : EditorWindow::guiWindows)

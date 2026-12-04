@@ -315,9 +315,10 @@ void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThre
         StructuredBuffer<HLSL::Material> coneMaterials = ResourceDescriptorHeap[commonResourcesIndices.materialsHeapIndex];
         bool doubleSided = (coneMaterials[instance.materialIndex].flags & HLSL::MaterialFlagDoubleSided) != 0;
         float3x3 rotation = (float3x3)worldMatrix;
-        if (!doubleSided && determinant(rotation) > 0)
+        // a non-uniform scale bends the cone (its axis AND its angle): no cone test then
+        if (!doubleSided && determinant(rotation) > 0 && MatrixAnisotropy(rotation) < 1.001f)
         {
-            float3 coneAxis = normalize(mul(rotation, meshlet.cone.xyz)); // assume uniform scaling
+            float3 coneAxis = normalize(mul(rotation, meshlet.cone.xyz));
             float3 toCenter = meshletCenter - camera.worldPos.xyz;
             culled = dot(toCenter, coneAxis) >= meshlet.cone.w * length(toCenter) + meshletRadius;
         }
