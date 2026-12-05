@@ -9,9 +9,8 @@ cbuffer CustomGBufferResolve : register(b3)
 #include "binding.hlsl"
 #include "common.hlsl"
 
-// Material resolve of the visibility buffer, dispatched by GBuffers::Render right after the draws:
-// once per pixel, resolves the full OpenPBR surface the pixel sees and writes what the screen-space
-// passes need from it (GetGBufferCameraData reads the normal) and DLSS-RR's guides:
+// Material resolve of the visibility buffer into DLSS-RR's guides, dispatched by DLSS::Render right
+// before the evaluate (only with ray reconstruction; nothing else reads these targets):
 //   albedo          the directional albedo of the diffuse-like lobes (diffuse, fuzz) toward the camera
 //   specularAlbedo  the same for the reflection lobes (coat, metal, specular, transmission)
 //   normal          shading normal, a = specular roughness (DLSS-RR packed roughness mode)

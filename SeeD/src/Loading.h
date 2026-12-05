@@ -2565,8 +2565,13 @@ public :
         if (shader != nullptr)
         {
             CreateRootSignature(shader, pResults);
-            CreateCommandSignature(shader);
-            CreateRTShaderLibrary(shader, pResults);
+            // a non-RT device can't create RT state objects nor DispatchRays command signatures: the
+            // library still compiles (shader stats, errors), it is just never bound (albedo fallback)
+            if (shader->type != Shader::Type::Raytracing || gpu.features.raytracing)
+            {
+                CreateCommandSignature(shader);
+                CreateRTShaderLibrary(shader, pResults);
+            }
         }
 
         ReflectionStats refl{};

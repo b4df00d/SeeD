@@ -250,9 +250,10 @@ void PathTraceRays()
 
                 s = GetPrimarySurface(pixel);
 
-                // == GBufferCameraData::offsetedWorldPos (s.normal is the same gbuffer normal as cd.worldNorm)
+                // == GBufferCameraData::offsetedWorldPos (s.geometricNormal is the visibility normal its
+                // worldNorm holds): lighting.hlsl's spatial reuse rebuilds this origin for its neighbours
                 float viewDist = ray.TMax;
-                hitPos = ray.Origin + ray.Direction * viewDist - ray.Direction * 0.002 * viewDist + s.normal * 0.002 * viewDist;
+                hitPos = ray.Origin + ray.Direction * viewDist - ray.Direction * 0.002 * viewDist + s.geometricNormal * 0.002 * viewDist;
                 ray.TMax = TRACING_DISTANCE;
 
                 primaryRoughtness = s.specular_roughness;
@@ -644,10 +645,10 @@ void PathTraceRays()
     // Direction sampled at bounce 0 (specularGuideDir); only the origin is rebuilt here.
     if (specularHitTCount == 0 && (specularGuideDir & 0x80000000u))
     {
-        GBufferCameraData cd = GetGBufferCameraData(pixel);
+        GBufferCameraData cd = GetGBufferCameraData(pixel, true);
         RayDesc ray;
         ray.Direction = normalize(i_octahedral_32(specularGuideDir & 0x3FFFFFFFu, 15));
-        // offset along the gbuffer normal (bounce 0 used the triangle normal, close enough for a guide)
+        // offset along the vertex normal (bounce 0 used the triangle normal, close enough for a guide)
         ray.Origin = OffsetRay(cd.offsetedWorldPos, cd.worldNorm);
         ray.TMin = 0.01f;
         ray.TMax = TRACING_DISTANCE;

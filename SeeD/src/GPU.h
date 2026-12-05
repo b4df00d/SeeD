@@ -878,6 +878,13 @@ public:
         bool gpuUploadHeap : 1;
     };
     Features features{};
+    // -noRT on the command line (Main.cpp): behave as a GPU without raytracing, to test the fallback.
+    // features.raytracing = the device can AND the renderer uses it: MainView::On clears it when the
+    // albedo fallback is chosen (no DLSS), so no BLAS / RT pipeline is ever built for nothing.
+    bool forceNoRaytracing = false;
+    // -noDLSS on the command line: skip NGX init, as on a non-NVIDIA GPU (DLSS::CreateDLSS)
+    bool forceNoDLSS = false;
+    bool isNvidia = false; // the adapter CreateDevice picked (DLSS needs it)
     // Highest HLSL shader model the device accepts (capped at 6_9), e.g. 0x69. Shader profiles
     // written as "xx_6_9" are rewritten to this before compiling.
     int shaderModel = 0x66;
@@ -985,29 +992,41 @@ public:
 #endif
         CreateDXGIFactory2(debugFlags, IID_PPV_ARGS(&dxgiFactory));
 
-        int adapterIndex = 0;
+        // NVIDIA first (DLSS + the RT path), then any other hardware adapter, which runs the
+        // albedo-only fallback (MainView::albedoFallback). 12_0 is the floor: 12_2 would demand
+        // DXR 1.1 and so rule out exactly the GPUs the fallback is for.
         bool adapterFound = false;
         DXGI_ADAPTER_DESC2 desc;
-        while (dxgiFactory->EnumAdapters1(adapterIndex, (IDXGIAdapter1**)&adapter) != DXGI_ERROR_NOT_FOUND)
+        for (int pass = 0; pass < 2 && !adapterFound; pass++)
         {
-            adapterIndex++;
-            adapter->GetDesc2(&desc);
-
-            if (String(WCharToString(desc.Description)).find("NVIDIA") == -1) continue;
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-
-            hr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_2, _uuidof(ID3D12Device14), nullptr);
-            if (SUCCEEDED(hr))
+            int adapterIndex = 0;
+            while (dxgiFactory->EnumAdapters1(adapterIndex, (IDXGIAdapter1**)&adapter) != DXGI_ERROR_NOT_FOUND)
             {
-                adapterFound = true;
-                break;
+                adapterIndex++;
+                adapter->GetDesc2(&desc);
+
+                bool isNvidia = String(WCharToString(desc.Description)).find("NVIDIA") != String::npos;
+                if (pass == 0 && !isNvidia) { adapter->Release(); continue; }
+                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) { adapter->Release(); continue; }
+
+                hr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, _uuidof(ID3D12Device14), nullptr);
+                if (SUCCEEDED(hr))
+                {
+                    adapterFound = true;
+                    break;
+                }
+                adapter->Release();
             }
         }
         if (!adapterFound)
         {
+            IOs::Log("No D3D12 (feature level 12_0) hardware adapter found");
+            adapter = nullptr;
             return;
         }
-        hr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(&device));
+        isNvidia = desc.VendorId == 0x10DE;
+        IOs::Log("GPU: {}", WCharToString(desc.Description));
+        hr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
         if (FAILED(hr))
         {
             GPU::PrintDeviceRemovedReason(hr);
@@ -1062,8 +1081,12 @@ public:
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 featureData5 = {};
         device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &featureData5, sizeof(featureData5));
-        features.raytracing = (featureData5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0);
-        features.raytracingTier12 = (featureData5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2);
+        features.raytracing = (featureData5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0) && !forceNoRaytracing;
+        features.raytracingTier12 = (featureData5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2) && features.raytracing;
+        if (!features.raytracing)
+            IOs::Log("Raytracing {}: no BLAS/TLAS/RT pipelines, the main view renders the albedo-only fallback", forceNoRaytracing ? "disabled (-noRT)" : "not supported");
+        if (!features.meshShader)
+            IOs::Log("Mesh shaders not supported: the GBuffer can't be drawn on this GPU");
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS22 featureData22 = {};
         device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS22, &featureData22, sizeof(featureData22));
@@ -3385,8 +3408,6 @@ struct MeshStorage
         indices.CreateBuffer<unsigned int>(indexMaxCount, "indices");
         indicesAllocatedCount = indexMaxCount;
 
-        scratchBLAS.CreateBuffer(maxScratchSizeInBytes, 4, false, "RayTracingScratch", D3D12_RESOURCE_STATE_COMMON);
-
         float4x4 iden = float4x4::identity();
         identityMatrix.Add(iden);
         identityMatrix.Upload();
@@ -3399,6 +3420,16 @@ struct MeshStorage
     {
         allMeshes.clear();
         overrideFreeListBySource.clear();
+    }
+
+    // The AS build scratch, created by the first BLAS/TLAS build: never allocated when nothing is
+    // raytraced (non-RT GPU, albedo fallback)
+    std::mutex scratchLock;
+    void EnsureScratch()
+    {
+        std::lock_guard<std::mutex> guard(scratchLock);
+        if (scratchBLAS.GetResource() == nullptr)
+            scratchBLAS.CreateBuffer(maxScratchSizeInBytes, 4, false, "RayTracingScratch", D3D12_RESOURCE_STATE_COMMON);
     }
 
     void EnsureBufferCapacity(Resource& resource, uint& allocatedCount, uint requiredCount, uint elementStride, const String& bufferName, CommandBuffer& commandBuffer)
@@ -3553,6 +3584,10 @@ struct MeshStorage
     {
         ZoneScoped;
 
+        if (!gpu.features.raytracing)
+            return; // no BLAS on a non-RT GPU: Mesh::BLAS stays empty (instance BLAS VAs are 0)
+        EnsureScratch(); // before the lock: the OMM build below uses it too
+
         lock.lock();
 
         // TODO : since BuildOMMArray and BuildBLAS are called just once, put all code in LoadBLAS and remove BuildOMMArray and BuildBLAS functions
@@ -3639,6 +3674,9 @@ struct MeshStorage
 
     void BuildBLAS(Mesh& mesh, uint lodIndex, Resource& blas, UINT64& scratchOffset, CommandBuffer& commandBuffer, bool allowInPlaceRebuild = false)
     {
+        if (!gpu.features.raytracing)
+            return;
+        EnsureScratch();
         seedAssert(mesh.LODs[lodIndex].indexCount > 0);
 
         bool isOpaque = false;

@@ -18,7 +18,7 @@ struct RenderSettings
 
     // ray tracing, copied into HLSL::RTParameters every frame (View::SetupRayTracingContextParams)
     uint maxFrameFilteringCount = 1;
-    float spacialRadius = 64.0f;
+    float spacialRadius = 0.0f; // spatial ReSTIR off by default: not properly tested yet (> 0 enables it)
     uint spacialSampleCount = 16;
     float reservoirRandBias = 0.0f;
     float reservoirSpacialRandBias = 0.2f;
@@ -617,25 +617,48 @@ struct RayTracingContext
     }
 };
 
+// Every pass's submission, in On() order (= GPU submission order per queue), drained as the passes
+// finish recording.
+// End-of-frame join: the frame's last GRAPHICS submission (the editor, Renderer::endOfLastFrame) first
+// waits on the frame's last COMPUTE submission. The compute queue runs in submission order, so the
+// CPU's single wait on the graphics end of frame (Renderer::WaitFrame) then covers every compute
+// pass too -- whether or not some graphics pass happens to wait on it. Without it, a compute pass
+// nothing waited on could still run when CommandBuffer::Open Reset its allocator two frames later
+// (device hung, seen with skyAtmosphere in the albedo fallback). Consequence: no compute work may
+// overlap the next frame's graphics.
 struct SubmissionList
 {
-    std::vector<std::function<void()>> execute; // submission action per slot, in order
+    struct Slot
+    {
+        std::function<void()> execute;
+        PerFrame<CommandBuffer>* commandBuffer; // its queue tells graphics from compute
+    };
+    std::vector<Slot> slots;                    // submission action per slot, in order
     std::vector<bool> ready;                    // guarded by mutex
     size_t cursor = 0;
+    int lastGraphic = -1;                       // slot that joins the compute queue
+    int lastCompute = -1;
     std::mutex mutex;
 
     void Clear() // before each (re)build of the views
     {
         std::lock_guard lk(mutex);
-        execute.clear();
+        slots.clear();
         ready.clear();
         cursor = 0;
+        lastGraphic = lastCompute = -1;
     }
-    int Register(std::function<void()> fn) // at view (re)build, returns the slot index
+    int Register(std::function<void()> fn, PerFrame<CommandBuffer>* commandBuffer) // at view (re)build, returns the slot index
     {
-        execute.push_back(std::move(fn));
+        int index = (int)slots.size();
+        slots.push_back({ std::move(fn), commandBuffer });
         ready.push_back(false);
-        return (int)execute.size() - 1;
+        ID3D12CommandQueue* queue = commandBuffer->Get(0).queue;
+        if (queue == gpu.graphicQueue)
+            lastGraphic = index;
+        else if (queue == gpu.computeQueue)
+            lastCompute = index;
+        return index;
     }
     void Reset() // once per frame, before any drain
     {
@@ -647,14 +670,27 @@ struct SubmissionList
     {
         std::lock_guard lk(mutex);
         ready[index] = true;
-        while (cursor < execute.size() && ready[cursor])
-            execute[cursor++]();
+        while (cursor < slots.size() && ready[cursor])
+            Submit(cursor++);
     }
     void DrainRemaining() // final safety net
     {
         std::lock_guard lk(mutex);
-        while (cursor < execute.size() && ready[cursor])
-            execute[cursor++]();
+        while (cursor < slots.size() && ready[cursor])
+            Submit(cursor++);
+    }
+
+private:
+    void Submit(size_t index) // under mutex
+    {
+        if ((int)index == lastGraphic && lastCompute >= 0)
+        {
+            // a compute pass registered after every graphics one would escape the join
+            seedAssert(lastCompute < lastGraphic);
+            // the compute slot was submitted (and signalled) before this one: list order
+            slots[index].commandBuffer->Get().WaitFor(slots[lastCompute].commandBuffer->Get());
+        }
+        slots[index].execute();
     }
 };
 
@@ -665,6 +701,9 @@ public:
     uint2 renderResolution;
     uint2 displayResolution;
     HLSL::Upscaling upscaling;
+    // No raytracing or no DLSS on this GPU: the RT passes are neither created nor scheduled,
+    // LightingFallback draws the material base color instead (set once by MainView::On)
+    bool albedoFallback = false;
     bool hasValidCamera = false;
     ViewWorld viewWorld;
     RayTracingContext raytracingContext;
@@ -693,14 +732,16 @@ public:
         atmosphere.skyViewLUT = HLSL::invalidUINT;
         atmosphere.aerialPerspectiveLUT = HLSL::invalidUINT;
         viewWorld.On();
-        raytracingContext.On(renderResolution);
+        if (!albedoFallback) // no TLAS, reservoirs, SHARC... on the albedo-only path
+            raytracingContext.On(renderResolution);
         viewContext.On();
         editorContext.On();
     }
     virtual void Off()
     {
         viewWorld.Off();
-        raytracingContext.Off();
+        if (!albedoFallback)
+            raytracingContext.Off();
         viewContext.Off();
         editorContext.Off();
 
@@ -712,6 +753,20 @@ public:
     {
         UINT64 hash = std::hash<std::string>{}(name);
         return resources[hash].resource;
+    }
+
+    // The overdraw heatmap's per-pixel counter (debug only): GBuffers / GPUDebug declare it without
+    // creating it, it is created the first frame the heatmap is shown and freed with the view (a
+    // resolution change rebuilds the view). nullptr while it doesn't exist, or without GBuffers.
+    Resource* OverdrawTarget(bool create)
+    {
+        auto it = resources.find(std::hash<std::string>{}("overdraw"));
+        if (it == resources.end())
+            return nullptr;
+        Resource& overdraw = it->second.resource;
+        if (overdraw.GetResource() == nullptr && create)
+            overdraw.CreateRenderTarget(renderResolution, DXGI_FORMAT_R32_UINT, "overdraw"); // created in COMMON
+        return overdraw.GetResource() != nullptr ? &overdraw : nullptr;
     }
     
     HLSL::CommonResourcesIndices SetupCommonResourcesParams()
@@ -770,12 +825,16 @@ public:
         viewContextParams.meshletsCounterIndex = viewContext.meshletsCounter.GetResource().uav.offset;
         viewContextParams.shaderBucketOffsetsIndex = viewWorld.shaderBucketOffsets.Get().gpuData.srv.offset;
         viewContextParams.shaderBucketCount = (uint)viewWorld.shaderBuckets.size();
-        viewContextParams.albedoIndex = GetRegisteredResource("albedo").srv.offset;
-        viewContextParams.visibilityIndex = GetRegisteredResource("visibility").srv.offset; // read-only Texture2D<uint2>: gbufferResolve.hlsl, the path tracer's primary hit, selection.hlsl, debugBuffers.hlsl
-        viewContextParams.normalIndex = GetRegisteredResource("normal").srv.offset;
-        viewContextParams.normalUAVIndex = GetRegisteredResource("normal").uav.offset;
+        viewContextParams.visibilityIndex = GetRegisteredResource("visibility").srv.offset; // read-only Texture2D<uint2>: every screen pass resolves its surface from it (common.hlsl GetVisibilityHit)
         viewContextParams.motionIndex = GetRegisteredResource("motion").srv.offset;
-        viewContextParams.overdrawIndex = GetRegisteredResource("overdraw").uav.offset;
+#ifdef SEED_DEPLOY
+        Resource* overdrawTarget = nullptr;
+#else
+        // created here, the first frame the heatmap is asked for: SetupEditorParams (after this) only
+        // sets EditorDebugOverdraw once it exists
+        Resource* overdrawTarget = OverdrawTarget(options.debugDraw == Options::DebugDraw::overdraw);
+#endif
+        viewContextParams.overdrawIndex = overdrawTarget ? overdrawTarget->uav.offset : HLSL::invalidUINT;
         viewContextParams.depthIndex = GetRegisteredResource("depth").srv.offset;
         viewContextParams.reverseZ = true;
         viewContextParams.HZB = GetRegisteredResource("depthDownSample").srv.offset;
@@ -798,6 +857,8 @@ public:
         viewContext.jitterIndex = viewContextParams.frameNumber % jitterPhases;
         // +1: Halton index 0 is (0,0), skip it so the sequence is the usual one starting at (0.5, 0.333)
         viewContext.jitterPixel = float2(ViewContext::Halton(viewContext.jitterIndex + 1, 2), ViewContext::Halton(viewContext.jitterIndex + 1, 3)) - float2(0.5f, 0.5f);
+        if (upscaling == HLSL::Upscaling::none) // nothing resolves it temporally (albedo fallback): a still image
+            viewContext.jitterPixel = float2(0.0f, 0.0f);
         float2 jit = pixelToNDC(viewContext.jitterPixel);
         viewContextParams.jitter = float4(jit.x, jit.y, previousJit.x, previousJit.y);
         viewContextParams.atmosphere = atmosphere;
@@ -831,8 +892,8 @@ public:
         rayTracingContextParams.previousgiReservoirIndex = raytracingContext.giReservoir.GetPrevious().uav.offset;
         rayTracingContextParams.lightedIndex = GetRegisteredResource("lighted").uav.offset;
         rayTracingContextParams.specularHitDistanceIndex = GetRegisteredResource("specularHitDistance").uav.offset;
-        rayTracingContextParams.instancesRaytracingHeapIndex = raytracingContext.instancesRayTracing.GetResource().uav.offset;
-        rayTracingContextParams.instancesRaytracingCountHeapIndex = raytracingContext.instancesRayTracingCount.GetResource().uav.offset;
+        rayTracingContextParams.instancesRaytracingHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracing.GetResource().uav.offset;
+        rayTracingContextParams.instancesRaytracingCountHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracingCount.GetResource().uav.offset;
 
         // A cleared world invalidates the GI caches (SHARC grid keyed by position, ReSTIR reservoirs by
         // pixel). Reset for a few frames: the old scene can still be in the TLAS and in frames in flight
@@ -852,6 +913,9 @@ public:
     {
         HLSL::EditorContext editorContextParams;
 
+#ifdef SEED_DEPLOY
+        editorContextParams.debugFlags = 0; // no debug passes in a deployed game (MainView::On)
+#else
         editorContextParams.debugFlags =
             (options.debugMode == Options::DebugMode::ray ? HLSL::EditorDebugRays : 0)
             | (options.debugMode == Options::DebugMode::boundingSphere ? HLSL::EditorDebugBoundingVolumes : 0)
@@ -864,8 +928,9 @@ public:
             | (options.debugDraw == Options::DebugDraw::GIBounces ? HLSL::EditorDebugGIBounces : 0)
             | (options.debugDraw == Options::DebugDraw::GIAlbedo ? HLSL::EditorDebugGIAlbedo : 0)
             | (options.debugDraw == Options::DebugDraw::GINormals ? HLSL::EditorDebugGINormals : 0)
-            | (options.debugDraw == Options::DebugDraw::overdraw ? HLSL::EditorDebugOverdraw : 0)
+            | (options.debugDraw == Options::DebugDraw::overdraw && OverdrawTarget(false) ? HLSL::EditorDebugOverdraw : 0)
             | (options.debugDraw == Options::DebugDraw::hazeMap ? HLSL::EditorDebugHazeMap : 0);
+#endif
         editorContextParams.debugBufferHeapIndex = editorContext.indirectDebugBuffer.GetResource().uav.offset;
         editorContextParams.debugVerticesHeapIndex = editorContext.indirectDebugVertices.GetResource().uav.offset;
         editorContextParams.debugVerticesCountHeapIndex = editorContext.indirectDebugVerticesCount.GetResource().uav.offset;
@@ -1009,7 +1074,7 @@ public:
         for (ViewResource* resource : viewResources)
             resource->Register(view);
 
-        submitIndex = view->submissions->Register([this] { this->Execute(); });
+        submitIndex = view->submissions->Register([this] { this->Execute(); }, &commandBuffer);
     }
 
     virtual void Off()
@@ -1236,6 +1301,7 @@ public:
         uint scratchSizeInBytes = ROUND_UP(info.ScratchDataSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         uint resultSizeInBytes = ROUND_UP(info.ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         // this build borrows MeshStorage's scratchBLAS at offset 0, like the BLAS ones
+        assetLibrary.meshStorage.EnsureScratch();
         if (tlasSlot == UINT32_MAX)
             tlasSlot = assetLibrary.meshStorage.NextTLASSlot();
         assetLibrary.meshStorage.RecordASBuild(MeshStorage::AS_TLAS, tlasSlot, scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes, instanceCount);
@@ -1528,20 +1594,18 @@ public:
 class GBuffers : public Pass
 {
     // Visibility buffer: the draws only write visibility (which triangle, common.hlsl PackVisibility)
-    // and motion. albedo / specularAlbedo / normal are written afterwards by the material resolve
-    // (gbufferResolve.hlsl): they are DLSS-RR's guides plus the normal GetGBufferCameraData reads.
+    // and motion. Every screen pass resolves what it needs from it (GetVisibilityHit / GetPrimarySurface,
+    // GetGBufferCameraData(pixel, true) for the vertex normal); DLSS-RR's guides (albedo,
+    // specularAlbedo, normal) are owned and resolved by the DLSS pass, right before it evaluates.
     ViewResource visibility{ this, "visibility", ViewTexture::RenderTarget(DXGI_FORMAT_R32G32_UINT) };
-    ViewResource albedo{ this, "albedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
-    ViewResource specularAlbedo{ this, "specularAlbedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
-    ViewResource normal{ this, "normal", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // a = roughness (DLSS-RR packed mode)
     ViewResource depth{ this, "depth" };
-    // R32G32_FLOAT, not R16G16: the GBuffer PSO takes its render target formats from the pixel
-    // shader's reflection (Loading.h), which can only say R32G32_FLOAT for a float2 -- a PSO / RTV
-    // format mismatch is undefined, and lost every motion vector once visibility (an integer
-    // target) took slot 0.
-    ViewResource motion{ this, "motion", ViewTexture::RenderTarget(DXGI_FORMAT_R32G32_FLOAT) };
-    ViewResource overdraw{ this, "overdraw", ViewTexture::RenderTarget(DXGI_FORMAT_R32_UINT) }; // per-pixel atomic counter for the overdraw heatmap
-    Components::Handle<Components::Shader> resolveShader;
+    // R16G16_FLOAT (DLSS / DLSS-RR accept it; uv-space values keep ~3 significant digits, ~0.5 px at
+    // half a screen of motion). The PSO format comes from the `// DXGI_FORMAT_R16G16_FLOAT` declared
+    // on meshCommon.hlsli's SV_Target1 (Loading.h ParseDeclaredTarget): reflection alone would say
+    // R32G32_FLOAT for a float2, and a PSO / RTV format mismatch is undefined (it once lost every
+    // motion vector). Change both together.
+    ViewResource motion{ this, "motion", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16_FLOAT) };
+    ViewResource overdraw{ this, "overdraw" }; // per-pixel atomic counter for the overdraw heatmap, created on demand (View::OverdrawTarget)
 
     // Surface haze maps (structs.hlsl HazeLayer, hazeMap.hlsl), one set per active haze layer: the
     // GBuffer pixel shaders splat into splat, Render resolves it into maps[frame % 2] after the draws,
@@ -1644,27 +1708,14 @@ public:
         hazeClearSplatShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|ClearSplat");
         hazeClearShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|Clear");
         hazeActiveMask = 0;
-        resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\gbufferResolve.hlsl|Resolve");
 
         Open();
-        albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         visibility.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        commandBuffer.Get().cmd->DiscardResource(albedo.Get().GetResource(), nullptr);
-        commandBuffer.Get().cmd->DiscardResource(specularAlbedo.Get().GetResource(), nullptr);
-        commandBuffer.Get().cmd->DiscardResource(normal.Get().GetResource(), nullptr);
         commandBuffer.Get().cmd->DiscardResource(visibility.Get().GetResource(), nullptr);
         commandBuffer.Get().cmd->DiscardResource(motion.Get().GetResource(), nullptr);
-        commandBuffer.Get().cmd->DiscardResource(overdraw.Get().GetResource(), nullptr);
-        albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
-        specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
-        normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         visibility.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
-        overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         Close();
         ExecuteNow();
     }
@@ -1684,7 +1735,9 @@ public:
         visibility.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-        bool overdrawEnabled = options.debugDraw == Options::DebugDraw::overdraw;
+        // the flag, not options: it is only set once the target exists (SetupEditorParams), and it is
+        // what the pixel shaders test before writing the counter
+        bool overdrawEnabled = (view->editorContext.editorContext.debugFlags & HLSL::EditorDebugOverdraw) != 0;
         if (overdrawEnabled)
         {
             float clearOverdraw[4] = { 0, 0, 0, 0 };
@@ -1765,24 +1818,6 @@ public:
             overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON);
-
-        // Material resolve: one OpenPBR evaluation per pixel from the visibility buffer -> the DLSS-RR
-        // guides + normal. visibility and depth are read from COMMON (implicit promotion to SRV).
-        {
-            GPUMarker marker(commandBuffer.Get(), "gBufferResolve");
-            albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-            Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
-            uint targets[512 / sizeof(uint)] = { albedo.Get().uav.offset, specularAlbedo.Get().uav.offset, normal.Get().uav.offset }; // PushConstantBuffer copies a full 512-byte stride
-            commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(targets));
-            commandBuffer->cmd->Dispatch(resolve.DispatchX(view->renderResolution.x), resolve.DispatchY(view->renderResolution.y), 1);
-
-            albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-            specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-            normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        }
 
         // Haze map resolve per layer: this frame's splats (blurred) + last frame's map -> this frame's
         // map, then the splats are cleared (after a barrier: the blur reads neighbouring splats)
@@ -1894,9 +1929,7 @@ class Lighting : public Pass
 {
     ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
     ViewResource specularHitDistance{ this, "specularHitDistance", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
-    ViewResource albedo{ this, "albedo" };
     ViewResource depth{ this, "depth" };
-    ViewResource normal{ this, "normal" };
     Components::Handle<Components::Shader> rayDispatchShader;
     Components::Handle<Components::Shader> applyLightingShader;
 
@@ -1946,12 +1979,7 @@ public:
         profiler.EndProfile(commandBuffer.Get());
         profiler.StartProfile(commandBuffer.Get(), "lightingApply");
 
-        // Lighting (+ spacial ResTIR). Also packs roughness into normal.a for DLSS-RR
-        // (lighting.hlsl:284-285, RWTexture2D write) -- GBuffers::Render leaves normal in COMMON
-        // (its own SRV consumers rely on implicit promotion, fine), but a UAV write always needs an
-        // explicit transition regardless of creation flags.
-        normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
+        // Lighting (+ spacial ResTIR)
         Shader& applyLighting = *assetLibrary.Get<Shader>(applyLightingShader.Get().id, true);
         commandBuffer->SetRaytracing(applyLighting, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters));
         drd = applyLighting.GetRTDesc();
@@ -1963,7 +1991,6 @@ public:
         }
 
         lighted.Get().Barrier(commandBuffer.Get());
-        normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
         Close();
@@ -2053,7 +2080,7 @@ public:
             // reads depth as SRV -- by this point in the frame Lighting::Render has already put it
             // back in DEPTH_WRITE for next frame's zPrepass, so it needs its own bracket here too.
             depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            bool overdrawDebug = options.debugDraw == Options::DebugDraw::overdraw;
+            bool overdrawDebug = (view->editorContext.editorContext.debugFlags & HLSL::EditorDebugOverdraw) != 0;
             if (overdrawDebug)
                 overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -2095,6 +2122,54 @@ public:
 
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
+
+        Close();
+    }
+};
+
+// Lighting replacement for GPUs without raytracing or DLSS (View::albedoFallback): the material base
+// color, resolved in float from the visibility buffer, into lighted (albedoFallback.hlsl). PostProcess
+// (albedoOnly) only sRGB-encodes it: no TAA, no upscale.
+class LightingFallback : public Pass
+{
+    ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
+    ViewResource depth{ this, "depth" };
+    Components::Handle<Components::Shader> albedoFallbackShader;
+
+public:
+    void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
+    {
+        Pass::On(view, queue, _name, _dependency, _dependency2);
+        ZoneScoped;
+        albedoFallbackShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\albedoFallback.hlsl|AlbedoToLighted");
+
+        // lighted lives in UNORDERED_ACCESS, as with Lighting
+        Open();
+        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Close();
+        ExecuteNow();
+    }
+    void Render(View* view) override
+    {
+        ZoneScoped;
+        Open();
+
+        HLSL::TAAParameters params = {};
+        params.lightedIndex = lighted.Get().uav.offset;
+
+        // GetVisibilityHit reads depth as an SRV; ends in DEPTH_WRITE like Lighting (next zPrepass)
+        depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        Shader& fallback = *assetLibrary.Get<Shader>(albedoFallbackShader.Get().id, true);
+        commandBuffer->SetCompute(fallback,
+            constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices),
+            constantBuffer.PushConstantBuffer(&view->viewContext.viewContext),
+            constantBuffer.PushConstantBuffer(&view->editorContext.editorContext),
+            constantBuffer.PushConstantBuffer(&params));
+        commandBuffer->cmd->Dispatch(fallback.DispatchX(view->renderResolution.x), fallback.DispatchY(view->renderResolution.y), 1);
+
+        lighted.Get().Barrier(commandBuffer.Get());
+        depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
         Close();
     }
@@ -2672,8 +2747,6 @@ public:
 class PostProcessHalfRes : public Pass
 {
     ViewResource lighted{ this, "lighted" };
-    ViewResource albedo{ this, "albedo" };
-    ViewResource normal{ this, "normal" };
     ViewResource motion{ this, "motion" };
     ViewResource depth{ this, "depth" };
     ViewResource transparencyLayer{ this, "transparencyLayer", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
@@ -2739,8 +2812,6 @@ class PostProcess : public Pass
 {
     ViewResource postProcessed{ this, "postProcessed", ViewTexture::DisplayRenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) }; // must be same as backbuffer for a resource copy at end of frame 
     ViewResource lighted{ this, "lighted" };
-    ViewResource albedo{ this, "albedo" };
-    ViewResource normal{ this, "normal" };
     ViewResource motion{ this, "motion" };
     ViewResource depth{ this, "depth" };
     ViewResource history{ this, "history", ViewTexture::Texture(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
@@ -2822,6 +2893,7 @@ public:
         }
         ppparams.postProcessedIndex = postProcessed.Get().uav.offset;
         ppparams.backBufferIndex = gpu.backBuffer.Get().uav.offset;
+        ppparams.albedoOnly = view->albedoFallback ? 1 : 0;
 
         Shader& postProcess = *assetLibrary.Get<Shader>(postProcessShader.Get().id, true);
         commandBuffer->SetCompute(postProcess, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&ppparams));
@@ -2834,9 +2906,13 @@ public:
 // https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf
 class DLSS : public Pass
 {
-    ViewResource albedo{ this, "albedo" };
-    ViewResource specularAlbedo{ this, "specularAlbedo" };
-    ViewResource normal{ this, "normal" };
+    // DLSS-RR's guides, created and written only here (gbufferResolve.hlsl, right before the evaluate):
+    // nothing else reads them, so they can later be aliased with the other passes' transient targets,
+    // and the albedo fallback (no DLSS pass) never allocates them.
+    ViewResource albedo{ this, "albedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
+    ViewResource specularAlbedo{ this, "specularAlbedo", ViewTexture::RenderTarget(DXGI_FORMAT_R8G8B8A8_UNORM) };
+    ViewResource normal{ this, "normal", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // a = roughness (DLSS-RR packed mode)
+    Components::Handle<Components::Shader> resolveShader;
     ViewResource motion{ this, "motion" };
     ViewResource depth{ this, "depth" };
     ViewResource lighted{ this, "lighted" };
@@ -2863,6 +2939,7 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
+        resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\gbufferResolve.hlsl|Resolve");
 
         // NGX Evaluate writes this as its output resource (raw pointer, DLSS/DLSS-RR convention:
         // UNORDERED_ACCESS); PostProcess::Render reads it back via UAV too (ppparams.lightedIndex =
@@ -2924,6 +3001,16 @@ public:
         ZoneScoped;
         perf_quality = renderSettings.dlssQuality;
         dlssdAvailable = false;
+
+        // Not initialized -> renderResolution stays the display one: the albedo fallback renders at
+        // full resolution (no upscaler to bring a lower one back up). Without RT the fallback is
+        // certain, so DLSS isn't even created.
+        if (gpu.forceNoDLSS || !gpu.isNvidia || !gpu.features.raytracing)
+        {
+            IOs::Log("DLSS {}: albedo-only fallback at display resolution",
+                gpu.forceNoDLSS ? "disabled (-noDLSS)" : (!gpu.isNvidia ? "unavailable (not an NVIDIA GPU)" : "skipped (no raytracing)"));
+            return;
+        }
 
         // cant find _nvngx.dll or nvmgx.dll ... copied from some driver repo in the OS (do a global search)
         // in faact its not needed it is working fine on the laptop .... why not on the descktop ?
@@ -3041,6 +3128,20 @@ public:
                 normal.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 albedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 specularAlbedo.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+                // Material resolve of the guides: one OpenPBR evaluation per pixel from the visibility
+                // buffer (depth is SRV-readable from here, visibility promotes from COMMON)
+                GPUMarker marker(commandBuffer.Get(), "gBufferResolve");
+                auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
+                auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
+                auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
+                Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
+                uint targets[512 / sizeof(uint)] = { albedo.Get().uav.offset, specularAlbedo.Get().uav.offset, normal.Get().uav.offset }; // PushConstantBuffer copies a full 512-byte stride
+                commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(targets));
+                commandBuffer->cmd->Dispatch(resolve.DispatchX(view->renderResolution.x), resolve.DispatchY(view->renderResolution.y), 1);
+                albedo.Get().Barrier(commandBuffer.Get());
+                specularAlbedo.Get().Barrier(commandBuffer.Get());
+                normal.Get().Barrier(commandBuffer.Get());
             }
 
             if (upscalingPreviousSetting != view->upscaling
@@ -3227,6 +3328,7 @@ public:
     GBuffers gBuffers;
     LightingProbes lightingProbes;
     Lighting lighting;
+    LightingFallback lightingFallback; // replaces the RT passes when albedoFallback
     Forward forward;
     PostProcessHalfRes postProcessHalfRes;
     GPUDebug gpuDebug;
@@ -3252,6 +3354,11 @@ public:
         ZoneScoped;
 
         dlss.CreateDLSS(this, _displayResolution, _renderResolution);
+        // RT lighting is only usable denoised by DLSS-RR / DLSS: without either, albedo only. Decided
+        // here, before any pass is created: the RT passes are then neither created nor scheduled.
+        albedoFallback = !gpu.features.raytracing || !dlss.initialized;
+        if (albedoFallback)
+            gpu.features.raytracing = gpu.features.raytracingTier12 = false; // RT unused: no BLAS builds, no RT state objects
 
         View::On(_displayResolution, _renderResolution);
 
@@ -3261,7 +3368,9 @@ public:
         // compute, culling (graphics) waited for this chain, which itself waited for the previous
         // frame's graphics end -> a graphics -> compute -> graphics handoff stalled ~8% of the frame.
         structuredCommandBufferUpdate.On(this, gpu.graphicQueue, "structuredCommandBufferUpdate", nullptr, nullptr);
+#ifndef SEED_DEPLOY // debug draws, debug views and editor picking: none of it in a deployed game
         gpuDebugInit.On(this, gpu.graphicQueue, "gpuDebugInit", &hzb.commandBuffer, nullptr);
+#endif
         terrain.On(this, gpu.graphicQueue, "terrain", &assetLibrary.commandBuffer, nullptr);
         skinning.On(this, gpu.graphicQueue, "skinning", &assetLibrary.commandBuffer, &structuredCommandBufferUpdate.commandBuffer);
         particles.On(this, gpu.graphicQueue, "particles", &assetLibrary.commandBuffer, nullptr);
@@ -3269,27 +3378,51 @@ public:
         culling.On(this, gpu.graphicQueue, "culling", &spawning.commandBuffer , &hzb.commandBuffer);
         zPrepass.On(this, gpu.graphicQueue, "zPrepass", &culling.commandBuffer, nullptr);
         gBuffers.On(this, gpu.graphicQueue, "gBuffers", &zPrepass.commandBuffer, nullptr);
-        skyAtmosphere.On(this, gpu.computeQueue, "skyAtmosphere", nullptr, nullptr); // before lightingProbes/atmospehricScattering on the same queue, see SkyAtmosphere
-        accelerationStructure.On(this, gpu.computeQueue, "accelerationStructure", &culling.commandBuffer, nullptr);
-        // lightingProbes ahead of atmospehricScattering on the compute queue: graphics lighting waits on
-        // lightingProbes, and the froxel fog is only read from forward/postProcessHalfRes onward, so it
-        // runs alongside lighting instead of delaying it.
-        lightingProbes.On(this, gpu.computeQueue, "lightingProbes", &gBuffers.commandBuffer, &accelerationStructure.commandBuffer);
-        atmospehricScattering.On(this, gpu.computeQueue, "atmospehricScattering", &accelerationStructure.commandBuffer, nullptr);
-        lighting.On(this, gpu.graphicQueue, "lighting", &gBuffers.commandBuffer, &lightingProbes.commandBuffer);
-        forward.On(this, gpu.graphicQueue, "forward", &lighting.commandBuffer, &atmospehricScattering.commandBuffer);
-        postProcessHalfRes.On(this, gpu.graphicQueue, "postProcessHalfRes", &forward.commandBuffer, nullptr);
-        gpuDebug.On(this, gpu.graphicQueue, "gpuDebug", &forward.commandBuffer, nullptr);
-        dlss.On(this, gpu.graphicQueue, "dlss", &forward.commandBuffer, nullptr);
-        postProcess.On(this, gpu.graphicQueue, "postProcess", &dlss.commandBuffer, nullptr);
+        if (albedoFallback)
+        {
+            // Graphics queue only. Not even skyAtmosphere (compute, nothing reads it here): the CPU's
+            // end-of-frame wait (Renderer::WaitFrame) is on the last GRAPHICS list, so a compute pass no
+            // graphics pass waits on can still run when its allocator is Reset two frames later -> hang.
+            // graphics queue only: gBuffers -> lightingFallback -> forward -> gpuDebug -> postProcess -> present
+            lightingFallback.On(this, gpu.graphicQueue, "lightingFallback", &gBuffers.commandBuffer, nullptr);
+            forward.On(this, gpu.graphicQueue, "forward", &lightingFallback.commandBuffer, nullptr);
+#ifndef SEED_DEPLOY
+            gpuDebug.On(this, gpu.graphicQueue, "gpuDebug", &forward.commandBuffer, nullptr);
+#endif
+            postProcess.On(this, gpu.graphicQueue, "postProcess", &forward.commandBuffer, nullptr);
+        }
+        else
+        {
+            skyAtmosphere.On(this, gpu.computeQueue, "skyAtmosphere", nullptr, nullptr); // before lightingProbes/atmospehricScattering on the same queue, see SkyAtmosphere
+            accelerationStructure.On(this, gpu.computeQueue, "accelerationStructure", &culling.commandBuffer, nullptr);
+            // lightingProbes ahead of atmospehricScattering on the compute queue: graphics lighting waits on
+            // lightingProbes, and the froxel fog is only read from forward/postProcessHalfRes onward, so it
+            // runs alongside lighting instead of delaying it.
+            lightingProbes.On(this, gpu.computeQueue, "lightingProbes", &gBuffers.commandBuffer, &accelerationStructure.commandBuffer);
+            atmospehricScattering.On(this, gpu.computeQueue, "atmospehricScattering", &accelerationStructure.commandBuffer, nullptr);
+            lighting.On(this, gpu.graphicQueue, "lighting", &gBuffers.commandBuffer, &lightingProbes.commandBuffer);
+            forward.On(this, gpu.graphicQueue, "forward", &lighting.commandBuffer, &atmospehricScattering.commandBuffer);
+            postProcessHalfRes.On(this, gpu.graphicQueue, "postProcessHalfRes", &forward.commandBuffer, nullptr);
+#ifndef SEED_DEPLOY
+            gpuDebug.On(this, gpu.graphicQueue, "gpuDebug", &forward.commandBuffer, nullptr);
+#endif
+            dlss.On(this, gpu.graphicQueue, "dlss", &forward.commandBuffer, nullptr);
+            postProcess.On(this, gpu.graphicQueue, "postProcess", &dlss.commandBuffer, nullptr);
+        }
+#ifndef SEED_DEPLOY
         present.On(this, gpu.graphicQueue, "present", &gpuDebug.commandBuffer, nullptr);
+#else
+        present.On(this, gpu.graphicQueue, "present", &postProcess.commandBuffer, nullptr);
+#endif
     }
 
     void Off() override
     {
         ZoneScoped;
         profileReadback.Off();
+#ifndef SEED_DEPLOY
         gpuDebugInit.Off();
+#endif
         structuredCommandBufferUpdate.Off();
         hzb.Off();
         skinning.Off();
@@ -3298,16 +3431,25 @@ public:
         terrain.Off();
         culling.Off();
         zPrepass.Off();
-        accelerationStructure.Off();
-        skyAtmosphere.Off();
-        atmospehricScattering.Off();
         gBuffers.Off();
-        lightingProbes.Off();
-        lighting.Off();
+        if (albedoFallback)
+        {
+            lightingFallback.Off();
+        }
+        else
+        {
+            skyAtmosphere.Off();
+            accelerationStructure.Off();
+            atmospehricScattering.Off();
+            lightingProbes.Off();
+            lighting.Off();
+            postProcessHalfRes.Off();
+            dlss.Off();
+        }
         forward.Off();
-        postProcessHalfRes.Off();
+#ifndef SEED_DEPLOY
         gpuDebug.Off();
-        dlss.Off();
+#endif
         postProcess.Off();
         present.Off();
 
@@ -3331,7 +3473,6 @@ public:
         tf::Task uploadAndSetup = UploadAndSetup(world, flow);
 
         SUBTASKVIEWPASS(profileReadback);
-        SUBTASKVIEWPASS(gpuDebugInit);
         SUBTASKVIEWPASS(structuredCommandBufferUpdate);
         SUBTASKVIEWPASS(hzb);
         SUBTASKVIEWPASS(skinning);
@@ -3340,57 +3481,70 @@ public:
         SUBTASKVIEWPASS(terrain);
         SUBTASKVIEWPASS(culling);
         SUBTASKVIEWPASS(zPrepass);
-        SUBTASKVIEWPASS(accelerationStructure);
-        SUBTASKVIEWPASS(skyAtmosphere);
-        SUBTASKVIEWPASS(atmospehricScattering);
         SUBTASKVIEWPASS(gBuffers);
-        SUBTASKVIEWPASS(lightingProbes);
-        SUBTASKVIEWPASS(lighting);
         SUBTASKVIEWPASS(forward);
-        SUBTASKVIEWPASS(gpuDebug);
-        SUBTASKVIEWPASS(postProcessHalfRes);
-        SUBTASKVIEWPASS(dlss);
         SUBTASKVIEWPASS(postProcess);
         SUBTASKVIEWPASS(present);
+
+        // passes that push the view's constant buffers: they wait for uploadAndSetup. gpuDebugInit/gpuDebug
+        // included: without that edge Taskflow could run them concurrently with (or before)
+        // uploadAndSetup's write, a genuine data race on view->editorContext.editorContext etc. (GBV
+        // caught it as debug.hlsl reading a garbage descriptor heap index out of
+        // editorContext.debugVerticesCountHeapIndex). The ordering between passes is the GPU's
+        // (SubmissionList keeps the On() order), not Taskflow's.
+        std::vector<tf::Task> afterSetup = { skinningTask, terrainTask, cullingTask, zPrepassTask, gBuffersTask, forwardTask, postProcessTask };
+        // passes using the blended render settings
+        std::vector<tf::Task> afterRenderSettings = { postProcessTask };
+        std::vector<tf::Task> beforePresent = { uploadAndSetup, profileReadbackTask, structuredCommandBufferUpdateTask, hzbTask, skinningTask, particlesTask,
+            spawningTask, terrainTask, cullingTask, zPrepassTask, gBuffersTask, forwardTask, postProcessTask };
+#ifndef SEED_DEPLOY
+        {
+            SUBTASKVIEWPASS(gpuDebugInit);
+            SUBTASKVIEWPASS(gpuDebug);
+            for (tf::Task t : { gpuDebugInitTask, gpuDebugTask })
+            {
+                afterSetup.push_back(t);
+                beforePresent.push_back(t);
+            }
+        }
+#endif
+
+        // the lighting part of the frame: the RT passes, or only LightingFallback (no RT / no DLSS GPU)
+        if (albedoFallback)
+        {
+            SUBTASKVIEWPASS(lightingFallback);
+            afterSetup.push_back(lightingFallbackTask);
+            beforePresent.push_back(lightingFallbackTask);
+        }
+        else
+        {
+            SUBTASKVIEWPASS(skyAtmosphere);
+            SUBTASKVIEWPASS(accelerationStructure);
+            SUBTASKVIEWPASS(atmospehricScattering);
+            SUBTASKVIEWPASS(lightingProbes);
+            SUBTASKVIEWPASS(lighting);
+            SUBTASKVIEWPASS(postProcessHalfRes);
+            SUBTASKVIEWPASS(dlss);
+            for (tf::Task t : { skyAtmosphereTask, accelerationStructureTask, lightingProbesTask, lightingTask, atmospehricScatteringTask, postProcessHalfResTask, dlssTask })
+            {
+                afterSetup.push_back(t);
+                beforePresent.push_back(t);
+            }
+            afterRenderSettings.push_back(atmospehricScatteringTask);
+            afterRenderSettings.push_back(postProcessHalfResTask);
+        }
 
         reset.precede(updateInstances, updateMaterials, updateLights, updateFogVolumes, updateHazeLayers, updateCameras); // should precede all, user need to check that
         prepareFrameQueries.precede(updateMaterials, updateInstances);
         updateInstances.succeed(updateMaterials);
         structuredCommandBufferUpdateTask.succeed(updateInstances);
         uploadAndSetup.succeed(structuredCommandBufferUpdateTask, updateLights, updateFogVolumes, updateHazeLayers, updateCameras, updateRenderSettings); // ViewContext::atmosphere needs the blended settings
-        updateRenderSettings.precede(atmospehricScatteringTask, postProcessHalfResTask, postProcessTask);
-        // no need to put unnecessary dependencies on upload and setup (passes that do not use the view world data)
-        // weeeelllll for all passes that use the camera need to wait for upload and setup to be sure the camera data is updated (just in case the buffers used are new because they are bigger)
-        // gpuDebugInit/gpuDebug push commonResourcesIndices/viewContext/editorContext the same way every
-        // other pass here does, but were missing from this list -- with no edge to uploadAndSetup (the
-        // only place those CBs get (re)populated for the frame, see UploadAndSetup/SetupEditorParams),
-        // Taskflow was free to run them concurrently with (or before) uploadAndSetup's write, a genuine
-        // data race on view->editorContext.editorContext etc. GBV caught it as debug.hlsl reading a
-        // garbage descriptor heap index out of editorContext.debugVerticesCountHeapIndex.
-        uploadAndSetup.precede(skinningTask, terrainTask, accelerationStructureTask, cullingTask, zPrepassTask, gBuffersTask, lightingProbesTask, lightingTask, skyAtmosphereTask, atmospehricScatteringTask, postProcessHalfResTask, forwardTask, dlssTask, postProcessTask, gpuDebugInitTask, gpuDebugTask);
-
-        presentTask.succeed(uploadAndSetup,
-            profileReadbackTask,
-            structuredCommandBufferUpdateTask,
-            hzbTask,
-            skinningTask,
-            particlesTask,
-            spawningTask,
-            terrainTask,
-            accelerationStructureTask,
-            cullingTask,
-            zPrepassTask,
-            gBuffersTask,
-            lightingProbesTask,
-            lightingTask,
-            forwardTask,
-            skyAtmosphereTask,
-            atmospehricScatteringTask,
-            postProcessHalfResTask,
-            dlssTask,
-            postProcessTask,
-            gpuDebugInitTask,
-            gpuDebugTask);
+        for (tf::Task& t : afterRenderSettings)
+            updateRenderSettings.precede(t);
+        for (tf::Task& t : afterSetup)
+            uploadAndSetup.precede(t);
+        for (tf::Task& t : beforePresent)
+            presentTask.succeed(t);
 
         return presentTask;
     }
@@ -3410,6 +3564,8 @@ public:
                     upscaling = HLSL::Upscaling::dlss;
                 if (upscaling == HLSL::Upscaling::dlss && !dlss.initialized)
                     upscaling = HLSL::Upscaling::taa;
+                if (albedoFallback) // decided in On
+                    upscaling = HLSL::Upscaling::none; // render = display resolution, no temporal pass (and no jitter)
                 // should call a view method with all that ?
                 //viewWorld.meshletsCount = 0;
                 //viewWorld.instances->Clear();
@@ -3553,7 +3709,7 @@ public:
                         instance.rtFlags |= HLSL::RTInstanceFlagDisableOMMs;
                     if (meshCmp.noRayTracing)
                         instance.rtFlags |= HLSL::RTInstanceFlagNoRayTracing;
-                    instance.rayTracingBLAS = effectiveMesh->BLAS.GetResource()->GetGPUVirtualAddress();
+                    instance.rayTracingBLAS = effectiveMesh->BLAS.GetResource() ? effectiveMesh->BLAS.GetResource()->GetGPUVirtualAddress() : 0; // no BLAS on a non-RT GPU
                     // single-LOD meshes have no low BLAS: alias the high one so culling.hlsl can select blindly
                     instance.rayTracingBLASLow = effectiveMesh->BLASLow.GetResource() ? effectiveMesh->BLASLow.GetResource()->GetGPUVirtualAddress() : instance.rayTracingBLAS;
 
@@ -4087,7 +4243,8 @@ public:
                 this->viewContext.instanceMeshletRanges.Resize(this->viewWorld.instances.Size());
                 this->viewContext.meshletsCounter.Resize((uint)this->viewWorld.shaderBuckets.size());
                 this->viewContext.meshDispatchArgs.Resize((uint)this->viewWorld.shaderBuckets.size());
-                this->raytracingContext.instancesRayTracing.Resize(this->viewWorld.instances.Size());
+                if (!this->albedoFallback)
+                    this->raytracingContext.instancesRayTracing.Resize(this->viewWorld.instances.Size());
 
                 Physics& physics = world.GetSystem<Physics>();
                 this->editorContext.cpuDebugVertices.Clear();
@@ -4273,7 +4430,10 @@ public:
     {
         ZoneScoped;
 
-        endOfLastFrame->Get(gpu.frameIndex ? 0 : 1).WaitCPU(10000);
+        // the graphics end of the previous frame, which also covers its compute queue (SubmissionList's
+        // end-of-frame join)
+        uint previous = gpu.frameIndex ? 0 : 1;
+        endOfLastFrame->Get(previous).WaitCPU(10000);
     }
 
     void Flush()

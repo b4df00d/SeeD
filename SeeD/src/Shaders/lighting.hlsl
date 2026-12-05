@@ -111,7 +111,7 @@ void RayGen()
     // Zeroing it made DLSS-RR reproject reflections as if glued to the surface, which is what
     // blurred them on camera motion.
 
-    GBufferCameraData cd = GetGBufferCameraData(dtid);
+    GBufferCameraData cd = GetGBufferCameraData(dtid, true);
     if(cd.reverseZ <= 0.0)
     {
         // The sun disk's true radiance (~1.5e7 for a 1000 W/m^2 sun) overflows the R16F target: clamped
@@ -171,10 +171,15 @@ void RayGen()
             if (np.x >= (int)resW || np.y >= (int)viewContext.renderResolution.y) continue;
             if (np.x == dtid.x && np.y == dtid.y) continue;  // skip self (i==0 lands on the centre pixel)
 
+            // No normal fetch per neighbour (a visibility-buffer triangle fetch each, ~1 ms for 16
+            // neighbours): the neighbour must lie on this pixel's surface plane instead, and then
+            // shares its normal, which rebuilds its offset origin as raytracing2.hlsl made it.
             GBufferCameraData ncd = GetGBufferCameraData(np.xy);
             // Receiver-similarity gates keep the (BRDF-not-re-evaluated) reuse valid.
             if (abs(cd.viewDist - ncd.viewDist) > 0.2) continue;
-            if (dot(cd.worldNorm, ncd.worldNorm) < 0.9) continue;
+            if (abs(dot(ncd.worldPos - cd.worldPos, cd.worldNorm)) > 0.01f * cd.viewDist) continue;
+            ncd.worldNorm = cd.worldNorm;
+            ncd.offsetedWorldPos += cd.worldNorm * 0.002 * ncd.viewDist;
 
             HLSL::GIReservoir rn = UnpackGIReservoir(giReservoir[np.x + np.y * resW]);
             if (rn.Wcount <= 0 || rn.W <= 0) continue;

@@ -165,6 +165,21 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
 #endif
     String projectArg = lpCmdLine ? String(lpCmdLine) : String("");
+    // -noRT / -noDLSS: run the albedo-only fallback of GPUs without raytracing / DLSS on this one.
+    // Stripped from the line, the rest is the project path.
+    auto takeFlag = [&projectArg](const char* flag)
+    {
+        size_t at = projectArg.find(flag);
+        if (at == String::npos)
+            return false;
+        projectArg.erase(at, strlen(flag));
+        size_t first = projectArg.find_first_not_of(" \t");
+        size_t last = projectArg.find_last_not_of(" \t");
+        projectArg = first == String::npos ? String("") : String(projectArg.substr(first, last - first + 1));
+        return true;
+    };
+    gpu.forceNoRaytracing = takeFlag("-noRT");
+    gpu.forceNoDLSS = takeFlag("-noDLSS");
 #ifdef SEED_DEPLOY
     if (projectArg.empty())
         projectArg = ExeDir() + "project";

@@ -1134,7 +1134,13 @@ struct GBufferCameraData
     uint2 previousPixel;
     float2 previousUV;
 };
-GBufferCameraData GetGBufferCameraData(uint2 pixel)
+bool GetVisibilityNormal(uint2 pixel, out float3 normal);
+
+// withNormal: also fetch worldNorm (the interpolated vertex normal, no normal map) from the visibility
+// buffer -- a triangle fetch, so only the callers that use worldNorm / offsetedWorldPos ask for it.
+// Without it worldNorm is 0 and offsetedWorldPos is only pulled back toward the camera. There is no
+// normal GBuffer to read before DLSS: DLSS-RR's guides are resolved by the DLSS pass itself.
+GBufferCameraData GetGBufferCameraData(uint2 pixel, bool withNormal = false)
 {
     GBufferCameraData cd;
     
@@ -1143,8 +1149,10 @@ GBufferCameraData GetGBufferCameraData(uint2 pixel)
     StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
     cd.camera = cameras[0]; //viewContext.cameraIndex];
     
-    Texture2D<float4> normalT = ResourceDescriptorHeap[viewContext.normalIndex];
-    cd.worldNorm = ReadNormal(normalT[pixel].xyz);
+    cd.worldNorm = 0.0f;
+    float3 visibilityNormal;
+    if (withNormal && GetVisibilityNormal(pixel, visibilityNormal))
+        cd.worldNorm = visibilityNormal;
     
     // inverse y depth depth[uint2(launchIndex.x, rtParameters.resolution.y - launchIndex.y)]
     Texture2D<float> depth = ResourceDescriptorHeap[viewContext.depthIndex];
@@ -1312,45 +1320,89 @@ float2 RayTriangleBarycentrics(float3 origin, float3 direction, float3 p0, float
     return float2(dot(tv, pv), dot(direction, qv)) * invDet;
 }
 
-bool GetVisibilityHit(uint2 pixel, out VisibilityHit hit)
+// The world-space triangle the visibility buffer holds at a pixel (shared by GetVisibilityHit and
+// GetVisibilityNormal)
+struct VisibilityTriangle
 {
-    hit = (VisibilityHit)0;
+    uint instanceIndex;
+    uint meshletIndex;
+    uint triangleIndex;
+    HLSL::Instance instance;
+    HLSL::Vertex v0, v1, v2;
+    float3 p0, p1, p2;
+    float4x4 worldMatrix;
+    HLSL::Camera camera;
+};
+bool LoadVisibilityTriangle(uint2 pixel, out VisibilityTriangle t)
+{
+    t = (VisibilityTriangle)0;
     Texture2D<float> depth = ResourceDescriptorHeap[viewContext.depthIndex];
     if (depth[pixel] <= 0.0f) // reverse Z: nothing rasterized here
         return false;
 
     Texture2D<uint2> visibility = ResourceDescriptorHeap[viewContext.visibilityIndex];
     uint2 packed = visibility[pixel];
-    hit.instanceIndex = packed.x;
-    hit.meshletIndex = packed.y >> VisibilityTriangleBits;
-    hit.triangleIndex = packed.y & ((1u << VisibilityTriangleBits) - 1u);
-    if (hit.instanceIndex >= commonResourcesIndices.instanceCount)
+    t.instanceIndex = packed.x;
+    t.meshletIndex = packed.y >> VisibilityTriangleBits;
+    t.triangleIndex = packed.y & ((1u << VisibilityTriangleBits) - 1u);
+    if (t.instanceIndex >= commonResourcesIndices.instanceCount)
         return false;
 
     StructuredBuffer<HLSL::Instance> instances = ResourceDescriptorHeap[commonResourcesIndices.instancesHeapIndex];
     StructuredBuffer<HLSL::Mesh> meshes = ResourceDescriptorHeap[commonResourcesIndices.meshesHeapIndex];
     StructuredBuffer<HLSL::Meshlet> meshlets = ResourceDescriptorHeap[commonResourcesIndices.meshletsHeapIndex];
-    StructuredBuffer<HLSL::Material> materials = ResourceDescriptorHeap[commonResourcesIndices.materialsHeapIndex];
     StructuredBuffer<uint> meshletVertices = ResourceDescriptorHeap[commonResourcesIndices.meshletVerticesHeapIndex];
     StructuredBuffer<HLSL::Vertex> vertices = ResourceDescriptorHeap[commonResourcesIndices.verticesHeapIndex];
     StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
 
-    HLSL::Instance instance = instances[hit.instanceIndex];
-    HLSL::Mesh mesh = meshes[instance.meshIndex];
-    HLSL::Meshlet meshlet = meshlets[hit.meshletIndex];
-    hit.material = materials[instance.materialIndex];
+    t.instance = instances[t.instanceIndex];
+    HLSL::Mesh mesh = meshes[t.instance.meshIndex];
+    HLSL::Meshlet meshlet = meshlets[t.meshletIndex];
 
-    uint3 tri = DecodeMeshletTriangleIndices(meshlet.triangleOffset, hit.triangleIndex);
-    HLSL::Vertex v0 = vertices[meshletVertices[meshlet.vertexOffset + tri.x] + mesh.vertexOffset];
-    HLSL::Vertex v1 = vertices[meshletVertices[meshlet.vertexOffset + tri.y] + mesh.vertexOffset];
-    HLSL::Vertex v2 = vertices[meshletVertices[meshlet.vertexOffset + tri.z] + mesh.vertexOffset];
+    uint3 tri = DecodeMeshletTriangleIndices(meshlet.triangleOffset, t.triangleIndex);
+    t.v0 = vertices[meshletVertices[meshlet.vertexOffset + tri.x] + mesh.vertexOffset];
+    t.v1 = vertices[meshletVertices[meshlet.vertexOffset + tri.y] + mesh.vertexOffset];
+    t.v2 = vertices[meshletVertices[meshlet.vertexOffset + tri.z] + mesh.vertexOffset];
 
-    float4x4 worldMatrix = instance.unpack(instance.current);
-    float3 p0 = mul(worldMatrix, float4(DecodeMeshVertexPosition(mesh, v0), 1.0f)).xyz;
-    float3 p1 = mul(worldMatrix, float4(DecodeMeshVertexPosition(mesh, v1), 1.0f)).xyz;
-    float3 p2 = mul(worldMatrix, float4(DecodeMeshVertexPosition(mesh, v2), 1.0f)).xyz;
+    t.worldMatrix = t.instance.unpack(t.instance.current);
+    t.p0 = mul(t.worldMatrix, float4(DecodeMeshVertexPosition(mesh, t.v0), 1.0f)).xyz;
+    t.p1 = mul(t.worldMatrix, float4(DecodeMeshVertexPosition(mesh, t.v1), 1.0f)).xyz;
+    t.p2 = mul(t.worldMatrix, float4(DecodeMeshVertexPosition(mesh, t.v2), 1.0f)).xyz;
+    t.camera = cameras[0];
+    return true;
+}
 
-    HLSL::Camera camera = cameras[0];
+// Interpolated world vertex normal (normalized, no normal map: == OpenPBRSurface::geometricNormal) at
+// a pixel. What GetGBufferCameraData's worldNorm / offsetedWorldPos use.
+bool GetVisibilityNormal(uint2 pixel, out float3 normal)
+{
+    normal = 0.0f;
+    VisibilityTriangle t;
+    if (!LoadVisibilityTriangle(pixel, t))
+        return false;
+    float2 b = RayTriangleBarycentrics(t.camera.worldPos.xyz, CameraRayDirection(t.camera, pixel + 0.5f), t.p0, t.p1, t.p2);
+    float3 w = float3(1.0f - b.x - b.y, b.x, b.y);
+    normal = normalize(NormalToWorld((float3x3)t.worldMatrix, w.x * i_octahedral_32(t.v0.normalOct, 16) + w.y * i_octahedral_32(t.v1.normalOct, 16) + w.z * i_octahedral_32(t.v2.normalOct, 16)));
+    return true;
+}
+
+bool GetVisibilityHit(uint2 pixel, out VisibilityHit hit)
+{
+    hit = (VisibilityHit)0;
+    VisibilityTriangle t;
+    if (!LoadVisibilityTriangle(pixel, t))
+        return false;
+    hit.instanceIndex = t.instanceIndex;
+    hit.meshletIndex = t.meshletIndex;
+    hit.triangleIndex = t.triangleIndex;
+
+    StructuredBuffer<HLSL::Material> materials = ResourceDescriptorHeap[commonResourcesIndices.materialsHeapIndex];
+    hit.material = materials[t.instance.materialIndex];
+
+    HLSL::Vertex v0 = t.v0, v1 = t.v1, v2 = t.v2;
+    float3 p0 = t.p0, p1 = t.p1, p2 = t.p2;
+    float4x4 worldMatrix = t.worldMatrix;
+    HLSL::Camera camera = t.camera;
     float3 origin = camera.worldPos.xyz;
     float2 b = RayTriangleBarycentrics(origin, CameraRayDirection(camera, pixel + 0.5f), p0, p1, p2);
     float2 bx = RayTriangleBarycentrics(origin, CameraRayDirection(camera, pixel + float2(1.5f, 0.5f)), p0, p1, p2);

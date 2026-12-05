@@ -153,17 +153,29 @@ float3 PBRNeutral(float3 color)
 [numthreads(16, 16, 1)]
 void PostProcess(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
 {
-    if (dtid.x > viewContext.displayResolution.x || dtid.y > viewContext.displayResolution.y)
+    if (dtid.x >= viewContext.displayResolution.x || dtid.y >= viewContext.displayResolution.y)
         return;
     
-    uint2 renderPixel = dtid.xy * viewContext.displayResolution.zw * viewContext.renderResolution.xy;
+    // display -> render pixel from the pixel CENTER: dtid * (1/display) * render truncates to the pixel
+    // above/left whenever the float product lands a hair under the integer (e.g. 41.99997), which even
+    // at equal resolutions duplicated some rows/columns and dropped others (blocky image without DLSS)
+    uint2 renderPixel = min((uint2)((dtid.xy + 0.5f) * viewContext.displayResolution.zw * viewContext.renderResolution.xy), (uint2)viewContext.renderResolution.xy - 1);
     GBufferCameraData cd = GetGBufferCameraData(renderPixel.xy);
     
     uint2 inputPixel = dtid.xy;
     if(ppParameters.inputIsFullResolution == 0)
-        inputPixel = dtid.xy * viewContext.displayResolution.zw * viewContext.renderResolution.xy;
+        inputPixel = renderPixel;
     
     RWTexture2D<float4> postProcessed = ResourceDescriptorHeap[ppParameters.postProcessedIndex];
+
+    // GPU without raytracing or DLSS: lighted holds the linear base color (albedoFallback.hlsl),
+    // shown as authored: no exposure, no tonemap
+    if (ppParameters.albedoOnly)
+    {
+        RWTexture2D<float4> albedo = ResourceDescriptorHeap[ppParameters.lightedIndex];
+        postProcessed[dtid.xy] = float4(LinearToSRGB(albedo[inputPixel].rgb), 1);
+        return;
+    }
     // lightedIndex is a UAV slot either way (lighted.uav.offset or, for DLSS/DLSS-RR, upscaled.uav.offset
     // -- Renderer.h PostProcess::Render -- both live permanently in UNORDERED_ACCESS), read-only here.
     RWTexture2D<float4> lighted = ResourceDescriptorHeap[ppParameters.lightedIndex];

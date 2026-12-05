@@ -25,8 +25,11 @@ void CullingReset(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadI
     for (uint b0 = 0; b0 < viewContext.shaderBucketCount; b0++)
         meshletsCounters[b0] = 0; // one draw count per shader bucket (bucket 0 = sort-eligible default opaque shader)
 
-    RWStructuredBuffer<uint> instanceRaytracingCounter = ResourceDescriptorHeap[rtParameters.instancesRaytracingCountHeapIndex];
-    instanceRaytracingCounter[0] = 0;
+    if (rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
+    {
+        RWStructuredBuffer<uint> instanceRaytracingCounter = ResourceDescriptorHeap[rtParameters.instancesRaytracingCountHeapIndex];
+        instanceRaytracingCounter[0] = 0;
+    }
 
     // clear the front-to-back depth histogram for this frame
     RWStructuredBuffer<uint> sortHistogram = ResourceDescriptorHeap[viewContext.sortHistogramIndex];
@@ -73,6 +76,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     uint lodIndex = max(min(rawLod, 3), 0);
     
     
+    if (rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
     {
         // RT instances
         RWStructuredBuffer<uint> instanceRaytracingCounter = ResourceDescriptorHeap[rtParameters.instancesRaytracingCountHeapIndex];

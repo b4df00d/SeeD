@@ -178,7 +178,7 @@ void HazeSplat(float2 pixel, float4 currentPos, float3 geometricNormal, HLSL::Ma
 struct PS_OUTPUT
 {
     uint2 visibility : SV_Target0; // DXGI_FORMAT_R32G32_UINT
-    float2 motion : SV_Target1; // DXGI_FORMAT_R32G32_FLOAT
+    float2 motion : SV_Target1; // DXGI_FORMAT_R16G16_FLOAT
 };
 
 PS_OUTPUT GBufferPixel(MSVert inVerts, MSPrim inPrim)

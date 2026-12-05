@@ -207,6 +207,9 @@
     <FxCompile Include="src\Shaders\debug.hlsl">
       <Filter>Source Files\Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="src\Shaders\albedoFallback.hlsl">
+      <Filter>Source Files\Shaders</Filter>
+    </FxCompile>
     <FxCompile Include="src\Shaders\TAA.hlsl">
       <Filter>Source Files\Shaders</Filter>
     </FxCompile>

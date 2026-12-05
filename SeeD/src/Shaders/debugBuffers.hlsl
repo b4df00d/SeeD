@@ -29,20 +29,31 @@ float3 OverdrawColor(float t)
 [numthreads(16, 16, 1)]
 void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
 {
-    if (dtid.x > viewContext.renderResolution.x || dtid.y > viewContext.renderResolution.y) return;
+    if (any(dtid.xy >= (uint2)viewContext.renderResolution.xy)) return;
 
     RWTexture2D<float4> lighted = ResourceDescriptorHeap[rtParameters.lightedIndex];
 
-    GBufferCameraData cd = GetGBufferCameraData(dtid.xy);
+    GBufferCameraData cd = GetGBufferCameraData(dtid.xy, true);
 
+    // Everything resolved here from the visibility buffer, no GBuffer target: albedo / normal are
+    // DLSS-RR guides the DLSS pass resolves for itself, and never exist on the albedo fallback.
+    // Debug only: the surface fetch is done twice (hit, then GetPrimarySurface).
+    VisibilityHit hit;
+    bool hasHit = GetVisibilityHit(cd.pixel.xy, hit);
     OpenPBRSurface s = GetPrimarySurface(cd.pixel.xy);
-    Texture2D<float4> albedoGBuffer = ResourceDescriptorHeap[viewContext.albedoIndex];
-    float4 albedo = albedoGBuffer[cd.pixel.xy];
+    float3 albedo = hasHit ? s.base_weight * s.base_color : 0.0f;
+    if (hasHit && (editorContext.debugFlags & HLSL::EditorDebugClusters))
+        albedo = RandUINT(hit.meshletIndex); // per-meshlet debug color
+    if (hasHit && (editorContext.debugFlags & HLSL::EditorDebugTriangles))
+        albedo = RandUINT(hit.meshletIndex * HLSL::max_triangles + hit.triangleIndex); // unique seed per triangle
+
+    // the albedo fallback has no TLAS, reservoirs or SHARC (View::albedoFallback): RT-only views stay off
+    bool raytracing = rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT;
 
     if ((editorContext.debugFlags & (HLSL::EditorDebugAlbedo | HLSL::EditorDebugClusters | HLSL::EditorDebugTriangles)) != 0)
     {
-        // clusters/triangles wrote their debug colors into the albedo gbuffer: show it unlit
-        lighted[dtid.xy] = albedo;
+        // unlit, linear (PostProcess sRGB-encodes the albedo view)
+        lighted[dtid.xy] = float4(albedo, 1.0f);
     }
     else if (editorContext.debugFlags & HLSL::EditorDebugNormals)
     {
@@ -90,12 +101,12 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
                 }
             }
         }
-        lighted[dtid.xy] = float4(lerp(albedo.rgb * 0.2f, color, 0.8f), 1);
+        lighted[dtid.xy] = float4(lerp(albedo * 0.2f, color, 0.8f), 1);
     }
     else if (editorContext.debugFlags & HLSL::EditorDebugLighting)
     {
     }
-    else if (editorContext.debugFlags & HLSL::EditorDebugGIprobes)
+    else if ((editorContext.debugFlags & HLSL::EditorDebugGIprobes) && raytracing)
     {
         HashGridParameters gridParameters;
         gridParameters.cameraPosition = cd.camera.worldPos.xyz;
@@ -180,7 +191,7 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
             DrawSphere(center, radius);
         }
     }
-    if (editorContext.debugFlags & HLSL::EditorDebugRays) // daw ray
+    if ((editorContext.debugFlags & HLSL::EditorDebugRays) && raytracing) // daw ray
     {
         RWStructuredBuffer<HLSL::GIReservoirCompressed> giReservoir = ResourceDescriptorHeap[rtParameters.giReservoirIndex];
         HLSL::GIReservoir r = UnpackGIReservoir(giReservoir[dtid.x + dtid.y * viewContext.renderResolution.x]);
