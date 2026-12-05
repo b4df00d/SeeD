@@ -177,7 +177,10 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
 
             Texture2D<uint2> visibility = ResourceDescriptorHeap[viewContext.visibilityIndex];
             uint sampleInstanceID = visibility[debugPixel].x;
-
+            Texture2D<float> depth = ResourceDescriptorHeap[viewContext.depthIndex];
+            // sky under the mouse (reverse Z 0): the visibility texel holds no instance
+            if (depth[debugPixel] > 0.0f && sampleInstanceID < commonResourcesIndices.instanceCount)
+            {
             StructuredBuffer<HLSL:: Instance > instances = ResourceDescriptorHeap[commonResourcesIndices.instancesHeapIndex];
             HLSL::Instance instance = instances[sampleInstanceID];
 
@@ -189,6 +192,7 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
             float3 center = mul(worldMatrix, float4(meshBS.xyz, 1)).xyz;
             float radius = instance.GetScale() * meshBS.w;
             DrawSphere(center, radius);
+            }
         }
     }
     if ((editorContext.debugFlags & HLSL::EditorDebugRays) && raytracing) // daw ray

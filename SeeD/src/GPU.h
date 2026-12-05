@@ -3258,7 +3258,7 @@ struct MeshStorage
     std::unordered_map<uint, std::vector<uint>> overrideFreeListBySource;
 
     Resource scratchBLAS;
-    uint maxScratchSizeInBytes = 128 * 1024 * 1024;
+    uint maxScratchSizeInBytes = 64 * 1024 * 1024; // RC project peaks at ~2.3 MB; CheckScratch logs the size to set if a project needs more
 
     std::atomic<uint> scratchPeakThisFrame{ 0 };
     std::atomic<uint> scratchPeakLastFrame{ 0 };
@@ -3377,8 +3377,10 @@ struct MeshStorage
     uint meshletMaxCount = meshesMaxCount * 256;
     uint meshletVertexMaxCount = meshletMaxCount * HLSL::max_vertices;
     uint meshletTrianglesMaxCount = meshletMaxCount * HLSL::max_triangles * 2;
-    uint vertexMaxCount = (uint)(meshletVertexMaxCount / 1.5f);
-    uint indexMaxCount = meshletTrianglesMaxCount;
+    // initial size only, both grow on demand (EnsureBufferCapacity): a quarter of what they used to
+    // start at (~32 MB each)
+    uint vertexMaxCount = (uint)(meshletVertexMaxCount / 1.5f * 0.25f);
+    uint indexMaxCount = (uint)(meshletTrianglesMaxCount * 0.25f);
 
     // Current allocated sizes (may exceed initial max counts)
     uint meshesAllocatedCount = 0;

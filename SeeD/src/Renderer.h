@@ -518,7 +518,7 @@ struct EditorContext
 {
     HLSL::EditorContext editorContext;
     StructuredBuffer<HLSL::IndirectCommand> indirectDebugBuffer;
-    StructuredBuffer<HLSL::DebugVertex> indirectDebugVertices;
+    StructuredBuffer<HLSL::DebugVertex> indirectDebugVertices; // ~30 MB: created on demand (EnsureDebugVertices), only the ray / bounding sphere debug modes draw lines
     StructuredBuffer<uint> indirectDebugVerticesCount; // draw count, vertex index count
     StructuredUploadBuffer<PhysicsDebugVertex> cpuDebugVertices;
 
@@ -527,10 +527,17 @@ struct EditorContext
     void On()
     {
         indirectDebugBuffer.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
-        indirectDebugVertices.CreateBuffer(1000000, D3D12_RESOURCE_STATE_COMMON);
         indirectDebugVerticesCount.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
 
         selectionResult.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
+    }
+
+    // true once the GPU debug line buffer exists, created the first time a mode that draws lines asks
+    bool EnsureDebugVertices(bool create)
+    {
+        if (indirectDebugVertices.GetResource().GetResource() == nullptr && create)
+            indirectDebugVertices.CreateBuffer(1000000, D3D12_RESOURCE_STATE_COMMON);
+        return indirectDebugVertices.GetResource().GetResource() != nullptr;
     }
 
     void Off()
@@ -916,9 +923,11 @@ public:
 #ifdef SEED_DEPLOY
         editorContextParams.debugFlags = 0; // no debug passes in a deployed game (MainView::On)
 #else
+        bool debugLines = editorContext.EnsureDebugVertices(options.debugMode == Options::DebugMode::ray
+                                                            || options.debugMode == Options::DebugMode::boundingSphere);
         editorContextParams.debugFlags =
-            (options.debugMode == Options::DebugMode::ray ? HLSL::EditorDebugRays : 0)
-            | (options.debugMode == Options::DebugMode::boundingSphere ? HLSL::EditorDebugBoundingVolumes : 0)
+            (options.debugMode == Options::DebugMode::ray && debugLines ? HLSL::EditorDebugRays : 0)
+            | (options.debugMode == Options::DebugMode::boundingSphere && debugLines ? HLSL::EditorDebugBoundingVolumes : 0)
             | (options.debugDraw == Options::DebugDraw::albedo ? HLSL::EditorDebugAlbedo : 0)
             | (options.debugDraw == Options::DebugDraw::normals ? HLSL::EditorDebugNormals : 0)
             | (options.debugDraw == Options::DebugDraw::clusters ? HLSL::EditorDebugClusters : 0)
@@ -932,7 +941,7 @@ public:
             | (options.debugDraw == Options::DebugDraw::hazeMap ? HLSL::EditorDebugHazeMap : 0);
 #endif
         editorContextParams.debugBufferHeapIndex = editorContext.indirectDebugBuffer.GetResource().uav.offset;
-        editorContextParams.debugVerticesHeapIndex = editorContext.indirectDebugVertices.GetResource().uav.offset;
+        editorContextParams.debugVerticesHeapIndex = editorContext.EnsureDebugVertices(false) ? editorContext.indirectDebugVertices.GetResource().uav.offset : HLSL::invalidUINT;
         editorContextParams.debugVerticesCountHeapIndex = editorContext.indirectDebugVerticesCount.GetResource().uav.offset;
         editorContextParams.cpuDebugVerticesHeapIndex = editorContext.cpuDebugVertices.GetResource().GetResource() != nullptr
             ? editorContext.cpuDebugVertices.GetResource().srv.offset : 0;
@@ -1942,7 +1951,11 @@ public:
         applyLightingShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lighting.hlsl|Lighting");
 
         Open();
-        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // a render target heap resource is undefined until a Discard / Clear: the compute writes don't
+        // count, and GPUDebug draws lines into lighted as a render target
+        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        commandBuffer.Get().cmd->DiscardResource(lighted.Get().GetResource(), nullptr);
+        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         specularHitDistance.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
@@ -2092,10 +2105,10 @@ public:
                 overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
             depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
-            if (options.debugMode == Options::DebugMode::ray
-                || options.debugMode == Options::DebugMode::boundingSphere)
+            // the flags, not options: they are only set once the line buffer exists (SetupEditorParams)
+            if (view->editorContext.editorContext.debugFlags & (HLSL::EditorDebugRays | HLSL::EditorDebugBoundingVolumes))
             {
-                SetupView(view, { &lighted.Get() }, false, &depth.Get(), false, false);
+                SetupView(view, { &lighted.Get() }, false, nullptr, false, false); // debug.hlsl's line PSOs have no depth format (Loading.h lineList): no DSV may be bound
 
                 lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
@@ -2112,7 +2125,7 @@ public:
         uint cpuDebugVertexCount = view->editorContext.cpuDebugVertices.Size();
         if (cpuDebugVertexCount > 0 && view->editorContext.cpuDebugVertices.GetResource().GetResource() != nullptr)
         {
-            SetupView(view, { &lighted.Get() }, false, &depth.Get(), false, false);
+            SetupView(view, { &lighted.Get() }, false, nullptr, false, false); // debug.hlsl's line PSOs have no depth format (Loading.h lineList): no DSV may be bound
 
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
@@ -2143,9 +2156,11 @@ public:
         ZoneScoped;
         albedoFallbackShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\albedoFallback.hlsl|AlbedoToLighted");
 
-        // lighted lives in UNORDERED_ACCESS, as with Lighting
+        // lighted lives in UNORDERED_ACCESS, as with Lighting (Discard: see Lighting::On)
         Open();
-        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        commandBuffer.Get().cmd->DiscardResource(lighted.Get().GetResource(), nullptr);
+        lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
     }
