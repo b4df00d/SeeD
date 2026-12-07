@@ -3299,8 +3299,12 @@ class TrackEditorWindow : public EditorWindow
 public:
     TrackEditorWindow() : EditorWindow("Track Editor") {}
 
-    enum class Mode { edit, draw, jumps, image };
+    enum class Mode { edit, draw, jumps, image, ruler };
     Mode mode = Mode::edit;
+
+    // ruler: a measuring segment in track local XZ, editor-only (not saved)
+    bool rulerValid = false, rulerDragging = false;
+    TrackGen::V2 rulerA, rulerB;
     World::Entity target = entityInvalid;
     int selectedJump = -1;
 
@@ -3413,6 +3417,30 @@ public:
         memcpy(t.jumpDistance, u.jumpDistance, sizeof(t.jumpDistance));
         memcpy(t.jumpOffset, u.jumpOffset, sizeof(t.jumpOffset));
         undo.pop_back();
+    }
+
+    // Scales the point positions by `f` around the points' bounding-box centre, so the track
+    // stays where it is. Jump distances are arc lengths: they scale with it. Road width does not.
+    void ScalePoints(Components::Track& t, float f)
+    {
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        if (count == 0)
+            return;
+        PushUndo(t);
+        float mnx = t.pointX[0], mxx = mnx, mnz = t.pointZ[0], mxz = mnz;
+        for (uint i = 1; i < count; i++)
+        {
+            mnx = std::min(mnx, t.pointX[i]); mxx = std::max(mxx, t.pointX[i]);
+            mnz = std::min(mnz, t.pointZ[i]); mxz = std::max(mxz, t.pointZ[i]);
+        }
+        float cx = 0.5f * (mnx + mxx), cz = 0.5f * (mnz + mxz);
+        for (uint i = 0; i < count; i++)
+        {
+            t.pointX[i] = cx + (t.pointX[i] - cx) * f;
+            t.pointZ[i] = cz + (t.pointZ[i] - cz) * f;
+        }
+        for (uint j = 0; j < std::min(t.jumpCount, (uint)TRACK_MAX_JUMPS); j++)
+            t.jumpDistance[j] *= f;
     }
 
     ImVec2 canvasPos, canvasSize;
@@ -3687,6 +3715,8 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     modeButton("Jumps##mode", Mode::jumps);   // "Jumps" alone clashes with the Jumps collapsing header
     ImGui::SameLine();
     modeButton("Image", Mode::image);
+    ImGui::SameLine();
+    modeButton("Ruler", Mode::ruler);
     if (ImGui::Button("New drawing"))
     {
         PushUndo(t);
@@ -3703,6 +3733,16 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%u / %u points", t.pointCount, TRACK_MAX_POINTS);
+
+    ImGui::BeginDisabled(t.pointCount == 0);
+    if (ImGui::Button("Scale -0.1"))
+        ScalePoints(t, 0.9f);
+    ImGui::SetItemTooltip("Shrinks the point positions by 10%% around the track's centre (jumps follow, road width stays).");
+    ImGui::SameLine();
+    if (ImGui::Button("Scale +0.1"))
+        ScalePoints(t, 1.1f);
+    ImGui::SetItemTooltip("Grows the point positions by 10%% around the track's centre (jumps follow, road width stays).");
+    ImGui::EndDisabled();
 
     if (ImGui::Button("Frame"))
         frameRequested = true;
@@ -3748,6 +3788,11 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         break;
     case Mode::image:
         ImGui::TextWrapped("Place the reference image: LMB drag moves it, Shift+wheel scales it around the mouse, Ctrl+wheel rotates (Alt: finer).");
+        break;
+    case Mode::ruler:
+        ImGui::TextWrapped("LMB drag measures a distance; the ends snap to track points, Ctrl snaps to 15 deg. RMB clears it.");
+        if (rulerValid)
+            ImGui::Text("Ruler %.2f m", TrackGen::Length(rulerB - rulerA));
         break;
     }
     ImGui::TextDisabled("MMB / RMB drag pans, wheel zooms, Ctrl+Z undoes.");
@@ -4045,6 +4090,32 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (showMousePoint)
         dl->AddCircle(ToScreen(drawPoint), 5.0f, IM_COL32(50, 200, 255, 255), 12, 1.5f);
 
+    // ---- ruler: dashed segment with its length in the middle (visible in every mode once drawn)
+    if (rulerValid)
+    {
+        ImU32 col = IM_COL32(255, 235, 60, 255);
+        ImVec2 sa = ToScreen(rulerA), sb = ToScreen(rulerB);
+        float dx = sb.x - sa.x, dy = sb.y - sa.y;
+        float lenPx = sqrtf(dx * dx + dy * dy);
+        const float dash = 8.0f, gap = 5.0f;
+        if (lenPx > 1e-3f)
+        {
+            float ux = dx / lenPx, uy = dy / lenPx;
+            for (float s = 0.0f; s < lenPx; s += dash + gap)
+            {
+                float e = std::min(s + dash, lenPx);
+                dl->AddLine(ImVec2(sa.x + ux * s, sa.y + uy * s), ImVec2(sa.x + ux * e, sa.y + uy * e), col, 2.0f);
+            }
+        }
+        dl->AddCircleFilled(sa, 3.5f, col);
+        dl->AddCircleFilled(sb, 3.5f, col);
+        std::string label = std::format("{:.2f} m", Length(rulerB - rulerA));
+        ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+        ImVec2 mid = ImVec2(0.5f * (sa.x + sb.x) - 0.5f * ts.x, 0.5f * (sa.y + sb.y) - 0.5f * ts.y);
+        dl->AddRectFilled(ImVec2(mid.x - 3, mid.y - 1), ImVec2(mid.x + ts.x + 3, mid.y + ts.y + 1), IM_COL32(20, 20, 24, 210), 3.0f);
+        dl->AddText(mid, col, label.c_str());
+    }
+
     // ---- view: wheel zooms around the mouse, MMB / RMB drag pans
     if (hovered && io.MouseWheel != 0.0f && !(io.KeyShift && hoverPoint >= 0) && !(mode == Mode::image && (io.KeyShift || io.KeyCtrl)))
     {
@@ -4230,6 +4301,45 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 t.referenceRotation += io.MouseWheel * (io.KeyAlt ? 0.25f : 2.0f);
         }
         break;
+
+    case Mode::ruler:
+    {
+        // ends snap to a hovered track point; Ctrl snaps the direction to 15 degree steps
+        V2 p = hoverPoint >= 0 ? V2{ t.pointX[hoverPoint], t.pointZ[hoverPoint] } : mouse;
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            rulerA = rulerB = p;
+            rulerValid = true;
+            rulerDragging = true;
+        }
+        if (rulerDragging)
+        {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                if (io.KeyCtrl && hoverPoint < 0)
+                {
+                    V2 v = p - rulerA;
+                    float L = Length(v);
+                    if (L > 1e-6f)
+                    {
+                        float st = 15.0f * pi / 180.0f;
+                        float a = roundf(atan2f(v.y, v.x) / st) * st;
+                        p = rulerA + V2{ cosf(a), sinf(a) } * L;
+                    }
+                }
+                rulerB = p;
+            }
+            else
+            {
+                rulerDragging = false;
+                if (Length(rulerB - rulerA) * scale < 2.0f)
+                    rulerValid = false;   // a plain click clears it
+            }
+        }
+        if (rmbClick)
+            rulerValid = false;
+        break;
+    }
     }
     escapeRequested = false;
 

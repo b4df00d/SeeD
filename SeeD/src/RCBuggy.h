@@ -1749,13 +1749,20 @@ namespace RCBuggySim
             double areaHoles = holes * pi * 0.25 * hole * hole * 0.8;
             E.dampQuadratic = 0.5 * oilDensity * pow(areaPiston, 3) / (areaHoles * areaHoles);
 
-            // Anti-roll bar: torsion of a steel wire (L ~ 70 mm) through 25 mm levers, linked to the
-            // arm at about half its length -- so wheel-rate = (G J / L) / lever^2 * 0.5^2.
+            // Anti-roll bar: torsion of a steel wire between its two lever bends, each lever linked to
+            // its arm. B7.1 kit geometry (manual p.5 parts, measured on the p.15 / p.19 / p.24 CAD
+            // views): front twist length 28 mm, levers 21.9 mm (square to the bar), link 22.4 mm out
+            // from the inner hinge pin; rear 46 / 31.0 / 30.3 mm. The link moves linkFromPin per radian
+            // of arm, the wheel dWy, so wheel-rate = (G J / L) / lever^2 * (linkFromPin / dWy)^2.
             double wire = (front ? Fin(s.antiRollBarFront, 0) : Fin(s.antiRollBarRear, 0)) * 1e-3;
-            if (wire > 0)
+            if (wire > 0 && fabs(dWy) > 1e-9)
             {
+                const double twistLength = front ? 0.028 : 0.046;
+                const double lever = front ? 0.0219 : 0.031;
+                const double linkFromPin = front ? 0.0224 : 0.0303;
                 double J = pi * pow(wire, 4) / 32.0;
-                E.arbRate = 79e9 * J / 0.07 / (0.025 * 0.025) * 0.25;
+                double ratio = linkFromPin / fabs(dWy);
+                E.arbRate = 79e9 * J / twistLength / (lever * lever) * ratio * ratio;
             }
             else
             {

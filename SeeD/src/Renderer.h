@@ -29,6 +29,11 @@ struct RenderSettings
     uint SHARCAccumulationFrameNum = 128;
     float specularHitTRayRoughnessMax = 0.7f;
     bool specularHitTRayOpaque = true;      // RAY_FLAG_FORCE_OPAQUE on that ray: skip alpha-test any-hit
+    bool responsivityMask = true;       // DLSS-RR pInResponsivityMask from moving-object shadows (DLSS::Render; Preset F only)
+    bool responsivityFull = false;      // debug: that mask covers every pixel
+    float responsivityStrength = 2.5f;  // mask value: [-1,1] nominal, beyond is stronger (never corrupted up to 16 in testing)
+    float responsivityDecay = 0.5f;     // per-frame history kept: the mask lingers on the trail the shadow leaves
+    uint responsivityRadius = 2;        // soft dilation of the raw mask, render pixels
 };
 RenderSettings renderSettings;
 
@@ -893,12 +898,20 @@ public:
         rayTracingContextParams.SHARCAccumulationFrameNum = s.SHARCAccumulationFrameNum;
         rayTracingContextParams.specularHitTRayRoughnessMax = s.specularHitTRayRoughnessMax;
         rayTracingContextParams.specularHitTRayOpaque = s.specularHitTRayOpaque ? 1u : 0u;
+        rayTracingContextParams.responsivityFull = s.responsivityFull ? 1u : 0u;
+        rayTracingContextParams.responsivityStrength = s.responsivityStrength;
+        rayTracingContextParams.responsivityDecay = s.responsivityDecay;
+        rayTracingContextParams.responsivityRadius = s.responsivityRadius;
 
         rayTracingContextParams.BVH = raytracingContext.TLAS.srv.offset;
         rayTracingContextParams.giReservoirIndex = raytracingContext.giReservoir.Get().uav.offset;
         rayTracingContextParams.previousgiReservoirIndex = raytracingContext.giReservoir.GetPrevious().uav.offset;
         rayTracingContextParams.lightedIndex = GetRegisteredResource("lighted").uav.offset;
         rayTracingContextParams.specularHitDistanceIndex = GetRegisteredResource("specularHitDistance").uav.offset;
+        rayTracingContextParams.responsivityMaskIndex = GetRegisteredResource("responsivityMask").uav.offset;
+        rayTracingContextParams.responsivityRawIndex = GetRegisteredResource("responsivityRaw").uav.offset;
+        rayTracingContextParams.responsivityHistoryIndex0 = GetRegisteredResource("responsivityHistory0").uav.offset;
+        rayTracingContextParams.responsivityHistoryIndex1 = GetRegisteredResource("responsivityHistory1").uav.offset;
         rayTracingContextParams.instancesRaytracingHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracing.GetResource().uav.offset;
         rayTracingContextParams.instancesRaytracingCountHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracingCount.GetResource().uav.offset;
 
@@ -938,7 +951,9 @@ public:
             | (options.debugDraw == Options::DebugDraw::GIAlbedo ? HLSL::EditorDebugGIAlbedo : 0)
             | (options.debugDraw == Options::DebugDraw::GINormals ? HLSL::EditorDebugGINormals : 0)
             | (options.debugDraw == Options::DebugDraw::overdraw && OverdrawTarget(false) ? HLSL::EditorDebugOverdraw : 0)
-            | (options.debugDraw == Options::DebugDraw::hazeMap ? HLSL::EditorDebugHazeMap : 0);
+            | (options.debugDraw == Options::DebugDraw::hazeMap ? HLSL::EditorDebugHazeMap : 0)
+            | (options.debugDraw == Options::DebugDraw::motionVectors ? HLSL::EditorDebugMotionVectors : 0)
+            | (options.debugDraw == Options::DebugDraw::responsivityMask ? HLSL::EditorDebugResponsivityMask : 0);
 #endif
         editorContextParams.debugBufferHeapIndex = editorContext.indirectDebugBuffer.GetResource().uav.offset;
         editorContextParams.debugVerticesHeapIndex = editorContext.EnsureDebugVertices(false) ? editorContext.indirectDebugVertices.GetResource().uav.offset : HLSL::invalidUINT;
@@ -1938,9 +1953,15 @@ class Lighting : public Pass
 {
     ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
     ViewResource specularHitDistance{ this, "specularHitDistance", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
+    ViewResource responsivityMask{ this, "responsivityMask", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) }; // DLSS-RR responsivity (R16F or R8_SNORM), > 0 = moving-object shadow
+    // responsivity.hlsl inputs: raytracing2.hlsl's raw this-frame flags, and the ping-pong presence history
+    ViewResource responsivityRaw{ this, "responsivityRaw", ViewTexture::Texture(DXGI_FORMAT_R8_UNORM) };
+    ViewResource responsivityHistory0{ this, "responsivityHistory0", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) }; // R16F: R8 decay would stall on rounding
+    ViewResource responsivityHistory1{ this, "responsivityHistory1", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
     ViewResource depth{ this, "depth" };
     Components::Handle<Components::Shader> rayDispatchShader;
     Components::Handle<Components::Shader> applyLightingShader;
+    Components::Handle<Components::Shader> responsivityShader;
 
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
@@ -1949,6 +1970,7 @@ public:
         ZoneScoped;
         rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\raytracing2.hlsl|Query");
         applyLightingShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lighting.hlsl|Lighting");
+        responsivityShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\responsivity.hlsl|Responsivity");
 
         Open();
         // a render target heap resource is undefined until a Discard / Clear: the compute writes don't
@@ -1957,6 +1979,10 @@ public:
         commandBuffer.Get().cmd->DiscardResource(lighted.Get().GetResource(), nullptr);
         lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         specularHitDistance.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        responsivityMask.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        responsivityRaw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        responsivityHistory0.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        responsivityHistory1.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
     }
@@ -1987,6 +2013,18 @@ public:
         view->raytracingContext.giReservoir.Get().Barrier(commandBuffer.Get());
         lighted.Get().Barrier(commandBuffer.Get());
         specularHitDistance.Get().Barrier(commandBuffer.Get());
+        responsivityRaw.Get().Barrier(commandBuffer.Get());
+
+        // DLSS-RR responsivity mask: dilate the raw shadow flags, add the reprojected decayed history
+        {
+            GPUMarker marker(commandBuffer.Get(), "responsivity");
+            Shader& responsivity = *assetLibrary.Get<Shader>(responsivityShader.Get().id, true);
+            commandBuffer->SetCompute(responsivity, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(responsivity.DispatchX(view->renderResolution.x), responsivity.DispatchY(view->renderResolution.y), 1);
+        }
+        responsivityMask.Get().Barrier(commandBuffer.Get());
+        responsivityHistory0.Get().Barrier(commandBuffer.Get());
+        responsivityHistory1.Get().Barrier(commandBuffer.Get());
 
         // close the "lighting" zone (trace + temporal ReSTIR) and time the second dispatch separately
         profiler.EndProfile(commandBuffer.Get());
@@ -2933,6 +2971,7 @@ class DLSS : public Pass
     ViewResource lighted{ this, "lighted" };
     ViewResource transparencyLayer{ this, "transparencyLayer" };
     ViewResource specularHitDistance{ this, "specularHitDistance" };
+    ViewResource responsivityMask{ this, "responsivityMask" };
     ViewResource upscaled{ this, "upscaled", ViewTexture::DisplayRenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) }; // must be the same as Lighted input
 
 public:
@@ -3256,6 +3295,8 @@ public:
                 dlss_eval_params.pInDepth = depth.Get().GetResource();
                 dlss_eval_params.pInMotionVectors = motion.Get().GetResource();
                 dlss_eval_params.pInSpecularHitDistance = specularHitDistance.Get().GetResource();
+                if (renderSettings.responsivityMask)
+                    dlss_eval_params.pInResponsivityMask = responsivityMask.Get().GetResource(); // UAV at rest, like specularHitDistance. Not pInBiasCurrentColorMask: the DLSS guide (3.15) says the latest models ignore it
                 dlss_eval_params.pInTransparencyLayer = transparencyLayer.Get().GetResource();
                 dlss_eval_params.InFrameTimeDeltaInMsec = engineTime.deltaSeconds * 1000.0f;
                 dlss_eval_params.InMVScaleX = (float)view->renderResolution.x; // because my MotionVectors are in uv space

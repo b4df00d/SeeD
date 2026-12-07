@@ -103,7 +103,11 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         if (instance.rtFlags & HLSL::RTInstanceFlagDisableOMMs)
             instanceDesc.Flags |= HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_DISABLE_OMMS;
 
-        instanceDesc.InstanceMask = 0xFF;
+        // Moving this frame (previous is re-uploaded == current on the frame after an instance stops,
+        // see UpdateInstances' settle frame): its shadows feed the DLSS-RR bias-current-color mask
+        bool moving = any(instance.current[0] != instance.previous[0]) || any(instance.current[1] != instance.previous[1])
+                   || any(instance.current[2] != instance.previous[2]) || any(instance.current[3] != instance.previous[3]);
+        instanceDesc.InstanceMask = moving ? HLSL::RTInstanceMaskMoving : HLSL::RTInstanceMaskStatic;
         
     
         // mesh or material opted out of ray tracing: only in the TLAS when neither did

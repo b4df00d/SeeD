@@ -156,7 +156,12 @@ void PathTraceRays()
     // and of the same scale (and RR weighs hitT less there anyway).
     float specularHitTSum = 0.0f;
     float anyHitTSum = 0.0f;
-    uint hitTCounts = 0; // specular count << 16 | any count (fewer values live across TraceRay)
+    // specular count << 16 | any count (bits 0-14) | responsivityBit (fewer values live across TraceRay)
+    uint hitTCounts = 0;
+    // DLSS-RR responsivity mask: the primary surface's shadow ray was blocked by a moving instance.
+    // The shadow moves over static ground (zero motion vectors), so RR keeps the old lit/shadowed history
+    // there: the shadow fades and leaves a trail. The mask tells RR to favour this frame's color.
+    const uint responsivityBit = 0x8000u;
     // Direction of the dedicated hitT guide ray (see after the sample loop), sampled at bounce 0 where
     // the primary surface is already resolved: bit 31 = valid, 15:15 octahedral. 1 = sky pixel, 0 = not
     // decided yet. Re-resolving the surface after the loop (visibility buffer + material textures) cost
@@ -535,7 +540,17 @@ void PathTraceRays()
                 float3 lightVisibility = neeShadowRay ? CastShadowRay(AccelerationStructure, hitPos, geometryNormal, neeDirection, neeDistance) : float3(1, 1, 1);
 #ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
                 if (bounce == 0)
+                {
                     accumulatedSampleData.radiance += neeRadiance * lightVisibility; // direct light (UpdateSampleData is a plain +=)
+
+                    // Occluded primary shadow ray: re-trace it against the moving instances only to learn
+                    // whether one of them casts this shadow. Only shadowed pixels pay for the second ray, and
+                    // it skips every static BLAS. The front-facing test keeps CastShadowRay's back-face
+                    // early-out (returns 0 untraced) from flagging the terminator.
+                    if (neeShadowRay && any(lightVisibility < 1.0f) && dot(geometryNormal, neeDirection) > 0.0f
+                        && any(CastShadowRay(AccelerationStructure, hitPos, geometryNormal, neeDirection, neeDistance, HLSL::RTInstanceMaskMoving) < 1.0f))
+                        hitTCounts |= responsivityBit;
+                }
                 else
 #endif // !(SHARC_UPDATE)
                     sampleRadiance += neeRadiance * lightVisibility;
@@ -635,7 +650,11 @@ void PathTraceRays()
     lighted[pixel] = color;
 
     uint specularHitTCount = hitTCounts >> 16;
-    uint anyHitTCount = hitTCounts & 0xFFFF;
+    uint anyHitTCount = hitTCounts & 0x7FFFu;
+
+    // raw this-frame mask; responsivity.hlsl dilates it, adds the decayed history and scales it for DLSS-RR
+    RWTexture2D<float> responsivityRaw = ResourceDescriptorHeap[rtParameters.responsivityRawIndex];
+    responsivityRaw[pixel] = (hitTCounts & responsivityBit) ? 1.0f : 0.0f;
 
     // No sample picked the specular lobe off the primary surface: trace one ray along a
     // specular sample just for the guide. Dielectrics pick that lobe ~10% of the time

@@ -1099,7 +1099,7 @@ public:
             options.debugMode = (Options::DebugMode)debugModeIndex;
 
             int debugDrawIndex = (int)options.debugDraw;
-            const char* itemsDraw[] = { "none", "albedo", "normals", "clusters", "triangles", "lighting", "GIprobes", "GIBounces", "GIAlbedo", "GINormals", "overdraw", "hazeMap" };
+            const char* itemsDraw[] = { "none", "albedo", "normals", "clusters", "triangles", "lighting", "GIprobes", "GIBounces", "GIAlbedo", "GINormals", "overdraw", "hazeMap", "motionVectors", "responsivityMask" };
             ImGui::Combo("debugDraw", &debugDrawIndex, itemsDraw, IM_ARRAYSIZE(itemsDraw));
             ImGui::SetItemTooltip("Replace the final image with a debug buffer visualization.");
             options.debugDraw = (Options::DebugDraw)debugDrawIndex;
@@ -1155,6 +1155,18 @@ public:
                     rt.specularHitTRayOpaque = opaque ? 1u : 0u;
                 ImGui::SetItemTooltip("Force that guide ray opaque: skips the alpha-test any-hit, cutouts count as solid.");
             }
+            ImGui::Checkbox("responsivityMask", &rt.responsivityMask);
+            ImGui::SetItemTooltip("DLSS-RR responsivity mask on pixels shadowed by a moving object (stops moving shadows fading and trailing).\nOnly RR Preset F reads it.");
+            ImGui::BeginDisabled(!rt.responsivityMask);
+            ImGui::Checkbox("responsivityFull", &rt.responsivityFull);
+            ImGui::SetItemTooltip("Debug: the mask covers every pixel (DLSS-RR more responsive everywhere).");
+            ImGui::SliderFloat("responsivityStrength", &rt.responsivityStrength, -2.0f, 8.0f, "%.2f");
+            ImGui::SetItemTooltip("Value written in the mask (R16F: no hard cap). [-1,1] is NVIDIA's nominal range: > 0 more responsive (less ghosting, more noise), < 0 more stable. Beyond 1 is stronger but may corrupt the image. Ctrl+click to type any value.");
+            ImGui::SliderFloat("responsivityDecay", &rt.responsivityDecay, 0.0f, 0.99f);
+            ImGui::SetItemTooltip("Share of last frame's mask kept each frame (reprojected): keeps the mask on the trail the moving shadow leaves. 0 = this frame's shadow only.");
+            ImGui::SliderInt("responsivityRadius", (int*)&rt.responsivityRadius, 0, 8);
+            ImGui::SetItemTooltip("Soft dilation of the shadow mask, in render pixels.");
+            ImGui::EndDisabled();
 
             if (ImGui::TreeNode("Advanced##rt"))
             {

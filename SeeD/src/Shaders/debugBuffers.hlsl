@@ -103,6 +103,27 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
         }
         lighted[dtid.xy] = float4(lerp(albedo * 0.2f, color, 0.8f), 1);
     }
+    else if (editorContext.debugFlags & HLSL::EditorDebugMotionVectors)
+    {
+        // Motion in render pixels: hue = direction (+x red, +y green), brightness = log2(1 + length)/4:
+        // 0.1 px -> 0.03, 1 px -> 0.25, 3 px -> 0.5, 15+ px -> 1, so a car spinning under a tracking
+        // camera still shows. Black = no motion: static ground under a still camera must read black.
+        Texture2D<float2> motionT = ResourceDescriptorHeap[viewContext.motionIndex];
+        float2 px = motionT[dtid.xy] * viewContext.renderResolution.xy;
+        float len = length(px);
+        float3 color = len > 0.01f ? float3(0.5f + 0.5f * px / len, 0.5f) * saturate(log2(1.0f + len) / 4.0f) : 0.0f;
+        lighted[dtid.xy] = float4(color, 1);
+    }
+    else if ((editorContext.debugFlags & HLSL::EditorDebugResponsivityMask) && raytracing)
+    {
+        // Over the dimmed albedo: red = this frame's shadow of a moving instance (raw), yellow = the mask
+        // DLSS-RR gets relative to responsivityStrength (dilation + decaying trail)
+        RWTexture2D<float> mask = ResourceDescriptorHeap[rtParameters.responsivityMaskIndex];
+        RWTexture2D<float> raw = ResourceDescriptorHeap[rtParameters.responsivityRawIndex];
+        float relative = saturate(abs(mask[dtid.xy] / (abs(rtParameters.responsivityStrength) > 1e-4f ? rtParameters.responsivityStrength : 1.0f)));
+        float3 color = lerp(albedo * 0.3f, float3(1, 1, 0), relative);
+        lighted[dtid.xy] = float4(raw[dtid.xy] > 0.5f ? float3(1, 0, 0) : color, 1);
+    }
     else if (editorContext.debugFlags & HLSL::EditorDebugLighting)
     {
     }

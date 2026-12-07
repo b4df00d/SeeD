@@ -225,7 +225,7 @@ void GetLightData(HLSL::Light light, float3 surfacePos, float2 rand2, bool enabl
 
 // Casts a shadow ray and returns true if light is not occluded ie. it hits nothing
 // Note that we use dedicated hit group with simpler shaders for shadow rays
-float3 CastShadowRay(RaytracingAccelerationStructure accelerationStructure, float3 hitPosition, float3 surfaceNormal, float3 directionToLight, float tracingDistance)
+float3 CastShadowRay(RaytracingAccelerationStructure accelerationStructure, float3 hitPosition, float3 surfaceNormal, float3 directionToLight, float tracingDistance, uint instanceMask = 0xFF)
 {
     // No need to cast shadow rays for back-facing primitives if there is no transmission
     if (!rtParameters.enableTransmission && dot(surfaceNormal, directionToLight) < 0)
@@ -251,7 +251,7 @@ float3 CastShadowRay(RaytracingAccelerationStructure accelerationStructure, floa
     rayFlags &= (~RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
 #endif // DISABLE_BACK_FACE_CULLING
     //rayFlags &= (~RAY_FLAG_FORCE_OPAQUE);
-    TraceRay(accelerationStructure, rayFlags, 0xFF, SHADOW_RAY_INDEX, 0, SHADOW_RAY_INDEX, ray, payload);
+    TraceRay(accelerationStructure, rayFlags, instanceMask, SHADOW_RAY_INDEX, 0, SHADOW_RAY_INDEX, ray, payload);
 
     return payload.missed ? payload.visibility : float3(0, 0, 0);
 }

@@ -105,6 +105,8 @@ struct Options
         GINormals,
         overdraw,
         hazeMap,
+        motionVectors,
+        responsivityMask,
     };
     DebugDraw debugDraw = DebugDraw::none;
     int debugHazeLayer = 1; // haze layer shown by DebugDraw::hazeMap

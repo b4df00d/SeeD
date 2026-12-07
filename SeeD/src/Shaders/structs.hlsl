@@ -461,6 +461,12 @@ namespace HLSL
     // (inactive TLAS instance). The material's own opt-out is read on the GPU (MaterialFlagNoRayTracing)
     static const uint RTInstanceFlagNoRayTracing = 1u << 1;
 
+    // D3D12_RAYTRACING_INSTANCE_DESC.InstanceMask (culling.hlsl). Every ray traces with 0xFF; the
+    // DLSS-RR responsivity mask (raytracing2.hlsl) re-traces an occluded primary shadow ray
+    // with RTInstanceMaskMoving alone to learn whether a moving object casts that shadow.
+    static const uint RTInstanceMaskStatic = 1u << 0;
+    static const uint RTInstanceMaskMoving = 1u << 1; // instance.current != instance.previous this frame
+
     struct Instance
     {
         float4x4 current; // FFS hlsl++ does store 4x3 and 4x3 in the same way ... BS ! TODO : make the 4x3 packing work
@@ -760,6 +766,14 @@ namespace HLSL
         // surfaces with roughness < this (0 = never). Costs ~30% of lightingTrace at 0.7.
         float specularHitTRayRoughnessMax;
         hbool specularHitTRayOpaque; // RAY_FLAG_FORCE_OPAQUE on that ray: skip alpha-test any-hit
+        uint responsivityMaskIndex; // DLSS-RR pInResponsivityMask (R16_FLOAT, [-1,1] nominal, Preset F only), written by responsivity.hlsl
+        hbool responsivityFull;     // debug: the mask covers every pixel
+        float responsivityStrength; // value written in the mask (0 = no effect, > 1 stronger but may corrupt)
+        uint responsivityRawIndex;  // R8_UNORM, raytracing2.hlsl: 1 = primary shadow ray blocked by a moving instance
+        uint responsivityHistoryIndex0; // R16_FLOAT ping-pong presence history [0,1], frameNumber parity picks read/write
+        uint responsivityHistoryIndex1;
+        float responsivityDecay;    // history kept per frame (0 = this frame only): covers the trail the shadow leaves
+        uint responsivityRadius;    // soft dilation of the raw mask, in render pixels
     };
     
     struct GIReservoir
@@ -802,6 +816,8 @@ namespace HLSL
     static const uint EditorDebugGINormals       = 1u << 10;
     static const uint EditorDebugOverdraw        = 1u << 11;
     static const uint EditorDebugHazeMap         = 1u << 12;
+    static const uint EditorDebugMotionVectors   = 1u << 13;
+    static const uint EditorDebugResponsivityMask        = 1u << 14; // DLSS-RR responsivity mask
 
     struct EditorContext
     {

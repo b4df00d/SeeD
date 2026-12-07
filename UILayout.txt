@@ -1,12 +1,14 @@
 Profiler 1
-AssetLibrary 0
+AssetLibrary 1
 Hierarchy 1
 GPUResources 1
-Option 1
-PostProcess 1
+Instances 0
+Rendering 1
+MeshStorage 1
 HandlePicking 0
 FileBrowser 0
 Property 1
 Guizmo 1
 ECS 0
+Lights 0
 MainMenu 1
