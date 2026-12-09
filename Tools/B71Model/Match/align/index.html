@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>B7.1 alignment</title>
+<style>
+:root { --bg:#1d1f23; --panel:#26292e; --line:#3a3e45; --text:#d9dce1; --dim:#8b919a; --acc:#4da3ff; --warn:#ffb347; --ok:#5ccf7a; --bad:#ff6b6b; }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:12px/1.4 system-ui, "Segoe UI", sans-serif; }
+#app { display:grid; grid-template-columns:300px 1fr 330px; grid-template-rows:34px 1fr 24px; height:100vh; }
+#top { grid-column:1/4; display:flex; gap:6px; align-items:center; padding:0 8px; background:var(--panel); border-bottom:1px solid var(--line); }
+#left, #right { overflow:auto; background:var(--panel); padding:6px 8px; }
+#left { border-right:1px solid var(--line); } #right { border-left:1px solid var(--line); }
+#stage { position:relative; overflow:hidden; background:#111; }
+#cv { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; }
+#status { grid-column:1/4; display:flex; gap:14px; align-items:center; padding:0 8px; background:var(--panel); border-top:1px solid var(--line); color:var(--dim); white-space:nowrap; overflow:hidden; }
+h3 { margin:10px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+button, select, input, textarea { background:#1b1d21; color:var(--text); border:1px solid var(--line); border-radius:3px; font:inherit; padding:2px 6px; }
+button { cursor:pointer; } button:hover { border-color:var(--acc); }
+button.on { background:var(--acc); color:#000; border-color:var(--acc); }
+input[type=number] { width:70px; } input[type=range] { width:90px; vertical-align:middle; }
+textarea { width:100%; min-height:46px; resize:vertical; }
+.row { display:flex; gap:6px; align-items:center; margin:3px 0; flex-wrap:wrap; }
+.item { border:1px solid var(--line); border-radius:4px; padding:4px 6px; margin:4px 0; }
+.item.sel { border-color:var(--acc); }
+.item .hd { display:flex; gap:6px; align-items:center; cursor:pointer; }
+.item .hd b { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dim { color:var(--dim); } .warn { color:var(--warn); } .ok { color:var(--ok); } .bad { color:var(--bad); }
+.views button { margin:2px 2px 0 0; }
+.tag { font-size:10px; padding:0 4px; border-radius:3px; border:1px solid var(--line); }
+.st-open { color:var(--warn); } .st-ok { color:var(--ok); } .st-changed { color:var(--acc); } .st-comment { color:#c79bff; }
+#toast { position:absolute; right:10px; top:10px; background:#000c; padding:6px 10px; border-radius:4px; display:none; }
+table.kv { border-collapse:collapse; width:100%; } table.kv td { padding:1px 3px; border-bottom:1px solid #2f3238; vertical-align:top; }
+code { color:#9fd0ff; }
+#help { position:absolute; left:10px; bottom:10px; background:#000b; padding:8px 10px; border-radius:4px; display:none; max-width:520px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <b>B7.1 alignment</b>
+    <span class="dim">tool:</span>
+    <button data-mode="select" title="V: select / drag markers">Select V</button>
+    <button data-mode="point" title="P: place the active point in this view">Point P</button>
+    <button data-mode="axis" title="A: two clicks = the active axis in this view">Axis A</button>
+    <button data-mode="pair" title="F: click a photo feature, then where it is on the manual">Photo pair F</button>
+    <button data-mode="ruler" title="R: two clicks on a length you measured on the real car, then type it: it sets the view's scale">Ruler R</button>
+    <button data-mode="hppair" title="G: click a hardpoint, then where the manual draws it: fits this view's camera">Camera pair G</button>
+    <span style="flex:1"></span>
+    <span id="saveState" class="dim"></span>
+    <button id="btnSave" title="Ctrl+S">Save</button>
+    <button id="btnReload" title="reload alignment.json and the model">Reload</button>
+    <button id="btnHelp">?</button>
+  </div>
+  <div id="left">
+    <h3>Views</h3>
+    <div class="views" id="views"></div>
+    <h3>Display</h3>
+    <div class="row">manual <input type="range" id="opRef" min="0" max="1" step="0.05" value="1"></div>
+    <div class="row">model lines <input type="range" id="opEdges" min="0" max="1" step="0.05" value="0.8"></div>
+    <div class="row">model render <input type="range" id="opShade" min="0" max="1" step="0.05" value="0"></div>
+    <div class="row"><label><input type="checkbox" id="showHP" checked> hardpoints</label>
+      <label><input type="checkbox" id="showHPL" checked> left side</label>
+      <label><input type="checkbox" id="showLabels" checked> labels</label></div>
+    <div class="row"><label><input type="checkbox" id="dragHP" checked> hardpoints draggable (Select tool)</label></div>
+    <div class="row">filter <input id="hpFilter" placeholder="e.g. rear" style="width:150px"></div>
+    <h3>Camera (this view)</h3>
+    <div class="row"><label><input type="checkbox" id="previewCams"> preview proposed cameras</label></div>
+    <div id="camera"></div>
+    <h3>Layers (this view) <button id="addLayer" title="add a photo or another manual view to this view">+</button></h3>
+    <div id="layers"></div>
+  </div>
+  <div id="stage"><canvas id="cv"></canvas><div id="toast"></div>
+    <div id="help">
+      <b>Mouse</b>: wheel = zoom, right or middle drag (or Space + drag) = pan, double-click right = fit.<br>
+      <b>Select V</b>: drag any marker (point, axis end, photo pair end); Del removes it.<br>
+      <b>Point P</b>: click = the active point's position in this view. Two or more views give its 3D position.
+      Shift+click when this view shows the car's OTHER side (e.g. RV_p24 = left rear, RC_p15 = right rear): the point is
+      taken mirrored there (symmetric car).<br>
+      <b>Axis A</b>: two clicks along the axis in this view. Two views (not looking along the same line) give the 3D axis.<br>
+      <b>Photo pair F</b>: click a feature on the photo, then where it should sit on the manual. Pin a pair to keep it fixed
+      (the pivot: scale and rotation happen about it).<br>
+      <b>Camera pair G</b>: click a hardpoint, then where the manual draws it. Two or more pairs fit this view's camera
+      (scale + shift, roll too if "keep rotation" is off) into a proposal, previewed at once.<br>
+      <b>Keys</b>: 1-9 views, Ctrl+S save, Esc cancel, H hardpoints, E model lines, M manual, D photo diff.<br>
+      Everything is saved to <code>tools/alignment.json</code> (auto-save 1 s after a change). Claude reads and writes the
+      same file; the page picks up its changes on its own.
+    </div>
+  </div>
+  <div id="right">
+    <h3>Checks</h3>
+    <div id="checks"></div>
+    <div class="row"><button id="addCheck">+ check / note</button></div>
+    <h3>Points <button id="addPoint">+</button></h3>
+    <div id="points"></div>
+    <h3>Axes <button id="addAxis">+</button></h3>
+    <div id="axes"></div>
+    <h3>Proposed hardpoints</h3>
+    <div id="proposed"></div>
+  </div>
+  <div id="status"><span id="stView"></span><span id="stPx"></span><span id="stMm"></span><span id="stHint"></span></div>
+</div>
+<script src="/app/app.js"></script>
+</body>
+</html>

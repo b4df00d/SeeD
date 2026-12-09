@@ -95,8 +95,8 @@
     <GenerateManifest>true</GenerateManifest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|X64'">
-    <OutDir>Bin\Desktop_2022\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>Bin\Desktop_2022\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir>..\..\..\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>..\..\..\$(Platform)\$(Configuration)\obj\DirectXTex\</IntDir>
     <TargetName>DirectXTex</TargetName>
     <GenerateManifest>true</GenerateManifest>
   </PropertyGroup>
@@ -107,8 +107,8 @@
     <GenerateManifest>true</GenerateManifest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|X64'">
-    <OutDir>Bin\Desktop_2022\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>Bin\Desktop_2022\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir>..\..\..\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>..\..\..\$(Platform)\$(Configuration)\obj\DirectXTex\</IntDir>
     <TargetName>DirectXTex</TargetName>
     <GenerateManifest>true</GenerateManifest>
   </PropertyGroup>

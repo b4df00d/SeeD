@@ -1,0 +1,27 @@
+# SeeD RC buggy setup -- [section] then key = value, '#' comments.
+# Loading is partial: keys left out keep the car's current values.
+# B7.1 kit: 22.5 deg kick-up (0 deg bulkhead), +2.5 caster insert, rear toe-in 2 / anti-squat 1 (manual p.10, p.24).
+# B7.1 suspension hardpoints from the user's caliper measurements + zoomed front/rear photos (2026-12-02).
+# Only the moved hardpoints; shocks tops, steering bellcrank/tie inner, driveshaft, wheels sizes, setup are untouched.
+# Assumed (not measured): front inner pin height (kept 32.7 mm = 10.4 above chassis bottom), fore-aft (Z) positions,
+# front hub shape (B5 caster/steering block placed on the measured pins), rear hub = level axle through the hex.
+
+[RCBuggyGeometry]
+frontLowerInner = 0.014 0.0327 0.163
+frontLowerOuter = 0.0918765 0.0359434 0.159364
+frontUpperInner = 0.021 0.059626 0.170516
+frontUpperOuter = 0.0908073 0.0615898 0.153396
+frontKingpinTop = 0.102781 0.0591402 0.148281
+frontKingpinBottom = 0.102905 0.026853 0.16335
+frontTieOuter = 0.0918652 0.0433467 0.129948
+frontWheelCenter = 0.108096 0.0428 0.151872
+frontAxle = 0.999986 0.0046847 0.00230207
+rearLowerInner = 0.0171 0.0293 -0.1363
+rearLowerOuter = 0.0960002 0.0311469 -0.126425
+rearUpperInner = 0.0188 0.0601 -0.1354
+rearUpperOuter = 0.08981 0.0607775 -0.12972
+rearWheelCenter = 0.0974105 0.04374 -0.124803
+rearAxle = 0.999377 -0.0047989 0.0349615
+frontLowerAxis = 0 0.382683 0.92388
+rearLowerAxis = 0.0348942 -0.0174418 -0.999239
+rearShockBottom = 0.068 0.0314915 -0.137

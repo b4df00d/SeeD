@@ -1,6 +1,6 @@
 #pragma once
 
-// RC track generator: a port of the Blender add-on Blender-Track/rc_track_builder.py.
+// RC track generator: a port of the Blender add-on Tools/TrackBuilder/rc_track_builder.py.
 //
 //  - Components::Track holds EVERYTHING about a track: the clicked centerline points, the jumps,
 //    every generation setting and the material handles. A track is one entity, and one .seed
@@ -3128,7 +3128,7 @@ static Components::Handle<Components::Material> MakeTrackMaterial(const char* na
     return Components::Handle<Components::Material>{ e };
 }
 
-// The carpet textures the add-on wrote (Blender-Track/RC_*_Albedo.png / _Normal.png), when they are
+// The carpet textures the add-on wrote (Tools/TrackBuilder/RC_*_Albedo.png / _Normal.png), when they are
 // somewhere in the project's import path. Otherwise the materials keep their flat colour.
 static Components::Handle<Components::Texture> TrackTexture(const char* file)
 {

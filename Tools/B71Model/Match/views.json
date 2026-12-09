@@ -1,0 +1,478 @@
+{
+ "TV_p19": {
+  "ref": "TV_p19.png",
+  "page": 19,
+  "step": "Bag 10 Step 2 (top view)",
+  "cam": {
+   "R": [
+    [
+     -1,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     -1
+    ],
+    [
+     0,
+     1,
+     0
+    ]
+   ],
+   "k": 2.494818,
+   "c": [
+    314.478,
+    433.752
+   ]
+  },
+  "hide": [
+   "Battery",
+   "Battery Holders",
+   "Wheel"
+  ],
+  "note": "before the battery; ESC / receiver fitted",
+  "cam_note": "2026-12-08 alignment tool (rev 483): 14 hardpoint pairs, worst 4.07 mm; scale -0.207%, shift [0.48, 3.75] px from k 2.5, c [314.0, 430.0]"
+ },
+ "FV_p24": {
+  "ref": "FV_p24.png",
+  "page": 24,
+  "step": "setup sheet front corner (= p.18 Bag 9 Step 7), hinge-axis view",
+  "cam": {
+   "R": [
+    [
+     -1,
+     0,
+     0
+    ],
+    [
+     0,
+     0.923879754,
+     -0.382682898
+    ],
+    [
+     0,
+     0.382682898,
+     0.923879754
+    ]
+   ],
+   "k": 9.850191,
+   "c": [
+    1224.929,
+    292.529
+   ]
+  },
+  "hide": [
+   "Shock Body",
+   "Shock Shaft",
+   "Camber Link",
+   "Steering Link",
+   "Tower Cover",
+   "Side Rails",
+   "Side Rail Posts",
+   "Wheel",
+   "Tower Hardware"
+  ],
+  "hide_zmin_below": 60.0,
+  "note": "sub-assembly: no shock or links",
+  "cam_note": "2026-12-08 alignment tool (rev 483): 3 hardpoint pairs, worst 1.02 mm; scale -1.498%, shift [-11.84, 5.31] px from k 10.0, c [1236.765, 287.215]"
+ },
+ "RV_p24": {
+  "ref": "RV_p24.png",
+  "page": 24,
+  "step": "setup sheet rear corner",
+  "cam": {
+   "R": [
+    [
+     1.0,
+     -0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ],
+   "k": 8.8,
+   "c": [
+    1062.494,
+    912.1199120000001
+   ]
+  },
+  "hide": [
+   "Shock Body",
+   "Shock Shaft",
+   "Camber Link",
+   "Motor",
+   "Side Rails",
+   "Side Rail Posts",
+   "Wheel",
+   "Tower Hardware"
+  ],
+  "hide_zmax_above": -60.0,
+  "note": "sub-assembly: no shock or camber link",
+  "cam_note": "2026-12-08: k 8.8 kept (kit dims, model edges); cx shifted 1090.32 -> 1062.49 (-3.16 mm) so the user's mirrored points agree with RC_p15 (k 7.358)"
+ },
+ "SV_p15": {
+  "ref": "SV_p15.png",
+  "page": 15,
+  "step": "Bag 8 Step 2, front sub-assembly from above its kick-up",
+  "cam": {
+   "R": [
+    [
+     0.9999999999999999,
+     -0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.3826829187467757,
+     0.923879745258791
+    ],
+    [
+     0.0,
+     0.923879745258791,
+     -0.3826829187467756
+    ]
+   ],
+   "k": 5.06,
+   "c": [
+    637.02024,
+    1021.6294648351171
+   ]
+  },
+  "hide": [
+   "Shock Body",
+   "Shock Shaft",
+   "Steering Link",
+   "Battery",
+   "Battery Holders",
+   "Battery Foam",
+   "ESC",
+   "Receiver",
+   "Top Plate",
+   "Wheel"
+  ],
+  "note": "camber links on, steering links loose; no shocks or electronics; the two steering links are drawn exploded above the assembly: excluded",
+  "exclude_components": [
+   [
+    350,
+    45
+   ],
+   [
+    880,
+    45
+   ]
+  ]
+ },
+ "ISO_p19": {
+  "ref": "ISO_p19.png",
+  "page": 19,
+  "step": "Bag 10 Step 2, 3/4 iso from front-left above",
+  "cam": {
+   "R": [
+    [
+     -0.7071067811865476,
+     0.0,
+     -0.7071067811865476
+    ],
+    [
+     0.40824829046386313,
+     0.8164965809277258,
+     -0.40824829046386313
+    ],
+    [
+     -0.5773502691896258,
+     0.5773502691896258,
+     0.5773502691896258
+    ]
+   ],
+   "k": 3.2111682879903714,
+   "c": [
+    642.0649043902476,
+    612.4426312850854
+   ]
+  },
+  "hide": [
+   "Battery",
+   "Battery Holders",
+   "ESC",
+   "Receiver",
+   "Wheel"
+  ],
+  "exclude_components": [
+   [
+    470,
+    70
+   ],
+   [
+    470,
+    165
+   ],
+   [
+    550,
+    240
+   ],
+   [
+    550,
+    345
+   ]
+  ],
+  "note": "ESC, its tape, receiver box exploded above-left; motor fan fitted (not modelled)",
+  "fit": {
+   "edge chamfer px": 6.14,
+   "silhouette IoU": 0.9212
+  },
+  "rot_locked": true
+ },
+ "ISO_p20a": {
+  "ref": "ISO_p20a.png",
+  "page": 20,
+  "step": "Bag 10 Step 3, battery + holders exploded",
+  "cam": {
+   "R": [
+    [
+     -0.7071067811865476,
+     0.0,
+     -0.7071067811865476
+    ],
+    [
+     0.40824829046386313,
+     0.8164965809277258,
+     -0.40824829046386313
+    ],
+    [
+     -0.5773502691896258,
+     0.5773502691896258,
+     0.5773502691896258
+    ]
+   ],
+   "k": 2.13935614827527,
+   "c": [
+    429.5161178455944,
+    609.5756926149579
+   ]
+  },
+  "hide": [
+   "Battery",
+   "Battery Holders",
+   "Wheel"
+  ],
+  "exclude_polys": [
+   [
+    [
+     290,
+     0
+    ],
+    [
+     570,
+     0
+    ],
+    [
+     570,
+     255
+    ],
+    [
+     530,
+     345
+    ],
+    [
+     480,
+     392
+    ],
+    [
+     300,
+     330
+    ]
+   ]
+  ],
+  "note": "battery, holders and screws exploded above",
+  "fit": {
+   "edge chamfer px": 4.72,
+   "silhouette IoU": 0.9119
+  },
+  "rot_locked": true
+ },
+ "ISO_p20b": {
+  "ref": "ISO_p20b.png",
+  "page": 20,
+  "step": "Bag 10 Step 4, body exploded",
+  "cam": {
+   "R": [
+    [
+     -0.7071067811865476,
+     0.0,
+     -0.7071067811865476
+    ],
+    [
+     0.40824829046386313,
+     0.8164965809277258,
+     -0.40824829046386313
+    ],
+    [
+     -0.5773502691896258,
+     0.5773502691896258,
+     0.5773502691896258
+    ]
+   ],
+   "k": 2.3940837235503047,
+   "c": [
+    483.15367541275725,
+    696.306772547524
+   ]
+  },
+  "hide": [
+   "Wheel"
+  ],
+  "exclude_components": [
+   [
+    450,
+    150
+   ]
+  ],
+  "note": "complete car without wheels, body above",
+  "fit": {
+   "silhouette IoU": 0.9057,
+   "edge chamfer px": 4.76
+  },
+  "rot_locked": true
+ },
+ "REAR3Q_p19": {
+  "ref": "REAR3Q_p19.png",
+  "page": 19,
+  "step": "Bag 10 Step 1, rear 3/4 iso (motor, fan, pinion exploded)",
+  "cam": {
+   "R": [
+    [
+     -0.7071067811865476,
+     0.0,
+     0.7071067811865476
+    ],
+    [
+     -0.40824829046386313,
+     0.8164965809277258,
+     -0.40824829046386313
+    ],
+    [
+     0.5773502691896258,
+     0.5773502691896258,
+     0.5773502691896258
+    ]
+   ],
+   "k": 4.095660043241676,
+   "c": [
+    731.1026914972664,
+    844.7358172143918
+   ]
+  },
+  "hide": [
+   "Motor",
+   "Battery",
+   "Battery Holders",
+   "ESC",
+   "Receiver",
+   "Wheel"
+  ],
+  "exclude_components": [
+   [
+    853,
+    453
+   ],
+   [
+    693,
+    120
+   ],
+   [
+    707,
+    27
+   ],
+   [
+    800,
+    27
+   ],
+   [
+    267,
+    800
+   ],
+   [
+    333,
+    773
+   ],
+   [
+    387,
+    793
+   ],
+   [
+    320,
+    813
+   ]
+  ],
+  "note": "before the motor goes in; fan not modelled",
+  "fit": {
+   "edge chamfer px": 7.13,
+   "silhouette IoU": 0.886
+  },
+  "rot_locked": true
+ },
+ "RC_p15": {
+  "ref": "RC_p15.png",
+  "page": 15,
+  "step": "Bag 8 Step 3, rear corner, exact top view (front up), no shocks, camber link loose below",
+  "cam": {
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ]
+   ],
+   "k": 7.358323,
+   "c": [
+    2.001,
+    -436.916
+   ]
+  },
+  "hide": [
+   "Shock Body",
+   "Shock Shaft",
+   "Camber Link",
+   "Wheel",
+   "Motor",
+   "Battery",
+   "Battery Holders",
+   "Battery Foam",
+   "ESC",
+   "Receiver"
+  ],
+  "exclude_components": [
+   [
+    400,
+    800
+   ]
+  ],
+  "note": "sub-assembly: no shocks; the camber link is drawn loose below the arm: excluded; exact top view (user): the long studs point forward",
+  "rot_locked": true,
+  "fit": {
+   "edge chamfer px": 7.76,
+   "silhouette IoU": 0.8706
+  },
+  "cam_note": "2026-12-08: scaled from TV_p19 through the user's two TV_p19 <-> RC_p15 layers (k 6.9976 -> 7.3583); the mirrored RV_p24 points gave 7.377 independently"
+ }
+}

@@ -1,0 +1,1512 @@
+{
+ "rev": 483,
+ "layers": [
+  {
+   "id": "ly_reararm",
+   "label": "rear arm top photo",
+   "image": "rear_arm_top.png",
+   "view": "RC_p15",
+   "style": "photo",
+   "opacity": 0,
+   "thr": 200,
+   "fit": "similarity",
+   "visible": true,
+   "piv_img": [
+    274.4,
+    36
+   ],
+   "piv_ref": [
+    704.5,
+    611
+   ],
+   "rot": 87.16328013269639,
+   "sx": 1.1166235909384903,
+   "sy": 1.1166235909384903,
+   "sh": 0,
+   "pairs": [
+    {
+     "img": [
+      274.4,
+      36
+     ],
+     "ref": [
+      704.5,
+      611
+     ],
+     "pin": true,
+     "note": "outer rear ear corner (user's cross)"
+    },
+    {
+     "img": [
+      240.03863571671667,
+      263.92027461261966
+     ],
+     "ref": [
+      451.79454945169965,
+      587.3939426822005
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      229.13216931975808,
+      335.3861892322077
+     ],
+     "ref": [
+      370.6620553114879,
+      579.402780468664
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      104.19714356577322,
+      253.74326864605297
+     ],
+     "ref": [
+      452.6650579613015,
+      432.7666168527446
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      82.03622618035666,
+      240.46965351561528
+     ],
+     "ref": [
+      466.2985524529778,
+      406.2487209733303
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      205.2160486970838,
+      187.3683229489024
+     ],
+     "ref": [
+      537.6091933685639,
+      542.1821961569176
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      61.089664937095506,
+      72.63421680861188
+     ],
+     "ref": [
+      650.9126751062645,
+      371.3620641597181
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      57.0146379703657,
+      522.8153971816881
+     ],
+     "ref": [
+      148.19910487827153,
+      395.1935546713848
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      54.635782568187494,
+      530.3317854148538
+     ],
+     "ref": [
+      139.79259069615242,
+      392.23216899359284
+     ],
+     "pin": false
+    }
+   ],
+   "note": "2026-12-08: build mapping (inner tube axis / ear boss crest -> hardpoints) then x1.02 along the pin, x1.01 across, about the user's cross (diff-grid best, thr 200). Window front edges still read ~0.5 mm narrow (photo perspective).",
+   "diff": true,
+   "diff_score": [
+    1745,
+    10465
+   ],
+   "M": [
+    0.055262,
+    1.115255,
+    -1.115255,
+    0.055262,
+    729.485418,
+    302.984527
+   ],
+   "pair_res_mm": [
+    0,
+    0.571,
+    0.496,
+    0.087,
+    0.227,
+    0.821,
+    0.555,
+    0.199,
+    0.229
+   ]
+  },
+  {
+   "id": "ly_tv_on_rc",
+   "label": "TV_p19 on RC_p15",
+   "source_view": "TV_p19",
+   "view": "RC_p15",
+   "style": "photo",
+   "opacity": 0,
+   "thr": 200,
+   "fit": "similarity",
+   "piv_img": [
+    153.43278021502138,
+    130.0857130876453
+   ],
+   "piv_ref": [
+    477.0206564234947,
+    458.5049372026699
+   ],
+   "rot": 179.8617070099826,
+   "sx": 2.9473829202454698,
+   "sy": 2.9473829202454698,
+   "sh": 0,
+   "pairs": [
+    {
+     "img": [
+      87.72509024148519,
+      174.9473923576278
+     ],
+     "ref": [
+      670.4241748851708,
+      325.0193780506657
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      83.71952830462962,
+      70.03981782093393
+     ],
+     "ref": [
+      684.7297532310836,
+      635.7365397238917
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      40.99353431150337,
+      138.89733492592754
+     ],
+     "ref": [
+      806.6132807382606,
+      432.0251040780935
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      285.9464699668024,
+      151.00034194579015
+     ],
+     "ref": [
+      87.88731711965711,
+      397.6718707747607
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      268.77927825068633,
+      115.54367838794707
+     ],
+     "ref": [
+      135.44875614330115,
+      502.07179338593784
+     ],
+     "pin": false
+    }
+   ],
+   "visible": true,
+   "cam_M": [
+    -2.831358,
+    0,
+    0,
+    -2.831358,
+    900.312519,
+    833.331122
+   ],
+   "M": [
+    -2.947374,
+    0.007114,
+    -0.007114,
+    -2.947374,
+    930.169924,
+    840.824709
+   ],
+   "pair_res_mm": [
+    0.114,
+    0.28,
+    0.253,
+    0.227,
+    0.244
+   ],
+   "diff": false,
+   "diff_score": [
+    93508,
+    18129
+   ]
+  },
+  {
+   "id": "ly_1xfc1",
+   "label": "RC_p15 on TV_p19",
+   "source_view": "RC_p15",
+   "view": "TV_p19",
+   "style": "photo",
+   "opacity": 1,
+   "thr": 200,
+   "fit": "similarity",
+   "piv_img": [
+    431.23959595117583,
+    551.65150979463
+   ],
+   "piv_ref": [
+    168.9147111385484,
+    98.6657661708724
+   ],
+   "rot": -179.92728090672105,
+   "sx": 0.3388081603087758,
+   "sy": 0.3388081603087758,
+   "sh": 0,
+   "pairs": [
+    {
+     "img": [
+      670.7459740525615,
+      636.8141838220232
+     ],
+     "ref": [
+      88.32123920724905,
+      70.10910920027936
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      652.1081794646125,
+      328.568198041265
+     ],
+     "ref": [
+      93.9125775836337,
+      173.9135216662034
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      144.8360311143515,
+      710.9837477295345
+     ],
+     "ref": [
+      266.51476224594296,
+      45.55584067789452
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      89.11885131539361,
+      703.6488028959346
+     ],
+     "ref": [
+      284.5042857177893,
+      47.014450689125304
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      139.04515364037218,
+      565.4906798149706
+     ],
+     "ref": [
+      267.67710883035653,
+      93.8806363642701
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      136.91313977341133,
+      501.99886946210546
+     ],
+     "ref": [
+      268.9325461015163,
+      115.22306997398634
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      806.0878812182539,
+      433.6638752553287
+     ],
+     "ref": [
+      41.472549222244176,
+      138.64785411449301
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      811.0615570304496,
+      532.0437213358775
+     ],
+     "ref": [
+      39.98262019965525,
+      104.98164668072721
+     ],
+     "pin": false
+    }
+   ],
+   "visible": true,
+   "cam_M": [
+    -0.357264,
+    0,
+    0,
+    -0.357264,
+    317.572856,
+    291.055862
+   ],
+   "M": [
+    -0.338808,
+    -0.00043,
+    0.00043,
+    -0.338808,
+    314.784871,
+    285.755087
+   ],
+   "pair_res_mm": [
+    0.262,
+    0.101,
+    0.36,
+    0.197,
+    0.131,
+    0.203,
+    0.17,
+    0.116
+   ]
+  },
+  {
+   "id": "ly_xus49",
+   "label": "ISO_p20a on ISO_p20b",
+   "source_view": "ISO_p20a",
+   "view": "ISO_p20b",
+   "style": "photo",
+   "opacity": 0.6,
+   "thr": 200,
+   "fit": "similarity",
+   "piv_img": [
+    382.9778466040573,
+    539.8096112849507
+   ],
+   "piv_ref": [
+    428.0616578778832,
+    615.0039283236301
+   ],
+   "rot": -0.01197360872199194,
+   "sx": 1.1188248019979605,
+   "sy": 1.1188248019979605,
+   "sh": 0,
+   "pairs": [
+    {
+     "img": [
+      178.5034794406329,
+      583.5650944979496
+     ],
+     "ref": [
+      199.47122367757112,
+      663.684560985218
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      218.61219841847287,
+      603.5867388816705
+     ],
+     "ref": [
+      244.35558356067133,
+      686.5294554118531
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      23.31810863986408,
+      547.9147922947509
+     ],
+     "ref": [
+      25.441676562553127,
+      624.2263737546464
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      370.322036699446,
+      774.1207165672683
+     ],
+     "ref": [
+      413.80942254318376,
+      876.9208598073285
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      784.0531297107578,
+      522.8644181953616
+     ],
+     "ref": [
+      877.2469940331464,
+      595.8617581540454
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      637.8870376114351,
+      319.7547652400003
+     ],
+     "ref": [
+      712.9715861950532,
+      368.88380789096004
+     ],
+     "pin": false
+    },
+    {
+     "img": [
+      468.1489357077921,
+      426.8607533176537
+     ],
+     "ref": [
+      523.1351185730036,
+      488.92068226135916
+     ],
+     "pin": false
+    }
+   ],
+   "visible": true,
+   "cam_M": [
+    1.119067,
+    0,
+    0,
+    1.119067,
+    2.49619,
+    14.150487
+   ],
+   "M": [
+    1.118825,
+    -0.000234,
+    0.000234,
+    1.118825,
+    -0.549659,
+    11.141104
+   ],
+   "pair_res_mm": [
+    0.152,
+    0.092,
+    0.099,
+    0.117,
+    0.194,
+    0.116,
+    0.151
+   ]
+  }
+ ],
+ "points": [
+  {
+   "id": "pt_exxw9",
+   "label": "point 1",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     886.820158741913,
+     478.838621219727
+    ],
+    "FV_p24": [
+     8.579797650130558,
+     446.09823759791124
+    ]
+   },
+   "note": "",
+   "P": [
+    -40.0403,
+    -68.24,
+    -124.0063
+   ],
+   "res": {
+    "RC_p15": 165.343,
+    "FV_p24": 83.445
+   },
+   "info": "2 views",
+   "mirror": [
+    "FV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_3scba",
+   "label": "point 2",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     645.1727909405747,
+     491.0020793305326
+    ],
+    "RV_p24": [
+     286.922924901701,
+     340.418453855178
+    ]
+   },
+   "note": "",
+   "P": [
+    91.7093,
+    68.3794,
+    -125.7445
+   ],
+   "res": {
+    "RC_p15": 0.94,
+    "RV_p24": 0.658
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_afw91",
+   "label": "point 3",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     362.79820485194483,
+     430.25124411910946
+    ],
+    "RV_p24": [
+     701.3521812445605,
+     60.43439947780676
+    ]
+   },
+   "note": "",
+   "P": [
+    45.9371,
+    101.8674,
+    -117.0629
+   ],
+   "res": {
+    "RC_p15": 4.48,
+    "RV_p24": 3.138
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_iw5lt",
+   "label": "point 4",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     45.05363115679018,
+     701.6364676674631
+    ],
+    "RV_p24": [
+     1011.4227589208007,
+     63.325500435160976
+    ]
+   },
+   "note": "",
+   "P": [
+    5.4228,
+    101.5216,
+    -155.8453
+   ],
+   "res": {
+    "RC_p15": 0.414,
+    "RV_p24": 0.29
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_e0im0",
+   "label": "point 5",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     157.57916168435798,
+     678.4973399753043
+    ],
+    "RV_p24": [
+     876.0506682651562,
+     662.6510631084667
+    ]
+   },
+   "note": "",
+   "P": [
+    21.5685,
+    29.8382,
+    -152.5386
+   ],
+   "res": {
+    "RC_p15": 0.479,
+    "RV_p24": 0.335
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_zw4e1",
+   "label": "point 6",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     810.6858093697534,
+     532.0020496046003
+    ],
+    "RV_p24": [
+     110.22906847494251,
+     516.2157119567943
+    ]
+   },
+   "note": "",
+   "P": [
+    113.8807,
+    47.3529,
+    -131.6036
+   ],
+   "res": {
+    "RC_p15": 0.542,
+    "RV_p24": 0.379
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_wace6",
+   "label": "point 7",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     682.5883251584123,
+     636.6503938600328
+    ],
+    "RV_p24": [
+     246.08865398173631,
+     605.1016093673169
+    ]
+   },
+   "note": "",
+   "P": [
+    96.784,
+    36.7215,
+    -146.5584
+   ],
+   "res": {
+    "RC_p15": 0.668,
+    "RV_p24": 0.468
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_kqjp6",
+   "label": "point 8",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     330.6469935798508,
+     468.56624550029204
+    ],
+    "RV_p24": [
+     669.6349442341303,
+     576.1905997937746
+    ]
+   },
+   "note": "",
+   "P": [
+    46.2752,
+    40.1795,
+    -122.5383
+   ],
+   "res": {
+    "RC_p15": 0.453,
+    "RV_p24": 0.317
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_xieh3",
+   "label": "point 9",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     132.0060184714871,
+     703.7774407533266
+    ],
+    "RV_p24": [
+     907.1507749162631,
+     62.56730104336134
+    ]
+   },
+   "note": "",
+   "P": [
+    17.8756,
+    101.6123,
+    -156.1513
+   ],
+   "res": {
+    "RC_p15": 0.44,
+    "RV_p24": 0.308
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_oz5zn",
+   "label": "point 10",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     185.81572709696135,
+     575.9243398451001
+    ],
+    "RV_p24": [
+     842.9962203329003,
+     526.8153364524414
+    ]
+   },
+   "note": "",
+   "P": [
+    25.5557,
+    46.0851,
+    -137.8804
+   ],
+   "res": {
+    "RC_p15": 0.431,
+    "RV_p24": 0.302
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_si5co",
+   "label": "point 11",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     172.97170741320846,
+     476.9804589737346
+    ],
+    "RV_p24": [
+     857.8928933276343,
+     563.9088322123678
+    ]
+   },
+   "note": "",
+   "P": [
+    23.7518,
+    41.6484,
+    -123.7407
+   ],
+   "res": {
+    "RC_p15": 0.462,
+    "RV_p24": 0.324
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  },
+  {
+   "id": "pt_qz015",
+   "label": "point 12",
+   "hardpoint": "",
+   "obs": {
+    "RC_p15": [
+     734.8249391393824,
+     553.6597472958738
+    ],
+    "RV_p24": [
+     182.71412834739323,
+     436.6836692065472
+    ]
+   },
+   "note": "",
+   "P": [
+    104.3166,
+    56.8654,
+    -134.6986
+   ],
+   "res": {
+    "RC_p15": 0.735,
+    "RV_p24": 0.515
+   },
+   "info": "2 views",
+   "mirror": [
+    "RV_p24"
+   ],
+   "ray": null
+  }
+ ],
+ "axes": [],
+ "checks": [
+  {
+   "id": "c_pivot",
+   "title": "Pivot = your orange cross?",
+   "view": "RC_p15",
+   "xy": [
+    704.5,
+    611
+   ],
+   "box": [
+    560,
+    470,
+    800,
+    680
+   ],
+   "question": "The pinned pivot (orange + and circle) is where I read your cross: the outer rear corner of the rear ear boss. Is it on the right spot? Drag the pin circle (Select tool) if not; scale and rotation are about it.",
+   "status": "ok",
+   "by": "claude",
+   "refs": [
+    "layer:ly_reararm"
+   ],
+   "by_user": true
+  },
+  {
+   "id": "c_fit",
+   "title": "Rear arm photo fit OK?",
+   "view": "RC_p15",
+   "xy": null,
+   "box": [
+    70,
+    320,
+    760,
+    680
+   ],
+   "question": "Photo layer at 1.02 x 1.01 about the pin. Tick diff (D) to see orange (photo on the manual's white) and green (manual ink the photo misses). Is the outline good enough to model from? You can refine with 'refine scale by diff' or add pairs (F).",
+   "status": "ok",
+   "by": "claude",
+   "refs": [
+    "layer:ly_reararm"
+   ],
+   "by_user": true
+  },
+  {
+   "id": "c_tvrc",
+   "title": "Align TV_p19 on RC_p15 with pairs",
+   "view": "RC_p15",
+   "xy": null,
+   "box": [
+    70,
+    320,
+    760,
+    680
+   ],
+   "status": "ok",
+   "by": "claude",
+   "refs": [
+    "layer:ly_tv_on_rc"
+   ],
+   "question": "Layer 'TV_p19 on RC_p15' is placed where the two cameras say (difference mode: what lines up goes dark). Add 3-4 pairs with F: click a sharp feature of the TV_p19 picture, then the same feature on RC_p15 (pin one near the car centre side if you like). Spread them out: shock tower holes, both arm pin ends, wheel hex. Then 'propose TV_p19 camera' (keep rotation on) and tick 'preview proposed cameras' to see the model lines on TV_p19 with it. My automatic try (diff refine) only gave -1.1% scale and left your outer-pin axis 2.8 mm off, so pairs are needed.",
+   "by_user": true
+  }
+ ],
+ "proposed_hardpoints": {
+  "rearUpperOuter": {
+   "orig": [
+    89.68,
+    64.5387,
+    -129.7902
+   ],
+   "views": [
+    "RC_p15",
+    "REAR3Q_p19",
+    "ISO_p20b",
+    "ISO_p20a",
+    "RV_p24",
+    "ISO_p19"
+   ],
+   "p": [
+    90.8081,
+    67.8905,
+    -125.8032
+   ],
+   "status": "proposed",
+   "from": "dragged in RC_p15, REAR3Q_p19, ISO_p20b, ISO_p20a, RV_p24, ISO_p19"
+  },
+  "rearShockBottom": {
+   "orig": [
+    70.5318,
+    28.3,
+    -100.5
+   ],
+   "views": [
+    "RC_p15"
+   ],
+   "p": [
+    70.9714,
+    28.3,
+    -97.5516
+   ],
+   "status": "in test build (rev 239)",
+   "from": "dragged in RC_p15"
+  },
+  "rearShockTop": {
+   "orig": [
+    32.9,
+    94.5,
+    -100.5
+   ],
+   "views": [
+    "RC_p15",
+    "ISO_p19"
+   ],
+   "p": [
+    41.2619,
+    91.5043,
+    -103.3402
+   ],
+   "status": "proposed",
+   "from": "dragged in RC_p15, ISO_p19"
+  },
+  "rearUpperInner": {
+   "orig": [
+    18.35,
+    57.4,
+    -136.25
+   ],
+   "views": [
+    "RC_p15"
+   ],
+   "p": [
+    18.3776,
+    57.4,
+    -136.2916
+   ],
+   "status": "in test build (rev 239)",
+   "from": "dragged in RC_p15"
+  },
+  "driveshaftInner": {
+   "orig": [
+    15.0712,
+    40.8,
+    -123
+   ],
+   "views": [
+    "RC_p15",
+    "RV_p24"
+   ],
+   "p": [
+    17.491,
+    43.077,
+    -127.3967
+   ],
+   "status": "proposed",
+   "from": "dragged in RC_p15, RV_p24"
+  },
+  "frontUpperOuter": {
+   "orig": [
+    90.8073,
+    63.8263,
+    159.662
+   ],
+   "views": [
+    "FV_p24",
+    "ISO_p20b",
+    "ISO_p20a",
+    "SV_p15",
+    "ISO_p19"
+   ],
+   "p": [
+    91.0774,
+    64.778,
+    158.1815
+   ],
+   "status": "proposed",
+   "from": "dragged in FV_p24, ISO_p20b, ISO_p20a, SV_p15, ISO_p19"
+  },
+  "frontUpperInner": {
+   "orig": [
+    21,
+    55.0747,
+    167.1836
+   ],
+   "views": [
+    "SV_p15",
+    "ISO_p19"
+   ],
+   "p": [
+    21.0471,
+    55.7577,
+    166.7903
+   ],
+   "status": "proposed",
+   "from": "dragged in SV_p15, ISO_p19"
+  },
+  "frontTieInner": {
+   "orig": [
+    21.4,
+    36.8884,
+    130.6091
+   ],
+   "views": [
+    "SV_p15"
+   ],
+   "p": [
+    20.4044,
+    36.6786,
+    130.1031
+   ],
+   "status": "proposed",
+   "from": "dragged in SV_p15"
+  },
+  "frontLowerOuter": {
+   "orig": [
+    91.8765,
+    35.9434,
+    159.364
+   ],
+   "views": [
+    "FV_p24"
+   ],
+   "p": [
+    91.4365,
+    35.6571,
+    159.4828
+   ],
+   "status": "proposed",
+   "from": "dragged in FV_p24"
+  },
+  "frontLowerInner": {
+   "orig": [
+    14,
+    32.7,
+    163
+   ],
+   "views": [
+    "FV_p24"
+   ],
+   "p": [
+    13.9276,
+    30.658,
+    163.8455
+   ],
+   "status": "proposed",
+   "from": "dragged in FV_p24"
+  },
+  "rearLowerInner": {
+   "orig": [
+    17.1,
+    29.3,
+    -136.3
+   ],
+   "views": [
+    "RV_p24",
+    "RC_p15"
+   ],
+   "p": [
+    16.603,
+    29.8397,
+    -146.1212
+   ],
+   "status": "proposed",
+   "from": "dragged in RV_p24, RC_p15"
+  },
+  "rearLowerOuter": {
+   "orig": [
+    95.8318,
+    34.9,
+    -126.4964
+   ],
+   "views": [
+    "RV_p24"
+   ],
+   "p": [
+    95.5998,
+    36.4947,
+    -126.4964
+   ],
+   "status": "proposed",
+   "from": "dragged in RV_p24"
+  },
+  "frontShockTop": {
+   "orig": [
+    30.2,
+    82.9788,
+    142
+   ],
+   "views": [
+    "SV_p15"
+   ],
+   "p": [
+    28.6554,
+    80.4894,
+    135.9908
+   ],
+   "status": "proposed",
+   "from": "dragged in SV_p15"
+  },
+  "rearWheelCenter": {
+   "orig": [
+    97.2584,
+    45.4,
+    -124.8738
+   ],
+   "views": [
+    "RV_p24"
+   ],
+   "p": [
+    100.8558,
+    47.4328,
+    -124.8738
+   ],
+   "status": "proposed",
+   "from": "dragged in RV_p24"
+  }
+ },
+ "log": [
+  {
+   "t": "2026-12-08 19:27",
+   "by": "claude",
+   "msg": "alignment tool stage 1 set up; rear-arm photo layer seeded at 1.02 x 1.01 about the outer rear ear"
+  },
+  {
+   "t": "2026-12-08",
+   "by": "claude",
+   "msg": "test build with the 6 dragged hardpoints of rev 239 (B71_ALIGN); geom.npz re-exported from it. Rear camber turnbuckle gap now 28.52 (manual 27.20; was 27.18) after rearUpperOuter moved 3.9 mm forward. Kit setup and views.json unchanged."
+  }
+ ],
+ "saved": "2026-12-08 21:42:18",
+ "proposed_cams": {
+  "TV_p19": {
+   "cam": {
+    "R": [
+     [
+      -1,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      -1
+     ],
+     [
+      0,
+      1,
+      0
+     ]
+    ],
+    "k": 2.494818,
+    "c": [
+     314.478,
+     433.752
+    ]
+   },
+   "old": {
+    "k": 2.5,
+    "c": [
+     314,
+     430
+    ]
+   },
+   "roll_deg": 0,
+   "scale_pct": -0.207,
+   "shift_px": [
+    0.48,
+    3.75
+   ],
+   "fit_res_px": 10.15,
+   "keep_rotation": true,
+   "from": "14 hardpoint pairs, worst 4.07 mm",
+   "status": "proposed"
+  },
+  "FV_p24": {
+   "cam": {
+    "R": [
+     [
+      -1,
+      0,
+      0
+     ],
+     [
+      0,
+      0.923879754,
+      -0.382682898
+     ],
+     [
+      0,
+      0.382682898,
+      0.923879754
+     ]
+    ],
+    "k": 9.850191,
+    "c": [
+     1224.929,
+     292.529
+    ]
+   },
+   "old": {
+    "k": 10,
+    "c": [
+     1236.7649999999999,
+     287.2150218142697
+    ]
+   },
+   "roll_deg": 0,
+   "scale_pct": -1.498,
+   "shift_px": [
+    -11.84,
+    5.31
+   ],
+   "fit_res_px": 10.05,
+   "keep_rotation": true,
+   "from": "3 hardpoint pairs, worst 1.02 mm",
+   "status": "proposed"
+  },
+  "RV_p24": {
+   "cam": {
+    "R": [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     [
+      0,
+      0,
+      -1
+     ]
+    ],
+    "k": 8.360725,
+    "c": [
+     1059.183,
+     912.12
+    ]
+   },
+   "old": {
+    "k": 8.8,
+    "c": [
+     1090.31984,
+     912.1199120000001
+    ]
+   },
+   "roll_deg": 0,
+   "scale_pct": -4.992,
+   "shift_px": [
+    -31.14,
+    0
+   ],
+   "fit_res_px": 63.69,
+   "keep_rotation": true,
+   "from": "0 hardpoint pairs + 11 shared points, worst 7.62 mm (y shift not constrained)",
+   "status": "proposed"
+  }
+ },
+ "cam_pairs": {
+  "TV_p19": [
+   {
+    "hp": "rearUpperOuter R",
+    "ref": [
+     96.63572186343973,
+     119.04800082584764
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearUpperInner R",
+    "ref": [
+     267.898565138954,
+     94.50314971231715
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearUpperInner L",
+    "ref": [
+     359.9986703532903,
+     94.26870792629622
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontTieOuter L",
+    "ref": [
+     540.5840170763657,
+     766.4257997505667
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontTieOuter R",
+    "ref": [
+     88.44085324127093,
+     766.7724343979306
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontUpperInner L",
+    "ref": [
+     366.7556694271522,
+     850.9418853566967
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontUpperInner R",
+    "ref": [
+     262.26735924885025,
+     850.7747205169015
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontUpperOuter L",
+    "ref": [
+     538.0306926846034,
+     830.2248753863358
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontUpperOuter R",
+    "ref": [
+     91.34015560294687,
+     831.7092149132975
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearUpperOuter L",
+    "ref": [
+     531.921212119525,
+     119.04990937833837
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearShockBottom R",
+    "ref": [
+     143.07422851609982,
+     185.1106572401585
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearShockTop R",
+    "ref": [
+     213.49103941888606,
+     178.4471738554959
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearShockTop L",
+    "ref": [
+     415.91685899620506,
+     175.5656675269931
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearShockBottom L",
+    "ref": [
+     486.3336698989913,
+     186.01112796781564
+    ],
+    "pin": false
+   }
+  ],
+  "REAR3Q_p19": [
+   {
+    "hp": "rearUpperOuter R",
+    "ref": [
+     105.64633917890909,
+     552.0942474255049
+    ],
+    "pin": false
+   },
+   {
+    "hp": "rearUpperOuter L",
+    "ref": [
+     637.5248839241509,
+     245.75570785399606
+    ],
+    "pin": false
+   }
+  ],
+  "RV_p24": [],
+  "FV_p24": [
+   {
+    "hp": "frontUpperOuter R",
+    "ref": [
+     332.41427575604996,
+     308.21694040079166
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontShockTop R",
+    "ref": [
+     939.7138242553649,
+     64.16276283338757
+    ],
+    "pin": false
+   },
+   {
+    "hp": "frontLowerOuter R",
+    "ref": [
+     322.6003854263275,
+     568.7773519396768
+    ],
+    "pin": false
+   }
+  ]
+ }
+}

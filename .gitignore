@@ -1,5 +1,4 @@
 /.vs
-/SeeD/x64
 /x64
 /SeeD/Third/assimp-master/out/build/x64-Debug/bin/assimp-vc143-mtd.ilk
 /Assets
@@ -7,13 +6,19 @@
 /shaderStats.csv.tmp
 /shaderBackups
 
-# Rendering calibration (SeeD/tools/calibration): reference renders, captures
-# and the imported-asset cache are all regenerable, so none of it is tracked.
-/calibration/reference/
-/calibration/out/
-/calibration/Cache/
-/calibration/Source/
-/calibration/*.blend1
-SeeD/tools/calibration/__pycache__/
+__pycache__/
+
+# Rendering calibration: reference renders, captures and the imported-asset
+# cache are all regenerable, so none of it is tracked.
+/Tools/Calibration/reference/
+/Tools/Calibration/out/
+/Tools/Calibration/Cache/
+/Tools/Calibration/Source/
+/Tools/Calibration/*.blend1
+
+# B7.1 model: generated renders, Blender backups, matching images and caches.
+*.blend1
+/Tools/B71Model/B7.1_renders/
+/Tools/B71Model/Match/work/
 assetLibrary.txt
 /Deploy

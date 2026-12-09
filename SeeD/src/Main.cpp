@@ -162,7 +162,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 
 #ifdef SEED_DEPLOY
     // The shipped game folder: <exe>\shaders\ holds src\Shaders, <exe>\project\ the project, and the
-    // exe can be started from anywhere (shortcut, other cwd). tools\Deploy.ps1 builds that folder.
+    // exe can be started from anywhere (shortcut, other cwd). Tools\Deploy\Deploy.ps1 builds that folder.
     SetCurrentDirectoryW(std::filesystem::path((std::string)ExeDir()).wstring().c_str());
     ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
 #endif

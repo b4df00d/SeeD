@@ -83,9 +83,7 @@ zone,queue,gpu_ms_avg,gpu_ms_min,gpu_ms_max
 
 ## Gotchas
 
-- **Build the .sln, not the .vcxproj.** There's no explicit `OutDir`, so the solution build
-  uses `$(SolutionDir)` → exe at repo-root `x64\Release\` next to the full DLL set (dxcompiler,
-  assimp, dlss, …, copied there by the post-build event). Building the .vcxproj directly sends
-  the exe to `SeeD\x64\Release\` where those DLLs are absent → `0xC0000135` (DLL not found).
-- Run with working dir `SeeD\`. The Agility SDK `D3D12SDKPath=".\D3D12\"` and the shader/asset
-  relative paths both depend on it.
+- **Build the .sln.** It maps Deploy onto the Release builds of Jolt and DirectXTex. Every build
+  output lands in repo-root `x64\<Config>\` (the exe, the libs, the DLLs in `bin\`), with
+  intermediates in `x64\<Config>\obj\<Project>\`.
+- Run with working dir `SeeD\`. The shader and asset relative paths depend on it.

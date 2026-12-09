@@ -11,7 +11,7 @@
 // format every viewer and the compare script can read. DirectXTex cannot write
 // EXR without OpenEXR, which is not vendored, so the scanline writer below fills
 // that gap. It emits NO_COMPRESSION on purpose -- that is what lets the Python
-// side parse it with no decompressor (SeeD/tools/calibration/exrio.py).
+// side parse it with no decompressor (Tools/Calibration/exrio.py).
 
 #include <fstream>
 #include <string>

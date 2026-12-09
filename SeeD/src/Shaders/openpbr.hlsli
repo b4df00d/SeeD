@@ -30,7 +30,7 @@
 // Needs from common.hlsl, which includes this file: PI, samplerLinear (binding.hlsl), SRGBToLinear, WorldNormal.
 
 // emission_luminance is in nits (cd/m^2). SeeD stores Blender's radiometric units
-// (SeeD/tools/calibration/README.md), converted with the same 683 lm/W the light importer uses
+// (Tools/Calibration/README.md), converted with the same 683 lm/W the light importer uses
 // (Loading.h CreateLights): radiance = nits / 683.
 static const float OpenPBRNitsToRadiance = 1.0f / 683.0f;
 

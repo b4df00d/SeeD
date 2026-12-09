@@ -1973,7 +1973,7 @@ public:
     void CreateLights(const aiScene* _scene)
     {
         // glTF carries photometric intensities, while SeeD stores Blender's own
-        // radiometric units (see SeeD/tools/calibration/README.md): a sun is
+        // radiometric units (see Tools/Calibration/README.md): a sun is
         // W/m^2 and a point light is watts of radiant power. The exporter's SPEC
         // conversion is sun lux = W/m^2 * 683 and point cd = W / (4*pi) * 683, so
         // invert exactly that. These are the same two constants Blender's own

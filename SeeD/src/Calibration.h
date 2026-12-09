@@ -15,7 +15,7 @@
 // point: it can be compared against a path tracer without a display transform in
 // the way. The tonemapped frame is written next to it (<output>_display.exr,
 // sRGB-encoded 0-1 values) so the display transform can be compared as well.
-// See SeeD/tools/calibration/ for the Blender side and the scoring.
+// See Tools/Calibration/ for the Blender side and the scoring.
 //
 // Everything this needs is handed over by Project::Setup, so at run time it reads
 // no globals of its own: the entries already carry absolute paths, and Update()

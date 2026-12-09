@@ -40,7 +40,7 @@
   </ImportGroup>
   <PropertyGroup>
     <OutDir>..\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>..\$(Platform)\$(Configuration)\JoltInt\</IntDir>
+    <IntDir>..\$(Platform)\$(Configuration)\obj\Jolt\</IntDir>
     <TargetName>Jolt</TargetName>
     <!-- Path to dxc.exe used to compile Jolt's compute shaders, see the CustomBuild item below. -->
     <JoltShaderCompiler>$(MSBuildThisFileDirectory)DirectXShaderCompiler-main\bin\x64\dxc.exe</JoltShaderCompiler>

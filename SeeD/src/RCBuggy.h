@@ -2254,7 +2254,7 @@ String RCBuggyPartName(uint corner, uint part)
 }
 
 // "Load visual...": dresses a car with the meshes of a source file (fbx / gltf ...), replacing the
-// previous ones. Convention for the file (Source\RC\B5WithShocks.fbx follows it):
+// previous ones. Convention for the file (Tools\B71Model\B5WithShocks.fbx follows it):
 //   * one node per moving part, named exactly like the part entity (RCBuggyPartName, case
 //     ignored, Blender ".001" suffixes ignored), plus one node named "Chassis" for everything rigid;
 //     the legacy "RC|FL|3" / "RC|CH|chassis" names are accepted too;
