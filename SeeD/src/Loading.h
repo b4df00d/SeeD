@@ -905,16 +905,35 @@ public:
     }
 
     // also DirectXMesh can do meshlets https://github.com/microsoft/DirectXMesh
+    // Every mesh optimisation, all meshoptimizer: identical vertices merged (without it meshlets fill
+    // with duplicates and meshopt_simplify sees every edge as a border, so all LODs come out ~LOD0),
+    // unused ones dropped, triangles ordered for the vertex cache (meshlets build best on that order),
+    // vertices for fetch locality.
+    static void Optimize(MeshOriginal& mesh)
+    {
+        ZoneScoped;
+        if (mesh.indices.empty())
+            return;
+        std::vector<uint> remap(mesh.vertices.size());
+        size_t count = meshopt_generateVertexRemap(remap.data(), mesh.indices.data(), mesh.indices.size(),
+                                                   mesh.vertices.data(), mesh.vertices.size(), sizeof(Vertex));
+        std::vector<Vertex> welded(count);
+        meshopt_remapVertexBuffer(welded.data(), mesh.vertices.data(), mesh.vertices.size(), sizeof(Vertex), remap.data());
+        meshopt_remapIndexBuffer(mesh.indices.data(), mesh.indices.data(), mesh.indices.size(), remap.data());
+        meshopt_optimizeVertexCache(mesh.indices.data(), mesh.indices.data(), mesh.indices.size(), count);
+        mesh.vertices.resize(count);
+        meshopt_optimizeVertexFetch(mesh.vertices.data(), mesh.indices.data(), mesh.indices.size(), welded.data(), count, sizeof(Vertex));
+    }
+
     MeshData Process(MeshOriginal& originalMesh, uint LODLevelMin, uint LODLevelMax)
     {
 		ZoneScoped;
+        Optimize(originalMesh);
         MeshData optimizedMesh;
         PackMeshVertices(originalMesh.vertices, optimizedMesh);
         optimizedMesh.boundingSphere = originalMesh.boundingSphere;
 
         const float cone_weight = 0.5f;
-
-        //meshopt_generateVertexRemap
 
         for (uint lodindex = LODLevelMin; lodindex <= LODLevelMax; lodindex++)
         {
@@ -1073,7 +1092,7 @@ public:
 
 
 // ---------------- OMM bake core ----------------
-// Shared by the import-time bake (SceneLoader::BakeOMM, for sources that reference their albedo)
+// Shared by the import-time bake (SceneBuilder::BakeOMM, for sources that reference their albedo)
 // and the runtime OMMBaker (for textures assigned in-engine, where the mesh<->texture pairing
 // only exists in the world). Bakes opacity micromaps against the albedo alpha and writes the
 // {hash}.omm sidecar consumed by MeshStorage::LoadBLAS.
@@ -1318,796 +1337,9 @@ namespace OMMBake
             meshPath.c_str());
     }
 }
-class SceneLoader
-{
-    AssetCatalog& catalog;
-    MeshLoader& meshLoader;
-    TextureLoader& textureLoader;
-public:
-    SceneLoader(AssetCatalog& catalog, MeshLoader& meshLoader, TextureLoader& textureLoader)
-        : catalog(catalog), meshLoader(meshLoader), textureLoader(textureLoader) {}
-private:
-    std::vector<World::Entity> meshIndexToEntity;
-    std::vector<World::Entity> matIndexToEntity;
-    std::vector<World::Entity> animationIndexToEntity;
-    std::vector<World::Entity> skeletonIndexToEntity;
-    std::vector<World::Entity> textureToEntity;
-
-    uint meshCount = 2; // std mesh(containing lods) + rtmesh
-
-public:
-    void On()
-    {
-    }
-
-    void Off()
-    {
-    }
-
-    // Returns the entity made for the file's root node (entityInvalid if the import failed).
-    World::Entity Load(String path)
-    {
-        ZoneScoped;
-
-        IOs::Log("Loading : {}", path.c_str());
-
-        Assimp::Importer importer;
-        importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, true);
-        importer.SetPropertyBool(AI_CONFIG_FBX_CONVERT_TO_M, true);
-        const aiScene* _scene = importer.ReadFile(path,
-            0x0
-            // for DX
-            | aiProcess_MakeLeftHanded
-            | aiProcess_FlipWindingOrder
-            | aiProcess_FlipUVs
-
-            //| aiProcess_CalcTangentSpace
-            //| aiProcess_FixInfacingNormals
-            //| aiProcess_GenSmoothNormals
-            //| aiProcess_GenNormals
-            | aiProcess_Triangulate
-            // Without it every triangle owns 3 unique vertices (triangle soup): a meshlet then fits only
-            // max_vertices / 3 = 21 triangles instead of max_triangles, and meshopt_simplify can't
-            // collapse anything (every edge is a border), so all LODs came out ~identical to LOD0.
-            // Vertices differing in any attribute stay separate; meshopt_simplify handles those
-            // position-coincident seams itself.
-            | aiProcess_JoinIdenticalVertices
-            //| aiProcess_SortByPType
-            //| aiProcess_FindInvalidData
-            | aiProcess_FindInstances
-            | aiProcess_GlobalScale
-            //| aiProcess_GenBoundingBoxes
-            //| aiProcess_RemoveRedundantMaterials
-            //| aiProcess_OptimizeGraph // <- ca fuck les mesh en bakant la matrice dans les vertex pos non ?
-            //| aiProcess_OptimizeMeshes
-
-            //| aiProcess_PopulateArmatureData
-            //| aiProcess_LimitBoneWeights
-            //| aiProcess_Debone
-        );
-
-        if (!_scene)
-        {
-            IOs::Log("  import failed: {}", importer.GetErrorString());
-            return entityInvalid;
-        }
-
-        ai_real unitSize(0.0);
-        _scene->mMetaData->Get("UnitScaleFactor", unitSize);
-        if (unitSize == 0)
-            _scene->mMetaData->Get("OriginalUnitScaleFactor", unitSize);
-
-        if (unitSize != 0)
-        {
-            unitSize = 1 / unitSize;
-            _scene->mRootNode->mTransformation *= aiMatrix4x4(unitSize, 0, 0, 0,
-                0, unitSize, 0, 0,
-                0, 0, unitSize, 0,
-                0, 0, 0, 1);
-        }
-        IOs::Log("  File unit scale : {}", unitSize);
-
-        CreateAnimations(_scene);
-        CreateMeshes(_scene);
-        CreateMaterials(_scene);
-        World::Entity root = CreateEntities(_scene, _scene->mRootNode);
-        CreateLights(_scene);
-        CreateCameras(_scene);
-
-        meshIndexToEntity.clear();
-        matIndexToEntity.clear();
-        animationIndexToEntity.clear();
-        skeletonIndexToEntity.clear();
-        textureToEntity.clear();
-        nodeToEntity.clear();
-
-        world.StructureChanged();
-        return root;
-    }
-
-    // entity created for each mesh-less node of the scene being imported (cleared per import)
-    std::unordered_map<const aiNode*, World::Entity> nodeToEntity;
-
-    World::Entity CreateEntities(const aiScene* _scene, aiNode* node, World::Entity parentEntity = entityInvalid)
-    {
-        ZoneScoped;
-
-        //need to transpose matrices ?
-        aiVector3D _pos;
-        aiQuaternion _rot;
-        aiVector3D _scale;
-        node->mTransformation.Decompose(_scale, _rot, _pos);
-
-        float3 pos;
-        quaternion rot;
-        float3 scale;
-
-        pos.x = _pos.x;
-        pos.y = _pos.y;
-        pos.z = _pos.z;
-
-        rot.x = _rot.x;
-        rot.y = _rot.y;
-        rot.z = _rot.z;
-        rot.w = _rot.w;
-
-        scale.x = _scale.x;
-        scale.y = _scale.y;
-        scale.z = _scale.z;
-
-        World::Entity ent;
-        Components::Mask mask = (Components::Transform::mask | Components::WorldMatrix::mask | Components::Name::mask);
-        if (parentEntity != entityInvalid)
-            mask |= Components::Parent::mask;
-        if (node->mNumMeshes == 0)
-        {
-            ent.Make(mask);
-
-            auto& name = ent.Get<Components::Name>();
-            strcpy_s(name.name, 256, node->mName.C_Str());
-
-            auto& transform = ent.Get<Components::Transform>();
-            transform.position = pos;
-            transform.rotation = rot;
-            transform.scale = scale;
-
-            if (parentEntity != entityInvalid)
-            {
-                auto& parent = ent.Get<Components::Parent>();
-                parent.entity.Set(parentEntity);
-            }
-            nodeToEntity[node] = ent;   // lights / cameras attach to their own node's entity
-        }
-        else
-        {
-            mask |= Components::Instance::mask;
-
-            // if node has meshes, create a new scene object for it
-            for (unsigned int i = 0; i < node->mNumMeshes; i++)
-            {
-                ent.Make(mask);
-
-                auto& name = ent.Get<Components::Name>();
-                strcpy_s(name.name, 256, node->mName.C_Str());
-
-                auto& transform = ent.Get<Components::Transform>();
-                transform.position = pos;
-                transform.rotation = rot;
-                transform.scale = scale;
-
-                if (parentEntity != entityInvalid)
-                {
-                    auto& parent = ent.Get<Components::Parent>();
-                    parent.entity.Set(parentEntity);
-                }
-
-                auto& instance = ent.Get<Components::Instance>();
-                instance.mesh = Components::Handle<Components::Mesh>{ meshIndexToEntity[node->mMeshes[i] * meshCount + 0] };
-                instance.meshRT = Components::Handle<Components::Mesh>{ meshIndexToEntity[node->mMeshes[i] * meshCount + 1] };
-                instance.material = Components::Handle<Components::Material>{ matIndexToEntity[_scene->mMeshes[node->mMeshes[i]]->mMaterialIndex] };
-                instance.boundingSphereOverride = float4(0); // no override: use the mesh-derived sphere
-            }
-        }
-
-        for (unsigned int i = 0; i < node->mNumChildren; i++)
-        {
-            CreateEntities(_scene, node->mChildren[i], ent);
-        }
-
-        return ent;
-    }
-
-    void CreateMeshes(const aiScene* _scene)
-    {
-        ZoneScoped;
-        IOs::Log("  meshes : {}", _scene->mNumMeshes);
-        for (unsigned int i = 0; i < _scene->mNumMeshes; i++)
-        {
-            auto m = _scene->mMeshes[i];
-            //IOs::Log("    {} {}", m->mName.C_Str(), i);
-            {
-                MeshLoader::MeshOriginal originalMesh;
-                float3 minBB = float3(FLT_MAX);
-                float3 maxBB = float3(-FLT_MAX);
-
-                originalMesh.vertices.resize(m->mNumVertices);
-                for (unsigned int j = 0; j < m->mNumVertices; j++)
-                {
-                    Vertex& v = originalMesh.vertices[j];
-
-                    v.px = m->mVertices[j].x;
-                    v.py = m->mVertices[j].y;
-                    v.pz = m->mVertices[j].z;
-
-                    minBB.x = min(minBB.x, v.px);
-                    minBB.y = min(minBB.y, v.py);
-                    minBB.z = min(minBB.z, v.pz);
-
-                    maxBB.x = max(maxBB.x, v.px);
-                    maxBB.y = max(maxBB.y, v.py);
-                    maxBB.z = max(maxBB.z, v.pz);
-
-                    if (m->HasNormals())
-                    {
-                        v.nx = m->mNormals[j].x;
-                        v.ny = m->mNormals[j].y;
-                        v.nz = m->mNormals[j].z;
-                    }
-                    if (m->HasTextureCoords(0))
-                    {
-                        v.u = m->mTextureCoords[0][j].x;
-                        v.v = m->mTextureCoords[0][j].y;
-                    }
-                    if (m->HasTextureCoords(1))
-                    {
-                        v.u1 = m->mTextureCoords[1][j].x;
-                        v.v1 = m->mTextureCoords[1][j].y;
-                    }
-                    if (m->HasTangentsAndBitangents())
-                    {
-                        v.tx = m->mTangents[j].x;
-                        v.ty = m->mTangents[j].y;
-                        v.tz = m->mTangents[j].z;
-                        v.bx = m->mBitangents[j].x;
-                        v.by = m->mBitangents[j].y;
-                        v.bz = m->mBitangents[j].z;
-                    }
-                }
-
-                // pour le moment ca marche que pour du triangul� (le 3)
-                originalMesh.indices.resize(m->mNumFaces * 3);
-                unsigned int index = 0;
-                for (unsigned int j = 0; j < m->mNumFaces; j++)
-                {
-                    for (unsigned int k = 0; k < m->mFaces[j].mNumIndices; k++)
-                    {
-                        originalMesh.indices[index] = m->mFaces[j].mIndices[k];
-                        index++;
-                    }
-                }
-
-                float3 center = (minBB + maxBB) * 0.5f;
-                float radius = length(minBB - maxBB) * 0.5f;
-                originalMesh.boundingSphere = float4(center, radius);
-
-                assetID id = assetID::Invalid;
-                assetID idRT = assetID::Invalid;
-                if (originalMesh.indices.size() != 0)
-                {
-                    MeshData mesh = meshLoader.Process(originalMesh, 0, 3);
-                    id = meshLoader.Write(mesh, std::format("{}{}", m->mName.C_Str(), i));
-
-                    MeshData meshRT = meshLoader.Process(originalMesh, 2, 2);
-                    idRT = meshLoader.Write(meshRT, std::format("{}{}_RTMesh", m->mName.C_Str(), i));
-
-                    BakeOMM(_scene, m, mesh, id);
-                }
-                World::Entity ent;
-                ent.Make(Components::Mesh::mask);
-                ent.Get<Components::Mesh>().id = id;
-
-                meshIndexToEntity.push_back(ent);
-
-
-                World::Entity entRT;
-                entRT.Make(Components::Mesh::mask);
-                entRT.Get<Components::Mesh>().id = idRT;
-
-                meshIndexToEntity.push_back(entRT);
-            }
-        }
-    }
-
-    // Resolves the material's albedo the same way CreateOrLoadTexture does (extension retries,
-    // Unity .srgb case) and loads the source image. texNameOut is the final name whose
-    // std::hash matches Components::Texture.id.hash for the DISABLE_OMMS mismatch check.
-    bool LoadAlbedoImageForOMM(aiMaterial* m, String& texNameOut, DirectX::ScratchImage& imageOut)
-    {
-        ZoneScoped;
-        aiString aitexName("");
-        if (m->GetTextureCount(aiTextureType_BASE_COLOR))
-            m->GetTexture(aiTextureType_BASE_COLOR, 0, &aitexName);
-        else if (m->GetTextureCount(aiTextureType_DIFFUSE))
-            m->GetTexture(aiTextureType_DIFFUSE, 0, &aitexName);
-
-        String texName(aitexName.C_Str());
-        if (texName.size() == 0)
-            return false;
-
-        int extensionTested = 0;
-        String exts[] = { "jpg", "jpeg", "tif", "png" };
-        while (true)
-        {
-            String originalPath = catalog.FindInImportPath(texName);
-            if (originalPath.size() > 0 && LoadImageFromDisk(originalPath, imageOut))
-            {
-                texNameOut = texName;
-                return true;
-            }
-            if (extensionTested >= _countof(exts))
-                return false;
-            size_t unityStuff = texName.find(".srgb");
-            if (unityStuff != std::string::npos)
-                texName = texName.substr(0, unityStuff + 1);
-            else
-                texName = texName.substr(0, (uint)texName.find_last_of('.') + 1);
-            texName += exts[extensionTested];
-            extensionTested++;
-        }
-    }
-
-    // Import-time OMM bake, for sources whose materials reference their albedo directly.
-    // Sources with in-engine assigned textures (no texture in the file) are handled by the
-    // runtime OMMBaker instead, which sees the live world's mesh<->material pairing.
-    void BakeOMM(const aiScene* _scene, aiMesh* m, MeshData& mesh, assetID meshId)
-    {
-        ZoneScoped;
-        aiMaterial* mat = _scene->mMaterials[m->mMaterialIndex];
-
-        // cutout determination: the legacy opacity keys OR the glTF alphaMode. assimp maps
-        // glTF alphaMode only to AI_MATKEY_GLTF_ALPHAMODE; AI_MATKEY_OPACITY is just
-        // baseColorFactor.a, which stays 1 for MASK foliage.
-        float opacity = 1.0f;
-        mat->Get(AI_MATKEY_OPACITY, opacity);
-        float transparency = 0.0f;
-        mat->Get(AI_MATKEY_TRANSPARENCYFACTOR, transparency);
-        aiString alphaMode("");
-        mat->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode);
-        bool alphaTested = strcmp(alphaMode.C_Str(), "MASK") == 0 || strcmp(alphaMode.C_Str(), "BLEND") == 0;
-        if (opacity * (1.0f - transparency) >= 0.99f && !alphaTested)
-            return;
-
-        String texName;
-        DirectX::ScratchImage image;
-        if (!LoadAlbedoImageForOMM(mat, texName, image))
-            return;
-
-        String meshPath = std::format("{}{}.mesh", catalog.assetsPath.c_str(), meshId.hash);
-        OMMBake::BakeAndWrite(std::move(image), std::hash<std::string>{}(texName), mesh, meshPath);
-    }
-
-    Components::Handle<Components::Texture> CreateOrLoadTexture(aiMaterial* m, int channelCount, aiTextureType channels...)
-    {
-        ZoneScoped;
-        va_list args;
-        va_start(args, channels);
-
-        int tests = 0;
-        aiString aitexName("");
-        aiTextureType usedType = aiTextureType_NONE;
-        while (aitexName.length == 0 && tests < channelCount)
-        {
-            aiTextureType t = static_cast<aiTextureType>(va_arg(args, int));
-            if (m->GetTextureCount(t))
-            {
-                m->GetTexture(t, 0, &aitexName);
-                usedType = t;
-            }
-            tests++;
-        }
-
-        String texName(aitexName.C_Str());
-        const String requested = texName;
-        assetID id = assetID::Invalid;
-
-        // Embedded textures (glb / fbx) are referenced as "*<index>": SeeD only loads image files
-        // from the import path, so try the file name the exporter recorded for that image.
-        if (texName.size() > 0 && texName[0] == '*')
-        {
-            const aiTexture* emb = materialScene ? materialScene->GetEmbeddedTexture(texName.c_str()) : nullptr;
-            String embName = emb ? String(emb->mFilename.C_Str()) : String("");
-            if (embName.size() > 0)
-            {
-                if (embName.find('.') == std::string::npos)
-                    embName += emb->achFormatHint[0] ? String(".") + String(emb->achFormatHint) : String(".png");
-                IOs::Log("  material '{}': {} texture is embedded ({}, original file '{}'): embedded images are "
-                         "not loaded, looking for '{}' in the import path instead",
-                         m->GetName().C_Str(), aiTextureTypeToString(usedType), texName.c_str(),
-                         emb->mFilename.C_Str(), embName.c_str());
-                texName = embName;
-            }
-            else
-            {
-                IOs::Log("  material '{}': {} texture is embedded ({}) with no file name: embedded images are not "
-                         "loaded, export the textures as separate files", m->GetName().C_Str(),
-                         aiTextureTypeToString(usedType), texName.c_str());
-                texName = "";
-            }
-        }
-
-        World::Entity ent{ entityInvalid };
-        if (texName.size() > 0)
-        {
-            int extensionTested = 0;
-            String exts[] = { "jpg", "jpeg", "tif", "png"};
-            while (id == assetID::Invalid)
-            {
-                // if the texture is found id should stay the same
-                // if not it will be assetID::invalid
-                id = textureLoader.IsCached(texName);
-                if(id == assetID::Invalid)
-                    id = textureLoader.Write(texName, extensionTested == 0);
-
-                if (id != assetID::Invalid)
-                {
-                    ent.Make(Components::Texture::mask | Components::Name::mask);
-
-                    auto& name = ent.Get<Components::Name>();
-                    strcpy_s(name.name, 256, texName.c_str());
-
-                    ent.Get<Components::Texture>().id = id;
-                    break;
-                }
-                else if (extensionTested < _countof(exts))
-                {
-                    size_t unityStuff = texName.find(".srgb");
-                    if (unityStuff != std::string::npos) // special unity case
-                    {
-                        texName = texName.substr(0, unityStuff + 1);
-                        texName += exts[extensionTested];
-                        extensionTested++;
-                    }
-                    else
-                    {
-                        uint extStart = (uint)texName.find_last_of('.');
-                        texName = texName.substr(0, extStart + 1);
-                        texName += exts[extensionTested];
-                        extensionTested++;
-                    }
-                }
-                else
-                {
-                    break;
-                }
-            }
-            if(id == assetID::Invalid)
-                IOs::Log("  material '{}': failed to load {} texture '{}' (also tried .jpg .jpeg .tif .png)",
-                         m->GetName().C_Str(), aiTextureTypeToString(usedType), requested.c_str());
-        }
-        else
-        {
-            id = assetID::Invalid;
-        }
-        
-        textureToEntity.push_back(ent);
-
-        return Components::Handle<Components::Texture> {ent};
-
-        va_end(args);
-    }
-
-    const aiScene* materialScene = nullptr;     // for embedded-texture diagnostics in CreateOrLoadTexture
-
-    void CreateMaterials(const aiScene* _scene)
-    {
-        ZoneScoped;
-        materialScene = _scene;
-
-        // Registered locally (mirrors the single-entity registration this used to be); the shader
-        // routing decision (which of these two a given material points at) now happens after the
-        // cutout parameter is computed below, since the new generic multi-shader GBuffer draw
-        // buckets by Material::shader rather than by the cutout parameter at cull time.
-        World::Entity shader;
-        shader.Make(Components::Shader::mask);
-        auto& shaderCmp = shader.Get<Components::Shader>();
-        shaderCmp.id = catalog.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
-        strcpy_s(shaderCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
-
-        World::Entity shaderCutout;
-        shaderCutout.Make(Components::Shader::mask);
-        auto& shaderCutoutCmp = shaderCutout.Get<Components::Shader>();
-        shaderCutoutCmp.id = catalog.Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
-        strcpy_s(shaderCutoutCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultGCutout");
-
-        // Blender's FBX exporter stores the Principled BSDF's Metallic in the Phong "ReflectionFactor", which assimp
-        // hands over as AI_MATKEY_REFLECTIVITY (it only makes AI_MATKEY_METALLIC_FACTOR from Maya's PBR props). For
-        // files Blender wrote, that IS the metalness; other tools' ReflectionFactor stays a Phong value.
-        bool fromBlender = false;
-        if (_scene->mMetaData)
-        {
-            aiString gen;
-            if (_scene->mMetaData->Get("SourceAsset_Generator", gen) || _scene->mMetaData->Get("Original_ApplicationName", gen))
-                fromBlender = strstr(gen.C_Str(), "Blender") != nullptr;
-        }
-        IOs::Log("  materials : {} (writer {})", _scene->mNumMaterials, fromBlender ? "Blender: metalness from ReflectionFactor" : "other");
-        for (unsigned int i = 0; i < _scene->mNumMaterials; i++)
-        {
-            std::cout << ".";
-            auto m = _scene->mMaterials[i];
-            World::Entity ent;
-            ent.Make(Components::Material::mask | Components::Name::mask);
-
-            auto& name = ent.Get<Components::Name>();
-            strcpy_s(name.name, 256, m->GetName().C_Str());
-
-            auto& newMat = ent.Get<Components::Material>();
-
-            // glTF metallic-roughness (+ KHR_materials_*) -> OpenPBR, after the mapping of the
-            // OpenPBR spec's appendix / Khronos' glTF interop notes. FBX & co. go through the same
-            // assimp keys, their legacy Phong values falling back where the PBR key is missing.
-            newMat.baseColorTexture = CreateOrLoadTexture(m, 2, aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE);
-            newMat.specularRoughnessTexture = CreateOrLoadTexture(m, 2, aiTextureType_DIFFUSE_ROUGHNESS, aiTextureType_SHININESS);
-            newMat.baseMetalnessTexture = CreateOrLoadTexture(m, 2, aiTextureType_METALNESS, aiTextureType_SPECULAR);
-            newMat.normalTexture = CreateOrLoadTexture(m, 3, aiTextureType_NORMAL_CAMERA, aiTextureType_NORMALS, aiTextureType_HEIGHT);
-            newMat.emissionTexture = CreateOrLoadTexture(m, 2, aiTextureType_EMISSION_COLOR, aiTextureType_EMISSIVE);
-
-            // base
-            aiColor4D baseColor(1, 1, 1, 1);
-            if (m->Get(AI_MATKEY_BASE_COLOR, baseColor) != AI_SUCCESS)
-                m->Get(AI_MATKEY_COLOR_DIFFUSE, baseColor);
-            newMat.baseColor = float3(baseColor.r, baseColor.g, baseColor.b);
-
-            // Textures multiply their factor: a format without a metallic factor (FBX) but with a
-            // metalness map means "the map decides", i.e. factor 1.
-            float metalness = newMat.baseMetalnessTexture.IsValid() ? 1.0f : 0.0f;
-            if (m->Get(AI_MATKEY_METALLIC_FACTOR, metalness) != AI_SUCCESS && fromBlender)
-                m->Get(AI_MATKEY_REFLECTIVITY, metalness);   // Blender's FBX writes Principled Metallic as ReflectionFactor
-            newMat.baseMetalness = metalness;
-
-            // specular
-            float roughness = 1.0f;
-            if (m->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) != AI_SUCCESS)
-            {
-                float shininess = 0.0f;
-                if (m->Get(AI_MATKEY_SHININESS, shininess) == AI_SUCCESS && shininess > 0.0f)
-                    roughness = 1.0f - sqrtf(shininess / 1024.0f); // perceptual remap
-            }
-            newMat.specularRoughness = roughness;
-            m->Get(AI_MATKEY_ANISOTROPY_FACTOR, newMat.specularRoughnessAnisotropy); // KHR_materials_anisotropy
-            m->Get(AI_MATKEY_REFRACTI, newMat.specularIor);                           // KHR_materials_ior
-            if (newMat.specularIor < 1.0f) newMat.specularIor = 1.5f;                // FBX writes 0/1 for "unset"
-            m->Get(AI_MATKEY_SPECULAR_FACTOR, newMat.specularWeight);                 // KHR_materials_specular
-
-            // coat (KHR_materials_clearcoat: its IOR is fixed at 1.5, the coat is untinted). glTF's
-            // layering has no darkening of the base by light trapped under the coat, and neither has
-            // Blender's (5.4 Principled = OpenPBR, coat_darkening left out): match the authoring side.
-            m->Get(AI_MATKEY_CLEARCOAT_FACTOR, newMat.coatWeight);
-            m->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, newMat.coatRoughness);
-            if (newMat.coatWeight > 0.0f)
-                newMat.coatIor = 1.5f;
-            newMat.coatDarkening = 0.0f;
-
-            // fuzz (KHR_materials_sheen: the sheen colour carries the weight)
-            aiColor4D sheenColor(0, 0, 0, 1);
-            if (m->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheenColor) == AI_SUCCESS)
-            {
-                float sheenMax = std::max(sheenColor.r, std::max(sheenColor.g, sheenColor.b));
-                if (sheenMax > 0.0f)
-                {
-                    newMat.fuzzWeight = 1.0f;
-                    newMat.fuzzColor = float3(sheenColor.r, sheenColor.g, sheenColor.b);
-                    m->Get(AI_MATKEY_SHEEN_ROUGHNESS_FACTOR, newMat.fuzzRoughness);
-                }
-            }
-
-            // transmission (KHR_materials_transmission + KHR_materials_volume). No volume
-            // thickness means an infinitely thin surface. glTF (and Blender) tint the transmitted
-            // light by the base colour, OpenPBR by transmission_color.
-            m->Get(AI_MATKEY_TRANSMISSION_FACTOR, newMat.transmissionWeight);
-            if (newMat.transmissionWeight > 0.0f)
-            {
-                newMat.transmissionColor = newMat.baseColor;
-                float thickness = 0.0f;
-                m->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness);
-                newMat.geometryThinWalled = thickness <= 0.0f;
-                float attenuationDistance = 0.0f;
-                aiColor4D attenuationColor(1, 1, 1, 1);
-                if (m->Get(AI_MATKEY_VOLUME_ATTENUATION_DISTANCE, attenuationDistance) == AI_SUCCESS && attenuationDistance > 0.0f && attenuationDistance < 1e30f
-                    && m->Get(AI_MATKEY_VOLUME_ATTENUATION_COLOR, attenuationColor) == AI_SUCCESS)
-                {
-                    newMat.transmissionColor = newMat.baseColor * float3(attenuationColor.r, attenuationColor.g, attenuationColor.b);
-                    newMat.transmissionDepth = attenuationDistance;
-                }
-            }
-
-            // emission: glTF emissive * KHR_materials_emissive_strength is radiance in SeeD's
-            // (Blender's) units, which OpenPBRNitsToRadiance (openpbr.hlsli) maps from 683 nits.
-            aiColor4D emissive(0, 0, 0, 1);
-            if (m->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS && (emissive.r > 0.0f || emissive.g > 0.0f || emissive.b > 0.0f))
-            {
-                float emissiveStrength = 1.0f;
-                m->Get(AI_MATKEY_EMISSIVE_INTENSITY, emissiveStrength);
-                newMat.emissionColor = float3(emissive.r, emissive.g, emissive.b);
-                newMat.emissionLuminance = 683.0f * emissiveStrength;
-            }
-
-            // geometry
-            m->Get(AI_MATKEY_BUMPSCALING, newMat.normalScale);
-
-            // Alpha test: AI_MATKEY_OPACITY 1 = opaque, 0 = transparent; AI_MATKEY_TRANSPARENCYFACTOR
-            // is the inverse convention. Anything not opaque becomes a cutout at that threshold.
-            float opacity = 1.0f;
-            m->Get(AI_MATKEY_OPACITY, opacity);
-            float transparency = 0.0f;
-            m->Get(AI_MATKEY_TRANSPARENCYFACTOR, transparency);
-            float effectiveOpacity = opacity * (1.0f - transparency);
-            if (effectiveOpacity < 0.99f)
-                newMat.alphaCutoff = effectiveOpacity;
-
-            // Route to the cutout mesh shader so bucketing by Material::shader (the generic
-            // multi-shader GBuffer draw) picks up the alpha-test PSO; alphaCutoff keeps its
-            // threshold role in the cutout pixel shader regardless.
-            newMat.shader = (newMat.alphaCutoff != 0.0f) ? Components::Handle<Components::Shader>{ shaderCutout } : Components::Handle<Components::Shader>{ shader };
-
-            // Double-sided when the source says so, and for cutout materials (foliage cards are
-            // usually single planes seen from both sides). Everything else is single-sided:
-            // back-face culled and meshlet cone culled (culling.hlsl).
-            int twoSided = 0;
-            m->Get(AI_MATKEY_TWOSIDED, twoSided);
-            newMat.doubleSided = twoSided != 0 || newMat.alphaCutoff != 0.0f;
-
-            matIndexToEntity.push_back(ent);
-        }
-    }
-
-    void CreateAnimations(const aiScene* _scene)
-    {
-        ZoneScoped;
-    }
-
-    // Reads one float out of a node's metadata, whatever numeric type it landed
-    // as. glTF extras arrive as doubles (glTF2Importer.cpp ParseExtensions), but
-    // other importers use float or int for the same thing.
-    static bool NodeMetaFloat(const aiNode* node, const char* key, float& out)
-    {
-        if (node == nullptr || node->mMetaData == nullptr)
-            return false;
-        double d = 0.0;
-        if (node->mMetaData->Get(key, d)) { out = (float)d; return true; }
-        float f = 0.0f;
-        if (node->mMetaData->Get(key, f)) { out = f; return true; }
-        int32_t i = 0;
-        if (node->mMetaData->Get(key, i)) { out = (float)i; return true; }
-        return false;
-    }
-
-    void CreateLights(const aiScene* _scene)
-    {
-        // glTF carries photometric intensities, while SeeD stores Blender's own
-        // radiometric units (see Tools/Calibration/README.md): a sun is
-        // W/m^2 and a point light is watts of radiant power. The exporter's SPEC
-        // conversion is sun lux = W/m^2 * 683 and point cd = W / (4*pi) * 683, so
-        // invert exactly that. These are the same two constants Blender's own
-        // glTF importer uses (io_scene_gltf2 imp/light.py).
-        const float wattsToLumens = 683.0f;
-
-        IOs::Log("  lights : {}", _scene->mNumLights);
-        if (_scene->mNumLights == 0)
-            IOs::Log("  (no lights in the file - from Blender's glTF exporter, tick Include > Data > "
-                     "'Punctual Lights', it is off by default)");
-
-        for (unsigned int i = 0; i < _scene->mNumLights; i++)
-        {
-            auto& l = _scene->mLights[i];
-
-            // Attach to the entity made for this light's own node in this import (assimp names
-            // the light after its node). A world-wide name search would pick an entity from an
-            // earlier import of the same file.
-            const aiNode* node = _scene->mRootNode->FindNode(l->mName);
-            World::Entity ent{ entityInvalid };
-            if (node != nullptr)
-            {
-                auto it = nodeToEntity.find(node);
-                if (it != nodeToEntity.end())
-                    ent = it->second;
-            }
-            if (!ent.IsValid())
-            {
-                IOs::Log("  light '{}' skipped: {}", l->mName.C_Str(), node == nullptr
-                         ? "no node with that name in the file"
-                         : "its node carries a mesh too (lights need their own empty node)");
-                continue;
-            }
-
-            Components::Light light{};
-
-            // assimp folds the light's intensity into its colour
-            // (glTF2Importer.cpp: colorWithIntensity), so split it back out --
-            // SeeD keeps a normalised colour and the magnitude in .w.
-            float3 colour = float3(l->mColorDiffuse.r, l->mColorDiffuse.g, l->mColorDiffuse.b);
-            float intensity = max(max(colour.x, colour.y), colour.z);
-            if (intensity > 0.0f)
-                colour = colour / intensity;
-            else
-            {
-                colour = float3(1, 1, 1);
-                intensity = 0.0f;
-            }
-
-            switch (l->mType)
-            {
-            case aiLightSourceType::aiLightSource_DIRECTIONAL:
-                light.type = HLSL::LightType::Directional;
-                intensity /= wattsToLumens;                           // lux -> W/m^2
-                break;
-            case aiLightSourceType::aiLightSource_SPOT:
-                light.type = HLSL::LightType::Spot;
-                intensity *= 4.0f * 3.14159265358979f / wattsToLumens; // cd -> W
-                break;
-            case aiLightSourceType::aiLightSource_POINT:
-            default:
-                light.type = HLSL::LightType::Point;
-                intensity *= 4.0f * 3.14159265358979f / wattsToLumens; // cd -> W
-                break;
-            }
-
-            light.color = float4(colour.x, colour.y, colour.z, intensity);
-
-            // Physical size. glTF cannot express it, so render_reference.py smuggles
-            // it through node extras; without them a light is a mathematical point.
-            light.size = 0.0f;
-            const char* sizeKey = (light.type == HLSL::LightType::Directional)
-                ? "seed_angular_radius" : "seed_radius";
-            NodeMetaFloat(node, sizeKey, light.size);
-
-            // 0 means no range cutoff. assimp parks KHR_lights_punctual's optional
-            // range on the node because aiLight has nowhere for it.
-            light.range = 0.0f;
-            NodeMetaFloat(node, "PBR_LightRange", light.range);
-
-            // Radians, like every other angle that reaches the shader. The cone is
-            // the outer one; SeeD has no separate inner cone yet.
-            light.angle = (light.type == HLSL::LightType::Spot) ? l->mAngleOuterCone : 0.0f;
-
-            light.castShadow = true;
-
-            ent.Set(light);
-
-            IOs::Log("  light '{}' type {} intensity {:.4f} colour {:.3f} {:.3f} {:.3f} size {:.5f} range {}",
-                     l->mName.C_Str(), (uint)light.type, intensity,
-                     (float)colour.x, (float)colour.y, (float)colour.z, light.size, light.range);
-        }
-    }
-
-    void CreateCameras(const aiScene* _scene)
-    {
-        for (unsigned int i = 0; i < _scene->mNumCameras; i++)
-        {
-            aiCamera* cam = _scene->mCameras[i];
-
-            World::Entity ent;
-            ent.Find(cam->mName.C_Str());
-            if (!ent.IsValid())
-            {
-                IOs::Log("  camera '{}' has no matching node, ignoring it", cam->mName.C_Str());
-                continue;
-            }
-
-            Components::Camera camera{};
-            // assimp keeps only a horizontal fov and the aspect (glTF2Importer.cpp),
-            // while Components::Camera wants vertical degrees.
-            float aspect = cam->mAspect > 0.0f ? cam->mAspect : (16.0f / 9.0f);
-            float fovY = 2.0f * atanf(tanf(cam->mHorizontalFOV * 0.5f) / aspect);
-            camera.fovY = fovY * (180.0f / 3.14159265358979f);
-            camera.nearClip = cam->mClipPlaneNear > 0.0f ? cam->mClipPlaneNear : 0.02f;
-            camera.farClip = cam->mClipPlaneFar > 0.0f ? cam->mClipPlaneFar : 8000.0f;
-            ent.Set(camera);
-            
-            IOs::Log("  camera '{}' fovY {:.3f} deg, clip {} .. {}", cam->mName.C_Str(), camera.fovY, camera.nearClip, camera.farClip);
-        }
-    }
-};
-
+#include "SceneImport.h"
+#include "ImportAssimp.h"
+#include "ImportUSD.h"
 
 
 // Runtime OMM baker, for meshes whose alpha texture is paired with them in-engine, where the
@@ -3604,7 +2836,7 @@ public:
     // loaders and importers
     TextureLoader textureLoader{ *this };
     MeshLoader meshLoader{ *this };
-    SceneLoader sceneLoader{ *this, meshLoader, textureLoader };
+    SceneBuilder sceneBuilder{ *this, meshLoader, textureLoader };
     ShaderLoader shaderLoader;
     OMMBaker ommBaker{ *this, meshLoader };
 
@@ -3646,7 +2878,6 @@ public:
 
         meshStorage.On();
         meshLoader.On();
-        sceneLoader.On();
         textureLoader.On();
         shaderLoader.On();
         ommBaker.On();
@@ -3693,7 +2924,6 @@ public:
         ommBaker.Off();
         textureLoader.Off();
         meshLoader.Off();
-        sceneLoader.Off();
         meshStorage.Off();
         textureStore.Clear();
         shaderStore.Clear();
@@ -3801,14 +3031,18 @@ public:
     }
 
     // Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
-    // (gltf / glb / fbx ...) goes through the importer.
+    // (usd, gltf, fbx ...) is read by its format's reader and built into entities.
     World::LoadResult LoadScene(String path)
     {
         if (World::IsWorldFile(path))
             return world.Load(path);
         World::LoadResult result;
-        result.root = sceneLoader.Load(path);
         result.imported = true;
+        IOs::Log("Loading : {}", path.c_str());
+        ImportedScene scene;
+        bool read = ImportUSD::Handles(path) ? ImportUSD::Read(path, scene) : ImportAssimp::Read(path, scene);
+        if (read)
+            result.root = sceneBuilder.Build(scene);
         return result;
     }
 

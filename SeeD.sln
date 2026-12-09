@@ -9,6 +9,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "DirectXTex", "Third\DirectX
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Jolt", "Third\Jolt.vcxproj", "{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "LightUSD", "Third\LightUSD.vcxproj", "{F73053DE-131C-42FB-A84F-8F14E36F0C81}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -55,6 +57,15 @@ Global
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x64.Build.0 = Release|x64
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x86.ActiveCfg = Release|Win32
 		{A1D5C2E7-3F4B-4C8A-9E2D-7B6F0A1C5D93}.Release|x86.Build.0 = Release|Win32
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Debug|x64.ActiveCfg = Debug|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Debug|x64.Build.0 = Debug|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Debug|x86.ActiveCfg = Debug|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Deploy|x64.ActiveCfg = Release|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Deploy|x64.Build.0 = Release|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Deploy|x86.ActiveCfg = Release|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Release|x64.ActiveCfg = Release|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Release|x64.Build.0 = Release|x64
+		{F73053DE-131C-42FB-A84F-8F14E36F0C81}.Release|x86.ActiveCfg = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

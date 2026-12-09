@@ -108,6 +108,13 @@
 #include "../../Third/assimp-master/include/assimp/postprocess.h"
 #include "../../Third/assimp-master/include/assimp/GltfMaterial.h"
 #include "../../Third/omm-main/include/omm.hpp"
+#include "../../Third/LightUSD-1.0.0/src/next/load-usd.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/stage/stage.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/eval/xform-eval.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/eval/attribute-eval.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/schema/usd-shade.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/schema/usd-lux.hh"
+#include "../../Third/LightUSD-1.0.0/src/next/schema/usd-geom-camera.hh"
 #pragma comment(lib, "dxcompiler.lib")
 #include "../../Third/DirectXShaderCompiler-main/inc/dxcapi.h"
 

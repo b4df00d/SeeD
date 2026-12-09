@@ -1,4 +1,4 @@
-# Renders the Cycles reference images and exports the glTF that SeeD imports.
+# Renders the Cycles reference images and exports the glTF and USD that SeeD imports.
 #
 #   blender -b calibration/falloff.blend -P render_reference.py -- <project dir or .seedproj>
 #
@@ -13,6 +13,7 @@
 #   reference/<scene>/ids.exr        object index per pixel, for per-object masks
 #   reference/<scene>/objects.txt    index -> name, albedo
 #   Source/<scene>/<scene>.gltf (+ .bin)
+#   Source/<scene>/<scene>.usda (+ textures/)
 #
 # A scene without a Sun lamp (the Cornell box) gets no sky: every render uses a
 # black world, matching SeeD, whose sky is black without a directional light.
@@ -379,10 +380,11 @@ def verify_export(gltf_path, sc):
     """
     with open(gltf_path) as f:
         doc = json.load(f)
-    exported = {l.get("name"): l.get("intensity", 0.0)
-                for l in doc.get("extensions", {})
-                             .get("KHR_lights_punctual", {})
-                             .get("lights", [])}
+    # by object (node) name: lights are named after their light data, which objects may share
+    lights = doc.get("extensions", {}).get("KHR_lights_punctual", {}).get("lights", [])
+    exported = {n["name"]: lights[n["extensions"]["KHR_lights_punctual"]["light"]].get("intensity", 0.0)
+                for n in doc.get("nodes", [])
+                if "KHR_lights_punctual" in n.get("extensions", {})}
     problems = []
     for obj in sc.objects:
         if obj.type != 'LIGHT':
@@ -461,6 +463,13 @@ def main():
     fix_light_intensities(gltf, sc)
     verify_export(gltf, sc)
 
+    # The same scene as USD, with the MaterialX OpenPBR shader that carries every Principled input
+    # (UsdPreviewSurface alone has no fuzz, subsurface, thin film...). Lights are written from
+    # light.energy, so they need no fixing.
+    usd = os.path.join(src, scene_name + ".usda")
+    bpy.ops.wm.usd_export(filepath=usd, export_animation=False, generate_materialx_network=True)
+    log("wrote", usd)
+
     meshes = [o for o in sc.objects if o.type == 'MESH']
     objects_txt = os.path.join(ref, "objects.txt")
     with open(objects_txt, "w") as f:
@@ -474,13 +483,16 @@ def main():
                 " ".join("%.4f" % v for v in sun["toa"]), " ".join("%.4f" % v for v in sun["ground"])))
         else:
             f.write("# no sun, black world\n")
+        # one row per id: objects sharing an id (a "calib_group", e.g. a material) report together
+        rows = {}
         for o in sorted(meshes, key=lambda o: o.pass_index):
-            c = base_color(o)
-            f.write("%d %s %.6f %.6f %.6f\n" % (o.pass_index, o.name, c[0], c[1], c[2]))
+            rows.setdefault(o.pass_index, (o.get("calib_group", o.name), base_color(o)))
+        for index, (name, c) in sorted(rows.items()):
+            f.write("%d %s %.6f %.6f %.6f\n" % (index, name.replace(" ", "_"), c[0], c[1], c[2]))
     log("wrote", objects_txt)
 
     if skip_render:
-        log("--skip-render given; glTF and objects.txt only")
+        log("--skip-render given; glTF, USD and objects.txt only")
         return
 
     # Blender lamps are never attenuated: render with what reaches the ground

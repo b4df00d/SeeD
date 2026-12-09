@@ -85,10 +85,12 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
     <Import Project="..\Third\Jolt.props" />
+    <Import Project="..\Third\LightUSD.props" />
   </ImportGroup>
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64' Or '$(Configuration)|$(Platform)'=='Deploy|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
     <Import Project="..\Third\Jolt.props" />
+    <Import Project="..\Third\LightUSD.props" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
@@ -228,6 +230,9 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\GPU.h" />
     <ClInclude Include="src\IO.h" />
     <ClInclude Include="src\Loading.h" />
+    <ClInclude Include="src\SceneImport.h" />
+    <ClInclude Include="src\ImportAssimp.h" />
+    <ClInclude Include="src\ImportUSD.h" />
     <ClInclude Include="src\LapTimer.h" />
     <ClInclude Include="src\CarHud.h" />
     <ClInclude Include="src\GameMenu.h" />
@@ -388,6 +393,9 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     </FxCompile>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Third\LightUSD.vcxproj">
+      <Project>{f73053de-131c-42fb-a84f-8f14e36f0c81}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\Third\Jolt.vcxproj">
       <Project>{a1d5c2e7-3f4b-4c8a-9e2d-7b6f0a1c5d93}</Project>
     </ProjectReference>

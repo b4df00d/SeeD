@@ -163,16 +163,20 @@ void GetLightData(HLSL::Light light, float3 surfacePos, float2 rand2, bool enabl
         incidentVector = lightToSurface * rDistance;
         lightDistance = distance;
 
-        // Soft shadows: aim the shadow ray at a random point on the emitter's disk (radius = size)
-        // facing the surface, instead of always at its center. Falloff/cone below keep using the
-        // center so only visibility gets the penumbra.
+        // Soft shadows: aim the shadow ray at a random point of the sphere (radius = size) on the
+        // side facing the surface -- a point of the disk facing it, lifted onto the sphere -- instead
+        // of always at its center. The disk alone sits inside whatever encloses the light's center
+        // (a lamp shade the sphere pokes out of): every ray was blocked there. Falloff/cone below
+        // keep using the center so only visibility gets the penumbra.
         if (enableSoftShadows && light.size > 0)
         {
             float3 bitangent = normalize(GetPerpendicularVector(incidentVector));
             float3 tangent = cross(bitangent, incidentVector);
             float angle = rand2.x * 2.0f * M_PI;
-            float radius = sqrt(rand2.y) * min(light.size, distance * 0.99f);
-            float3 samplePos = light.pos.xyz + (bitangent * sin(angle) + tangent * cos(angle)) * radius;
+            float sphereRadius = min(light.size, distance * 0.99f);
+            float radius = sqrt(rand2.y) * sphereRadius;
+            float3 samplePos = light.pos.xyz + (bitangent * sin(angle) + tangent * cos(angle)) * radius
+                             + incidentVector * sqrt(sphereRadius * sphereRadius - radius * radius);
             float3 sampleToSurface = surfacePos - samplePos;
             lightDistance = length(sampleToSurface);
             incidentVector = sampleToSurface / lightDistance;

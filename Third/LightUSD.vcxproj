@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    LightUSD core (src/next: stage, USDA/USDC/USDZ readers, schema APIs) as a static library.
+    Source list taken from LightUSD's own src/next/CMakeLists.txt (LIGHTUSD_NEXT_SOURCES, the C11
+    core and LZ4), with OBJ import, validation, tools and the Tydra render converter left out.
+    One local change to the sources, marked "SeeD:": an include that upstream only gets through
+    its precompiled header (schema/geom-point-instancer.cc).
+  -->
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{f73053de-131c-42fb-a84f-8f14e36f0c81}</ProjectGuid>
+    <RootNamespace>LightUSD</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'!='Debug'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="LightUSD.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>..\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>..\$(Platform)\$(Configuration)\obj\LightUSD\</IntDir>
+    <TargetName>LightUSD</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <DisableSpecificWarnings>4530;4577;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'!='Debug'">NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>LIGHTUSD_NEXT_PIPELINE_PCP_COMPOSE;NOMINMAX;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(LightUSDDir)src\lz4;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <ConformanceMode>true</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <!-- Same as SeeD.vcxproj, and what LightUSD's own build uses (/GR- /EHs-c-). -->
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <SupportJustMyCode>false</SupportJustMyCode>
+      <FunctionLevelLinking Condition="'$(Configuration)'!='Debug'">true</FunctionLevelLinking>
+      <IntrinsicFunctions Condition="'$(Configuration)'!='Debug'">true</IntrinsicFunctions>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <!-- Several sources share a file name (c/path.c, prim/path.cc ...): mirror the tree. -->
+      <ObjectFileName>$(IntDir)%(RelativeDir)</ObjectFileName>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\type-info.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\value.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\value-constructors.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\value-readers.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\value-dict.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\string-index.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\usda-string.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\escape-string.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\core\string-index.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\spline.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\interpolation.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\dtoa.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\external\zmij\zmij.cc">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="LightUSD-1.0.0\src\unicode-xid-c.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\strfmt.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\half.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\type-names.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\descriptor.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\chunks.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\storage.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\value.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\identifier.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\crate-int.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\crate-blob.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\crate-typeid.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\crate-delta-encode.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\decimal.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\mat4.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\path.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\interpolation.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\value-storage.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\spline.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\core\logger.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\value-printer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\prim\path.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\asset-anchor.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\array-edit.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\property-index.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\prim-spec.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\prim-spec-storage.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\layer\layer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\stage\stage.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-format.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-data-source.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-arrays.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-decode.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-api.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-sections.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-stage.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-stage-meta.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-properties.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-prim.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-unpack.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-reader-vectors.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-writer-types.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\crate-writer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\crate\variant-holders.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\lexer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\value-parser.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\value-parser-types.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser-metadata.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser-prim.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser-timesamples.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser-utils.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\ascii-parser-variants.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\parser\simd-scan.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\simd-scan.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\array-parser.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\lexer.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\composition\composition.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\composition\composition-variants.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\composition\composition-merge.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\composition\composition-merge-helpers.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\resolver\asset-resolver.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pipeline\flatten.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\layer-registry.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\layer-registry-load.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\reader\usda-reader.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\reader\usdc-reader.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\reader\usdz-reader.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\geom-mesh.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\geom-xform.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-shade.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\eval\xform-eval.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\eval\attribute-eval.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\eval\value-clip.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\schema-registry.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\execution.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\resolver\dependency-report.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\eval\property-trace.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\stage\change-set.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\stage\change-set-diff.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\stage\stage-session.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\core\host-services.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\core\minijson.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\core\color-transform.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\path-expr.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\types\value-view.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\prim-printer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\usda-writer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\usda-writer-print.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\usdc-writer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\writer\usdz-writer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\geom-point-instancer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\color-space.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-lux.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-geom-camera.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-geom-model.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-skel.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\physics-scene.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\physics-api.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\physics-joint.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\physics-collision.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\physics-query.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-ar.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-media.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-mtlx.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-render.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-semantics.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\schema\usd-vol.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\composition\expression-variables.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\diff\layer-diff.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\diff\layer-diff-value.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\diff\layer-diff-output.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\mtlx-xml-tokenizer.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\mtlx-xml-parser.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\core\mtlx-dom.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\load-rules.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-arcs.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-arcs-process.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-relocates.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-layers.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-opinions.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\cache-storage.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\pcp\batched-compose.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\lightusd-next.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\format-detect.cc" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\validation-tables.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\next\c\generated-schema-tables.c" />
+    <ClCompile Include="LightUSD-1.0.0\src\lz4\lz4.c" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

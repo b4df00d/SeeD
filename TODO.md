@@ -211,3 +211,33 @@ which is not bandwidth bound -- measure on a heavy scene before/after).
 - keep EditorWindow and GameWindow separate for that reason: game windows (HUD, menus)
   ship, editor windows don't.
 - start the startup scene in play mode, no editor camera.
+
+## [X] 33. USD importer next to the assimp one.
+- Every import goes through one ImportedScene (SceneImport.h, SeeD's conventions): ImportAssimp.h
+  and ImportUSD.h read into it, SceneBuilder makes the entities. assimp keeps its convention flags:
+  they run before it triangulates, so moving them would change the FBX diagonals.
+- USD reads through LightUSD v1.0.0 (ex TinyUSDZ), its "next" core only, built from
+  Third\LightUSD.vcxproj; no Tydra. Transforms, meshes (GeomSubsets), UsdPreviewSurface,
+  sphere/distant lights (Blender 5.4's writer factors), cameras.
+- Checked: assimp path bit-identical .seed/.mesh/albedo vs before; Cornell box USD vs glTF captures
+  within noise; usda/usdc/usdz give the same scene.
+- Materials: the MaterialX OpenPBR shader Blender writes (inputs = Material fields in snake_case,
+  through the reflection table; images found at the end of its node graph), else UsdPreviewSurface.
+- Every mesh optimisation is meshoptimizer's, in MeshLoader::Process (weld, vertex cache, fetch);
+  assimp only triangulates.
+- Calibration captures every scene from glTF and USD; both score the same (velvet ball included).
+- Open: subdivision surfaces come in as their cage; PointInstancer, DomeLight, rect and disk lights
+  are skipped; MaterialX graphs other than OpenPBR (Blender's non-Principled BSDFs) are not read;
+  the RC car model dialog still lists FBX/glTF only.
+
+## [ ] 34. Classroom calibration: explain the gap (SeeD ~0.36x direct, ~0.55x full, glTF = USD).
+- Scene: make_classroom_scene.py converts Blender's Classroom demo (Principled on baked textures,
+  sphere lights), Tools\Calibration\README.md. Both formats score the same, so it is the renderer.
+- Lamps: 0.18 m sphere lights poking out of 0.19 m shades. Shadow rays now aim at the sphere's near
+  side (raytracingCommon.hlsl GetLightData), not a disk through its centre (ceiling was black);
+  the ceiling is now brighter than Cycles: compare the sampling against Cycles' sphere sampling.
+- Direct-only: Cycles counts the emissive lamp shades as light (mesh lights); check whether SeeD's
+  directOnly samples emissive meshes at all.
+- Chrome chair frames (smooth metal) ~2-4x too bright, also in direct: in Cycles' 0-bounce render
+  they only show light highlights; check what SeeD's directOnly adds to smooth specular.
+- Walls/back of the room darker than Cycles.

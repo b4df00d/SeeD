@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Shared LightUSD configuration, imported by both LightUSD.vcxproj (which builds the library) and
+    SeeD.vcxproj (which includes its headers). LIGHTUSD_ENABLE_THREAD changes the layout of
+    LightUSD types, so the library and everything that includes it must see the same list.
+  -->
+  <PropertyGroup Label="UserMacros">
+    <LightUSDDir>$(MSBuildThisFileDirectory)LightUSD-1.0.0\</LightUSDDir>
+    <LightUSDDefines>LIGHTUSD_ENABLE_THREAD;LIGHTUSD_NATIVE_HOST_SERVICES=1</LightUSDDefines>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>$(LightUSDDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(LightUSDDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>psapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+</Project>

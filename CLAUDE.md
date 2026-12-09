@@ -6,6 +6,8 @@ Roadmap in [TODO.md](TODO.md).
 ## How to work here
 
 1. **Keep it simple.** Aim for a simpler engine overall; a heavy rewrite is worth it when it gets there.
+   For a library, a prebuilt release (headers to include, a lib/dll to link) is simple and
+   acceptable: prefer it to building the library from source.
 2. **Keep it elegant.** One way of doing a thing, with no special cases. Clear names, short functions.
 3. **Plain C++.** Avoid complex language features unless necessary or easy to read.
    When unsure, ask first.

@@ -1,72 +1,222 @@
-[calibration] 6 capture(s) queued
-[calibration] 'falloff_direct' loading G:\Work\Dev\SeeD\calibration\Source\falloff\falloff.gltf (direct only)
+[calibration] 16 capture(s) queued
+[calibration] 'falloff_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\falloff\falloff.gltf (direct only)
 [calibration] 'falloff_direct' assets settled after 33 frames
 [calibration] 'falloff_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 1.500 0.000 size 0.05000 range 0.000
 [calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct.exr (1280x720)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_display.exr (1280x720)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_motion.exr (742x418)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_albedo.exr (742x418)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_specularAlbedo.exr (742x418)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_normal.exr (742x418)
-[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\calibration\out\falloff_direct_specularHitDistance.exr (742x418)
-[calibration] 'falloff_full' loading G:\Work\Dev\SeeD\calibration\Source\falloff\falloff.gltf
-[calibration] 'falloff_full' assets settled after 30 frames
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct.exr (1280x720)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_display.exr (1280x720)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_motion.exr (742x418)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_albedo.exr (742x418)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_specularAlbedo.exr (742x418)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_normal.exr (742x418)
+[calibration] 'falloff_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_direct_specularHitDistance.exr (742x418)
+[calibration] 'falloff_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\falloff\falloff.gltf
+[calibration] 'falloff_full' assets settled after 33 frames
 [calibration] 'falloff_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 1.500 0.000 size 0.05000 range 0.000
 [calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full.exr (1280x720)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_display.exr (1280x720)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_motion.exr (742x418)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_albedo.exr (742x418)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_specularAlbedo.exr (742x418)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_normal.exr (742x418)
-[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\calibration\out\falloff_full_specularHitDistance.exr (742x418)
-[calibration] 'cornell_direct' loading G:\Work\Dev\SeeD\calibration\Source\cornell\cornell.gltf (direct only)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full.exr (1280x720)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_display.exr (1280x720)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_motion.exr (742x418)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_albedo.exr (742x418)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_specularAlbedo.exr (742x418)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_normal.exr (742x418)
+[calibration] 'falloff_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_full_specularHitDistance.exr (742x418)
+[calibration] 'cornell_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\cornell\cornell.gltf (direct only)
 [calibration] 'cornell_direct' assets settled after 33 frames
 [calibration] 'cornell_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2.3426 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 2.100 1.750 size 0.03000 range 0.000
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct.exr (1280x720)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_display.exr (1280x720)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_motion.exr (742x418)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_albedo.exr (742x418)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_specularAlbedo.exr (742x418)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_normal.exr (742x418)
-[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\calibration\out\cornell_direct_specularHitDistance.exr (742x418)
-[calibration] 'cornell_full' loading G:\Work\Dev\SeeD\calibration\Source\cornell\cornell.gltf
-[calibration] 'cornell_full' assets settled after 30 frames
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct.exr (1280x720)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_display.exr (1280x720)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_motion.exr (742x418)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_albedo.exr (742x418)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_specularAlbedo.exr (742x418)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_normal.exr (742x418)
+[calibration] 'cornell_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_direct_specularHitDistance.exr (742x418)
+[calibration] 'cornell_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\cornell\cornell.gltf
+[calibration] 'cornell_full' assets settled after 33 frames
 [calibration] 'cornell_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2.3426 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 2.100 1.750 size 0.03000 range 0.000
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full.exr (1280x720)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_display.exr (1280x720)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_motion.exr (742x418)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_albedo.exr (742x418)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_specularAlbedo.exr (742x418)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_normal.exr (742x418)
-[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\calibration\out\cornell_full_specularHitDistance.exr (742x418)
-[calibration] 'materials_direct' loading G:\Work\Dev\SeeD\calibration\Source\materials\materials.gltf (direct only)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full.exr (1280x720)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_display.exr (1280x720)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_motion.exr (742x418)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_albedo.exr (742x418)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_specularAlbedo.exr (742x418)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_normal.exr (742x418)
+[calibration] 'cornell_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_full_specularHitDistance.exr (742x418)
+[calibration] 'materials_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\materials\materials.gltf (direct only)
 [calibration] 'materials_direct' assets settled after 34 frames
 [calibration] 'materials_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 1.500 0.000 size 0.05000 range 0.000
 [calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct.exr (1280x720)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_display.exr (1280x720)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_motion.exr (742x418)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_albedo.exr (742x418)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_specularAlbedo.exr (742x418)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_normal.exr (742x418)
-[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\calibration\out\materials_direct_specularHitDistance.exr (742x418)
-[calibration] 'materials_full' loading G:\Work\Dev\SeeD\calibration\Source\materials\materials.gltf
-[calibration] 'materials_full' assets settled after 30 frames
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct.exr (1280x720)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_display.exr (1280x720)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_motion.exr (742x418)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_albedo.exr (742x418)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_specularAlbedo.exr (742x418)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_normal.exr (742x418)
+[calibration] 'materials_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_direct_specularHitDistance.exr (742x418)
+[calibration] 'materials_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\materials\materials.gltf
+[calibration] 'materials_full' assets settled after 34 frames
 [calibration] 'materials_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
 [calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.000 1.500 0.000 size 0.05000 range 0.000
 [calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full.exr (1280x720)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_display.exr (1280x720)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_motion.exr (742x418)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_albedo.exr (742x418)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_specularAlbedo.exr (742x418)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_normal.exr (742x418)
-[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\calibration\out\materials_full_specularHitDistance.exr (742x418)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full.exr (1280x720)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_display.exr (1280x720)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_motion.exr (742x418)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_albedo.exr (742x418)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_specularAlbedo.exr (742x418)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_normal.exr (742x418)
+[calibration] 'materials_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_full_specularHitDistance.exr (742x418)
+[calibration] 'falloff_usd_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\falloff\falloff.usda (direct only)
+[calibration] 'falloff_usd_direct' assets settled after 33 frames
+[calibration] 'falloff_usd_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 1.500 -0.000 size 0.05000 range 0.000
+[calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct.exr (1280x720)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_display.exr (1280x720)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_motion.exr (742x418)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_albedo.exr (742x418)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_specularAlbedo.exr (742x418)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_normal.exr (742x418)
+[calibration] 'falloff_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_direct_specularHitDistance.exr (742x418)
+[calibration] 'falloff_usd_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\falloff\falloff.usda
+[calibration] 'falloff_usd_full' assets settled after 33 frames
+[calibration] 'falloff_usd_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 1.500 -0.000 size 0.05000 range 0.000
+[calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full.exr (1280x720)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_display.exr (1280x720)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_motion.exr (742x418)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_albedo.exr (742x418)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_specularAlbedo.exr (742x418)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_normal.exr (742x418)
+[calibration] 'falloff_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\falloff_usd_full_specularHitDistance.exr (742x418)
+[calibration] 'cornell_usd_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\cornell\cornell.usda (direct only)
+[calibration] 'cornell_usd_direct' assets settled after 33 frames
+[calibration] 'cornell_usd_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 2.3426 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 2.100 1.750 size 0.03000 range 0.000
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct.exr (1280x720)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_display.exr (1280x720)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_motion.exr (742x418)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_albedo.exr (742x418)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_specularAlbedo.exr (742x418)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_normal.exr (742x418)
+[calibration] 'cornell_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_direct_specularHitDistance.exr (742x418)
+[calibration] 'cornell_usd_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\cornell\cornell.usda
+[calibration] 'cornell_usd_full' assets settled after 33 frames
+[calibration] 'cornell_usd_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 2.3426 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 2.100 1.750 size 0.03000 range 0.000
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full.exr (1280x720)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_display.exr (1280x720)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_motion.exr (742x418)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_albedo.exr (742x418)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_specularAlbedo.exr (742x418)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_normal.exr (742x418)
+[calibration] 'cornell_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\cornell_usd_full_specularHitDistance.exr (742x418)
+[calibration] 'materials_usd_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\materials\materials.usda (direct only)
+[calibration] 'materials_usd_direct' assets settled after 35 frames
+[calibration] 'materials_usd_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
+[calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 1.500 -0.000 size 0.05000 range 0.000
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct.exr (1280x720)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_display.exr (1280x720)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_motion.exr (742x418)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_albedo.exr (742x418)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_specularAlbedo.exr (742x418)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_normal.exr (742x418)
+[calibration] 'materials_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_direct_specularHitDistance.exr (742x418)
+[calibration] 'materials_usd_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\materials\materials.usda
+[calibration] 'materials_usd_full' assets settled after 35 frames
+[calibration] 'materials_usd_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 0 intensity 179.3857 colour 1.000 0.917 0.837 dir 0.5417 -0.6428 0.5417 pos 0.000 0.000 0.000 size 0.00476 range 0.000
+[calibration]   light type 2 intensity 2600.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.000 1.500 -0.000 size 0.05000 range 0.000
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full.exr (1280x720)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_display.exr (1280x720)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_motion.exr (742x418)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_albedo.exr (742x418)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_specularAlbedo.exr (742x418)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_normal.exr (742x418)
+[calibration] 'materials_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\materials_usd_full_specularHitDistance.exr (742x418)
+[calibration] 'classroom_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\classroom\classroom.gltf (direct only)
+[calibration] 'classroom_direct' assets settled after 74 frames
+[calibration] 'classroom_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 47.1239 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.898 1.984 3.119 size 0.05400 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos 1.993 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos -0.598 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir -0.0000 -1.0000 -0.0000 pos -0.598 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos 1.993 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir -0.0000 -1.0000 -0.0000 pos 1.993 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos -0.598 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 60.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos -3.772 2.815 2.197 size 0.08000 range 0.000
+[calibration]   light type 2 intensity 3926.9910 colour 1.000 1.000 1.000 dir 0.7306 0.6828 -0.0000 pos 4.050 2.597 -0.610 size 0.37500 range 0.000
+[calibration]   light type 0 intensity 179.3398 colour 1.000 0.917 0.837 dir -0.8740 -0.4790 0.0825 pos 7.990 4.849 1.308 size 0.00476 range 0.000
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct.exr (1280x720)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_display.exr (1280x720)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_motion.exr (742x418)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_albedo.exr (742x418)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_specularAlbedo.exr (742x418)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_normal.exr (742x418)
+[calibration] 'classroom_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_direct_specularHitDistance.exr (742x418)
+[calibration] 'classroom_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\classroom\classroom.gltf
+[calibration] 'classroom_full' assets settled after 74 frames
+[calibration] 'classroom_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 47.1239 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos 0.898 1.984 3.119 size 0.05400 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos 1.993 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos -0.598 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir -0.0000 -1.0000 -0.0000 pos -0.598 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos 1.993 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir -0.0000 -1.0000 -0.0000 pos 1.993 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 -0.0000 pos -0.598 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 60.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 -0.0000 pos -3.772 2.815 2.197 size 0.08000 range 0.000
+[calibration]   light type 2 intensity 3926.9910 colour 1.000 1.000 1.000 dir 0.7306 0.6828 -0.0000 pos 4.050 2.597 -0.610 size 0.37500 range 0.000
+[calibration]   light type 0 intensity 179.3398 colour 1.000 0.917 0.837 dir -0.8740 -0.4790 0.0825 pos 7.990 4.849 1.308 size 0.00476 range 0.000
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full.exr (1280x720)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_display.exr (1280x720)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_motion.exr (742x418)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_albedo.exr (742x418)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_specularAlbedo.exr (742x418)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_normal.exr (742x418)
+[calibration] 'classroom_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_full_specularHitDistance.exr (742x418)
+[calibration] 'classroom_usd_direct' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\classroom\classroom.usda (direct only)
+[calibration] 'classroom_usd_direct' assets settled after 204 frames
+[calibration] 'classroom_usd_direct' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 3926.9910 colour 1.000 1.000 1.000 dir 0.7306 0.6828 -0.0000 pos 4.050 2.597 -0.610 size 0.37500 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 47.1239 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.898 1.984 3.119 size 0.05400 range 0.000
+[calibration]   light type 2 intensity 60.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos -3.772 2.815 2.197 size 0.08000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 0 intensity 179.3398 colour 1.000 0.917 0.837 dir -0.8740 -0.4790 0.0825 pos 7.990 4.849 1.308 size 0.00476 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 1.414 size 0.18000 range 0.000
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct.exr (1280x720)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_display.exr (1280x720)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_motion.exr (742x418)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_albedo.exr (742x418)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_specularAlbedo.exr (742x418)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_normal.exr (742x418)
+[calibration] 'classroom_usd_direct' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_direct_specularHitDistance.exr (742x418)
+[calibration] 'classroom_usd_full' loading G:\Work\Dev\SeeD\Tools\Calibration\Source\classroom\classroom.usda
+[calibration] 'classroom_usd_full' assets settled after 204 frames
+[calibration] 'classroom_usd_full' capturing 'upscaled' (upscaling 3, render 742x418 -> display 1280x720, 1 camera(s))
+[calibration]   light type 2 intensity 3926.9910 colour 1.000 1.000 1.000 dir 0.7306 0.6828 -0.0000 pos 4.050 2.597 -0.610 size 0.37500 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 1.414 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 47.1239 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos 0.898 1.984 3.119 size 0.05400 range 0.000
+[calibration]   light type 2 intensity 60.0000 colour 1.000 1.000 1.000 dir 0.0000 -1.0000 0.0000 pos -3.772 2.815 2.197 size 0.08000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos 1.993 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 -0.668 size 0.18000 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 -2.730 size 0.18000 range 0.000
+[calibration]   light type 0 intensity 179.3398 colour 1.000 0.917 0.837 dir -0.8740 -0.4790 0.0825 pos 7.990 4.849 1.308 size 0.00476 range 0.000
+[calibration]   light type 2 intensity 20.0000 colour 1.000 0.795 0.630 dir 0.0000 -1.0000 0.0000 pos -0.598 2.314 1.414 size 0.18000 range 0.000
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full.exr (1280x720)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_display.exr (1280x720)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_motion.exr (742x418)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_albedo.exr (742x418)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_specularAlbedo.exr (742x418)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_normal.exr (742x418)
+[calibration] 'classroom_usd_full' wrote G:\Work\Dev\SeeD\Tools\Calibration\out\classroom_usd_full_specularHitDistance.exr (742x418)
 [calibration] done, exit code 0

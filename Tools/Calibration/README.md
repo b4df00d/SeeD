@@ -3,8 +3,10 @@
 Scores SeeD's render against a Blender Cycles reference of the same scene, so
 lighting changes can be checked against something trustworthy instead of by eye.
 
-The scene is authored and rendered in Blender, exported to glTF, imported into
-SeeD, captured as linear HDR, and compared per object.
+The scene is authored and rendered in Blender, exported to glTF and to USD,
+imported into SeeD from each, captured as linear HDR, and compared per object.
+Both formats score against the same reference, so a gap between them is an
+importer's, not the renderer's.
 
 ## Unit contract
 
@@ -17,6 +19,10 @@ SeeD, captured as linear HDR, and compared per object.
 
 glTF is exported in `SPEC` mode, and the importer converts back with the two
 constants Blender's own importer uses: sun `lux/683`, point `cd/683·4π`.
+USD is exported with MaterialX on, which writes each Principled BSDF as an
+OpenPBR shader (every lobe, fuzz included) next to its UsdPreviewSurface; the
+importer undoes Blender's USD light factors: sun `intensity·4`, point
+`intensity·π`.
 
 ## Running it
 
@@ -30,7 +36,8 @@ That runs SeeD (the project's `[calibration]` section makes it render each entry
 and exit by itself), then `compare.py`. Add `-SkipCapture` to re-score images
 already in `out\` without re-rendering.
 
-The project holds two scenes, each with a `direct` and a `full` entry:
+The project holds four scenes, each with a `direct` and a `full` entry per
+format (`<scene>_direct` from the glTF, `<scene>_usd_direct` from the USD):
 
 - `falloff`: spheres on a ground plane under Blender's default sky and sun,
   plus a point light. `full` is dominated by the sky.
@@ -55,6 +62,16 @@ The project holds two scenes, each with a `direct` and a `full` entry:
   `make_materials_scene.py` reads it from `Tools\Calibration\Source\StandardShaderBall\`:
   `LICENCE`, `layers\shaderball.usda` and `material_surface_geo\triangulated.usda`
   from that folder of the repository.
+- `classroom`: Blender's Classroom demo (Christophe Seux, CC0), a furnished
+  interior lit by the sky and sun through its windows, ceiling lamps and a
+  window fill light: many objects, mostly indirect light. `make_classroom_scene.py`
+  converts it to what glTF and USD carry, so Cycles renders the scene SeeD gets:
+  every material becomes a Principled BSDF on textures baked from its original
+  graph (`Source\classroom\baked\`, constants where a bake is uniform), area
+  lights become sphere lights, assets and modifiers are made real. The scores
+  are per material (an object counts under its first). Source, not in git: the
+  demo unpacked to `Tools\Calibration\Source\classroom\` (`classroom.blend`,
+  `assets\`, `textures\`).
 
 Each `full` entry also writes `out\<name>_display.exr` (SeeD's tonemapped
 frame), compared against `reference\<scene>\full_agx.exr` (Blender's AgX view).
@@ -75,7 +92,8 @@ blender -b Tools\Calibration\cornell.blend -P Tools\Calibration\render_reference
 
 Each writes `reference\<scene>\{direct,full,full_agx,ids}.exr` and
 `objects.txt` (`<scene>` is the `.blend`'s name), and re-exports
-`Source\<scene>\<scene>.gltf`. `--skip-render` redoes only the glTF export.
+`Source\<scene>\<scene>.gltf` and `<scene>.usda`. `--skip-render` redoes only
+the exports.
 
 To rebuild a scene from scratch (overwrites its `.blend`):
 
@@ -83,6 +101,7 @@ To rebuild a scene from scratch (overwrites its `.blend`):
 blender -b -P Tools\Calibration\make_falloff_scene.py
 blender -b -P Tools\Calibration\make_cornell_scene.py
 <blender 5.4> -b -P Tools\Calibration\make_materials_scene.py
+<blender 5.4> -b -P Tools\Calibration\make_classroom_scene.py
 ```
 
 ## Reading the output
@@ -108,7 +127,7 @@ structure is not.
 3. Add `capture` lines to the project's `[calibration]` section:
    `capture <name> <scene> <output> <directOnly> <warmupFrames>`.
    The reference is found through the scene: `reference\<scene>\`, where
-   `<scene>` is the glTF's file name, then `direct.exr` for a directOnly entry
+   `<scene>` is the scene file's name without extension, then `direct.exr` for a directOnly entry
    and `full.exr` otherwise. Names must be unique across the project
    (`<scene>_direct`, `<scene>_full`).
 

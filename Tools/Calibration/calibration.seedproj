@@ -20,3 +20,13 @@ capture cornell_direct Source\cornell\cornell.gltf out\cornell_direct.exr 1 120
 capture cornell_full Source\cornell\cornell.gltf out\cornell_full.exr 0 120
 capture materials_direct Source\materials\materials.gltf out\materials_direct.exr 1 120
 capture materials_full Source\materials\materials.gltf out\materials_full.exr 0 120
+capture falloff_usd_direct Source\falloff\falloff.usda out\falloff_usd_direct.exr 1 120
+capture falloff_usd_full Source\falloff\falloff.usda out\falloff_usd_full.exr 0 120
+capture cornell_usd_direct Source\cornell\cornell.usda out\cornell_usd_direct.exr 1 120
+capture cornell_usd_full Source\cornell\cornell.usda out\cornell_usd_full.exr 0 120
+capture materials_usd_direct Source\materials\materials.usda out\materials_usd_direct.exr 1 120
+capture materials_usd_full Source\materials\materials.usda out\materials_usd_full.exr 0 120
+capture classroom_direct Source\classroom\classroom.gltf out\classroom_direct.exr 1 120
+capture classroom_full Source\classroom\classroom.gltf out\classroom_full.exr 0 120
+capture classroom_usd_direct Source\classroom\classroom.usda out\classroom_usd_direct.exr 1 120
+capture classroom_usd_full Source\classroom\classroom.usda out\classroom_usd_full.exr 0 120

@@ -29,7 +29,7 @@ public:
     struct CaptureEntry
     {
         String name;
-        String scene;        // .seed, or .gltf/.glb/.fbx to import
+        String scene;        // .seed, or .usd*/.gltf/.glb/.fbx to import
         String output;       // .exr / .hdr / .dds / .png
         bool directOnly = false;
         uint warmupFrames = 120;

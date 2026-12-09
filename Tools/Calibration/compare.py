@@ -479,14 +479,14 @@ def main():
         bad = [x["object"] for x in r["rows"] if not (x["rel"] <= OBJECT_TOLERANCE)]
         if r["absolute"] > SCORE_TOLERANCE or bad:
             failed.append(r["name"])
-            log("FAIL %-14s absolute %.3f stops (limit %.2f)%s" % (
+            log("FAIL %-20s absolute %.3f stops (limit %.2f)%s" % (
                 r["name"], r["absolute"], SCORE_TOLERANCE,
                 "" if not bad else ", off-trend objects: " + ", ".join(bad)))
         else:
-            log("PASS %-14s absolute %.3f stops" % (r["name"], r["absolute"]))
+            log("PASS %-20s absolute %.3f stops" % (r["name"], r["absolute"]))
     for r in results:
         if r.get("display"):
-            log("INFO %-14s display mean |delta| %.1f codes (AgX, not scored)" % (r["name"], r["display"]["mean_abs"]))
+            log("INFO %-20s display mean |delta| %.1f codes (AgX, not scored)" % (r["name"], r["display"]["mean_abs"]))
 
     return 1 if failed else 0
 
