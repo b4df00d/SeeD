@@ -2956,6 +2956,126 @@ public:
     // panel == false: the toolbar, the four views (and the collider numbers in mode 3) -- the right
     // column. panel == true: the selected point / constraint's numbers and the legend -- the left
     // column, under the setup fields. Both run the same set-up; the panel shows last frame's picks.
+    // ---- the geometry lines, shared by the views (DrawCarViews) and the 3D overlay of the selected
+    // car (RCBuggyDrawGeometry3D): the same points, posed the same way, the same segments
+    static constexpr ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
+    static constexpr ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
+    static constexpr ImU32 cGrey = IM_COL32(170, 170, 175, 255);
+
+    using GeoMember = float3 Components::RCBuggyGeometry::*;
+    struct EndDef { GeoMember lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom; };
+    static const EndDef* Ends()
+    {
+        using G = Components::RCBuggyGeometry;
+        static const EndDef ends[2] =
+        {
+            { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom },
+            { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom },
+        };
+        return ends;
+    }
+
+    // one corner in its shown pose, on its own side, model frame
+    struct CornerDraw
+    {
+        RCKin::V3 lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom;
+        RCKin::V3 axle, hinge, hingeOuter, patch;
+        RCKin::V3 kpTop, kpBottom, tieInner, tieOuter, crank, crankAxis, driveshaft;
+    };
+
+    // the setup's tire (width, diameter), not the 3D model's
+    static void TireSize(World::Entity car, const Components::RCBuggyGeometry& g, double radius[2], double width[2])
+    {
+        radius[0] = RCBuggySim::Pos(g.wheelRadiusFront, 0.0425); radius[1] = RCBuggySim::Pos(g.wheelRadiusRear, 0.0434);
+        width[0] = RCBuggySim::Pos(g.wheelWidthFront, 0.0325); width[1] = RCBuggySim::Pos(g.wheelWidthRear, 0.0517);
+        if (car.Has<Components::RCBuggy>())
+            for (int e = 0; e < 2; e++)
+            {
+                radius[e] = RCBuggySim::TireRadius(car.Get<Components::RCBuggy>(), e);
+                width[e] = RCBuggySim::TireWidth(car.Get<Components::RCBuggy>(), e);
+            }
+    }
+
+    // the tire as two rims at +-width/2 along the axle: point k of n on one of them
+    static RCKin::V3 RimPoint(const RCKin::V3& centre, const RCKin::V3& axleIn, double radius, double width, int face, int k, int n)
+    {
+        using RCKin::V3;
+        V3 axle = RCKin::Normalize(axleIn);
+        V3 e1 = RCKin::Normalize(RCKin::Cross(axle, V3(0, 0, 1)));
+        V3 e2 = RCKin::Cross(axle, e1);
+        double t = 2.0 * RCBuggySim::pi * k / n;
+        return centre + axle * ((face ? 0.5 : -0.5) * width) + e1 * (radius * cos(t)) + e2 * (radius * sin(t));
+    }
+
+    // the four corners (FL FR RL RR) from the stored right-side design points, each through its own pose
+    static void CornerPoints(const Components::RCBuggyGeometry& g, const GeoPose pose[4], const double wheelRadius[2], CornerDraw cd[4])
+    {
+        using RCKin::V3;
+        using G = Components::RCBuggyGeometry;
+        using M = float3 G::*;
+        auto Mirror = [](const V3& v, int side) { return side > 0 ? v : V3(-v.x, v.y, v.z); };
+        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggySim::ToV3(g.*member)), (c & 1) ? 1 : -1); };
+        for (int c = 0; c < 4; c++)
+        {
+            const int e = c >> 1, side = (c & 1) ? 1 : -1;
+            const EndDef& d = Ends()[e];
+            V3 hingeDesign = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontLowerAxis : g.rearLowerAxis));
+            V3 axleDesign = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
+            if (axleDesign.x < 0) axleDesign = -axleDesign;
+            CornerDraw& k = cd[c];
+            k.lowerInner = CP(c, d.lowerInner, 0);
+            k.lowerOuter = CP(c, d.lowerOuter, 1);
+            k.upperInner = CP(c, d.upperInner, 0);
+            k.upperOuter = CP(c, d.upperOuter, 2);
+            k.wheel = CP(c, d.wheel, 3);
+            k.shockTop = CP(c, d.shockTop, 0);
+            k.shockBottom = CP(c, d.shockBottom, 1);
+            k.axle = Mirror(RCKin::Normalize(pose[c].q[3].Rotate(axleDesign)), side);
+            k.hinge = Mirror(hingeDesign, side);
+            k.hingeOuter = Mirror(pose[c].q[1].Rotate(hingeDesign), side);
+            // the contact patch: the tire's lowest point, square to the axle
+            const V3 down(0, -1, 0);
+            k.patch = k.wheel + RCKin::Normalize(down - k.axle * RCKin::Dot(down, k.axle)) * wheelRadius[e];
+            if (e == 0)
+            {
+                k.kpTop = CP(c, &G::frontKingpinTop, 2);
+                k.kpBottom = CP(c, &G::frontKingpinBottom, 2);
+                k.tieInner = CP(c, &G::frontTieInner, 4);
+                k.tieOuter = CP(c, &G::frontTieOuter, 3);
+                k.crank = CP(c, &G::frontBellcrankPivot, 0);
+                k.crankAxis = Mirror(RCKin::Normalize(RCBuggySim::ToV3(g.frontBellcrankAxis)), side);
+            }
+            else
+                k.driveshaft = CP(c, &G::driveshaftInner, 0);
+        }
+    }
+
+    // one corner's lines (e: its end): seg(p, q, colour, thickness in view pixels)
+    template<class F> static void CornerLines(const CornerDraw& k, int e, double wheelRadius, double wheelWidth, F&& seg)
+    {
+        for (int face = 0; face < 2; face++)
+            for (int i = 0; i < 32; i++)
+                seg(RimPoint(k.wheel, k.axle, wheelRadius, wheelWidth, face, i, 32), RimPoint(k.wheel, k.axle, wheelRadius, wheelWidth, face, i + 1, 32), cWheel, 1.0f);
+        for (int i = 0; i < 4; i++)
+            seg(RimPoint(k.wheel, k.axle, wheelRadius, wheelWidth, 0, i * 8, 32), RimPoint(k.wheel, k.axle, wheelRadius, wheelWidth, 1, i * 8, 32), cWheel, 1.0f);
+        seg(k.wheel - k.axle * (0.6 * wheelWidth), k.wheel + k.axle * (0.6 * wheelWidth), cGrey, 1.0f);
+        seg(k.lowerInner - k.hinge * 0.025, k.lowerInner + k.hinge * 0.025, cWhite, 1.0f);
+        seg(k.lowerOuter - k.hingeOuter * 0.012, k.lowerOuter + k.hingeOuter * 0.012, cWhite, 1.0f);
+        seg(k.lowerInner, k.lowerOuter, cWhite, 3.0f);
+        seg(k.lowerOuter, k.upperOuter, cGrey, 1.5f);
+        seg(k.upperInner, k.upperOuter, cCyan, 2.0f);
+        seg(k.shockTop, k.shockBottom, cShock, 4.0f);
+        if (e == 0)
+        {
+            seg(k.kpTop, k.kpBottom, cGrey, 2.0f);
+            seg(k.tieInner, k.tieOuter, cSteer, 2.0f);
+            seg(k.crank, k.tieInner, cCrank, 2.0f);
+            seg(k.crank - k.crankAxis * 0.008, k.crank + k.crankAxis * 0.008, cCrank, 1.0f);
+        }
+        else
+            seg(k.driveshaft, k.wheel, cGrey, 2.0f);
+    }
+
     bool DrawCarViews(World::Entity car, const RCBuggySim::Runtime* rt, int mode, float reserveBelow, bool panel)
     {
         using RCKin::V3;
@@ -3031,25 +3151,13 @@ public:
         }
 
         // ---- per end
-        struct EndDef { M lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom; };
-        static const EndDef ends[2] =
-        {
-            { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom },
-            { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom },
-        };
+        const EndDef* ends = Ends();
         // the setup's tire (width, diameter), not the 3D model's
-        double wheelRadius[2] = { RCBuggySim::Pos(g.wheelRadiusFront, 0.0425), RCBuggySim::Pos(g.wheelRadiusRear, 0.0434) };
-        double wheelWidth[2] = { RCBuggySim::Pos(g.wheelWidthFront, 0.0325), RCBuggySim::Pos(g.wheelWidthRear, 0.0517) };
-        if (car.Has<Components::RCBuggy>())
-            for (int e = 0; e < 2; e++)
-            {
-                wheelRadius[e] = RCBuggySim::TireRadius(car.Get<Components::RCBuggy>(), e);
-                wheelWidth[e] = RCBuggySim::TireWidth(car.Get<Components::RCBuggy>(), e);
-            }
-        V3 hingeDesign[2], axleDesign[2];
+        double wheelRadius[2], wheelWidth[2];
+        TireSize(car, g, wheelRadius, wheelWidth);
+        V3 axleDesign[2];
         for (int e = 0; e < 2; e++)
         {
-            hingeDesign[e] = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontLowerAxis : g.rearLowerAxis));
             axleDesign[e] = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
             if (axleDesign[e].x < 0) axleDesign[e] = -axleDesign[e];
         }
@@ -3057,14 +3165,7 @@ public:
         // a stored point (right side, design pose) -> corner c's shown pose, on its side
         auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggySim::ToV3(g.*member)), (c & 1) ? 1 : -1); };
         // the tire as two rims at +-width/2 along the axle
-        auto Rim = [&](int e, const V3& centre, const V3& axleIn, int face, int k, int n)
-        {
-            V3 axle = RCKin::Normalize(axleIn);
-            V3 e1 = RCKin::Normalize(RCKin::Cross(axle, V3(0, 0, 1)));
-            V3 e2 = RCKin::Cross(axle, e1);
-            double t = 2.0 * RCBuggySim::pi * k / n;
-            return centre + axle * ((face ? 0.5 : -0.5) * wheelWidth[e]) + e1 * (wheelRadius[e] * cos(t)) + e2 * (wheelRadius[e] * sin(t));
-        };
+        auto Rim = [&](int e, const V3& centre, const V3& axleIn, int face, int k, int n) { return RimPoint(centre, axleIn, wheelRadius[e], wheelWidth[e], face, k, n); };
 
         // the edited end's handles: the right corner
         int count = 0;
@@ -3155,11 +3256,9 @@ public:
             }
         };
 
-        // ---- colours
+        // ---- colours (the corner lines' are the class's: cWhite, cCyan, cShock, cSteer, cCrank, cWheel, cGrey)
         const ImU32 cBg = IM_COL32(25, 27, 32, 255), cGround = IM_COL32(120, 120, 130, 255), cAxis = IM_COL32(60, 62, 72, 255);
-        const ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
-        const ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
-        const ImU32 cGrey = IM_COL32(170, 170, 175, 255), cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255);
+        const ImU32 cHandle = IM_COL32(230, 230, 230, 255), cHot = IM_COL32(255, 230, 80, 255);
         const ImU32 cRC = IM_COL32(90, 255, 120, 255), cRCLine = IM_COL32(90, 255, 120, 110), cIC = IM_COL32(150, 150, 160, 90);
         const ImU32 cSel = IM_COL32(255, 120, 200, 255), cTireCol = IM_COL32(150, 150, 160, 110);
 
@@ -3687,43 +3786,8 @@ public:
         else if (colDrag >= 0) { colDrag = -1; colDragView = -1; }
 
         // ---- the shown pose, after the edits
-        struct CornerDraw
-        {
-            V3 lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom;
-            V3 axle, hinge, hingeOuter, patch;
-            V3 kpTop, kpBottom, tieInner, tieOuter, crank, crankAxis, driveshaft;
-        };
         CornerDraw cd[4];
-        for (int c = 0; c < 4; c++)
-        {
-            const int e = c >> 1, side = (c & 1) ? 1 : -1;
-            const EndDef& d = ends[e];
-            CornerDraw& k = cd[c];
-            k.lowerInner = CP(c, d.lowerInner, 0);
-            k.lowerOuter = CP(c, d.lowerOuter, 1);
-            k.upperInner = CP(c, d.upperInner, 0);
-            k.upperOuter = CP(c, d.upperOuter, 2);
-            k.wheel = CP(c, d.wheel, 3);
-            k.shockTop = CP(c, d.shockTop, 0);
-            k.shockBottom = CP(c, d.shockBottom, 1);
-            k.axle = Mirror(RCKin::Normalize(pose[c].q[3].Rotate(axleDesign[e])), side);
-            k.hinge = Mirror(hingeDesign[e], side);
-            k.hingeOuter = Mirror(pose[c].q[1].Rotate(hingeDesign[e]), side);
-            // the contact patch: the tire's lowest point, square to the axle
-            const V3 down(0, -1, 0);
-            k.patch = k.wheel + RCKin::Normalize(down - k.axle * RCKin::Dot(down, k.axle)) * wheelRadius[e];
-            if (e == 0)
-            {
-                k.kpTop = CP(c, &G::frontKingpinTop, 2);
-                k.kpBottom = CP(c, &G::frontKingpinBottom, 2);
-                k.tieInner = CP(c, &G::frontTieInner, 4);
-                k.tieOuter = CP(c, &G::frontTieOuter, 3);
-                k.crank = CP(c, &G::frontBellcrankPivot, 0);
-                k.crankAxis = Mirror(RCKin::Normalize(RCBuggySim::ToV3(g.frontBellcrankAxis)), side);
-            }
-            else
-                k.driveshaft = CP(c, &G::driveshaftInner, 0);
-        }
+        CornerPoints(g, pose, wheelRadius, cd);
 
         // ---- roll centres (the front / rear view construction, the right corner): the instant
         // centre where the arm and camber link lines cross, the line from the contact patch through
@@ -3846,29 +3910,9 @@ public:
                 const int e = c >> 1;
                 const CornerDraw& k = cd[c];
                 const bool dim = editEnd && e != mode;
-                for (int face = 0; face < 2; face++)
-                    for (int i = 0; i < 32; i++)
-                        Seg(Rim(e, k.wheel, k.axle, face, i, 32), Rim(e, k.wheel, k.axle, face, i + 1, 32), Dim(cWheel, dim), 1.0f);
-                for (int i = 0; i < 4; i++)
-                    Seg(Rim(e, k.wheel, k.axle, 0, i * 8, 32), Rim(e, k.wheel, k.axle, 1, i * 8, 32), Dim(cWheel, dim), 1.0f);
                 if (v == 1 && editCollider)
                     dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggySim::collisionDebug.tireRadiusScale * sc[1]), cTireCol, 48, 1.0f);
-                Seg(k.wheel - k.axle * (0.6 * wheelWidth[e]), k.wheel + k.axle * (0.6 * wheelWidth[e]), Dim(cGrey, dim), 1.0f);
-                Seg(k.lowerInner - k.hinge * 0.025, k.lowerInner + k.hinge * 0.025, Dim(cWhite, dim), 1.0f);
-                Seg(k.lowerOuter - k.hingeOuter * 0.012, k.lowerOuter + k.hingeOuter * 0.012, Dim(cWhite, dim), 1.0f);
-                Seg(k.lowerInner, k.lowerOuter, Dim(cWhite, dim), 3.0f);
-                Seg(k.lowerOuter, k.upperOuter, Dim(cGrey, dim), 1.5f);
-                Seg(k.upperInner, k.upperOuter, Dim(cCyan, dim), 2.0f);
-                Seg(k.shockTop, k.shockBottom, Dim(cShock, dim), 4.0f);
-                if (e == 0)
-                {
-                    Seg(k.kpTop, k.kpBottom, Dim(cGrey, dim), 2.0f);
-                    Seg(k.tieInner, k.tieOuter, Dim(cSteer, dim), 2.0f);
-                    Seg(k.crank, k.tieInner, Dim(cCrank, dim), 2.0f);
-                    Seg(k.crank - k.crankAxis * 0.008, k.crank + k.crankAxis * 0.008, Dim(cCrank, dim), 1.0f);
-                }
-                else
-                    Seg(k.driveshaft, k.wheel, Dim(cGrey, dim), 2.0f);
+                CornerLines(k, e, wheelRadius[e], wheelWidth[e], [&](const V3& p, const V3& q, ImU32 col, float thick) { Seg(p, q, Dim(col, dim), thick); });
             }
 
             // constraints: dashed; red when held, orange when off by more than 0.05 mm
@@ -4560,6 +4604,88 @@ public:
     }
 };
 RCSetupWindow rcSetupWindow;
+
+// The selected car's suspension geometry over the 3D view: the RC Setup views' lines (the same
+// points through the same pose, the same segments -- RCSetupWindow::CornerPoints / CornerLines), in
+// the LIVE pose, i.e. where WriteParts puts the meshes right now, through the chassis' world matrix.
+// A small cross marks every ball / pin centre, so a link eye off its ballstud, a shock eye off its
+// mount or a wheel off its axle shows on the meshes. Feeds Physics' debug line list (drawn without
+// depth): call it after Physics::DrawDebug cleared the list and before the renderer uploads it -- the
+// editor's SelectionSync does, so the lines are there while the editor is. True when a car was drawn.
+bool RCBuggyDrawGeometry3D(World::Entity selected)
+{
+#ifdef JPH_DEBUG_RENDERER
+    Physics& physics = world.GetSystem<Physics>();
+    if (physics.debugRenderer == nullptr || !selected.IsValid())
+        return false;
+    // the car: the selection, one of its parts, or a mesh somewhere below them
+    World::Entity car;
+    World::Entity e = selected;
+    for (int depth = 0; depth < 16 && e.IsValid(); depth++)
+    {
+        car = RCBuggyChassisOf(e);
+        if (car.IsValid() || !e.Has<Components::Parent>())
+            break;
+        World::Entity parent = World::Entity(e.Get<Components::Parent>().entity);
+        if (parent.id == entityInvalid.id)
+            break;
+        e = parent;
+    }
+    if (!car.IsValid() || !car.Has<Components::RCBuggyGeometry>())
+        return false;
+
+    using RCKin::V3;
+    const Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
+    const RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
+    RCSetupWindow::GeoPose pose[4];
+    for (int c = 0; c < 4; c++)
+        pose[c] = RCSetupWindow::PoseOf(rt, c >> 1, 0.0, true, true, (c & 1) ? 1 : -1);
+    double radius[2], width[2];
+    RCSetupWindow::TireSize(car, g, radius, width);
+    RCSetupWindow::CornerDraw cd[4];
+    RCSetupWindow::CornerPoints(g, pose, radius, cd);
+
+    const float4x4 m = ComputeWorldMatrix(car);
+    auto& lines = physics.debugRenderer->lines;
+    auto push = [&](const V3& p, ImU32 col)
+    {
+        float w[4];
+        store(mul(float4((float)p.x, (float)p.y, (float)p.z, 1.0f), m), w);
+        PhysicsDebugVertex v;
+        v.px = w[0]; v.py = w[1]; v.pz = w[2];
+        v.cr = ((col >> IM_COL32_R_SHIFT) & 0xFF) / 255.0f;
+        v.cg = ((col >> IM_COL32_G_SHIFT) & 0xFF) / 255.0f;
+        v.cb = ((col >> IM_COL32_B_SHIFT) & 0xFF) / 255.0f;
+        lines.push_back(v);
+    };
+    auto seg = [&](const V3& p, const V3& q, ImU32 col, float) { push(p, col); push(q, col); };
+    const ImU32 cPoint = IM_COL32(255, 230, 80, 255);
+    auto cross = [&](const V3& p)
+    {
+        const double h = 0.0015;
+        seg(p - V3(h, 0, 0), p + V3(h, 0, 0), cPoint, 1.0f);
+        seg(p - V3(0, h, 0), p + V3(0, h, 0), cPoint, 1.0f);
+        seg(p - V3(0, 0, h), p + V3(0, 0, h), cPoint, 1.0f);
+    };
+    for (int c = 0; c < 4; c++)
+    {
+        const int end = c >> 1;
+        const RCSetupWindow::CornerDraw& k = cd[c];
+        RCSetupWindow::CornerLines(k, end, radius[end], width[end], seg);
+        for (const V3* p : { &k.lowerInner, &k.lowerOuter, &k.upperInner, &k.upperOuter, &k.wheel, &k.shockTop, &k.shockBottom })
+            cross(*p);
+        if (end == 0)
+            for (const V3* p : { &k.kpTop, &k.kpBottom, &k.tieInner, &k.tieOuter, &k.crank })
+                cross(*p);
+        else
+            cross(k.driveshaft);
+    }
+    return true;
+#else
+    (void)selected;
+    return false;
+#endif
+}
 
 // "New Entity > RC Buggy": the chassis plus every moving part as a child entity, ready for the
 // in-place meshes. fourWD picks the B84.1 numbers over the B7.1 ones.

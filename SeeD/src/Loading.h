@@ -1819,7 +1819,17 @@ public:
         shaderCutoutCmp.id = catalog.Add("src\\Shaders\\mesh.hlsl|DefaultGCutout", "src\\Shaders\\mesh.hlsl|DefaultGCutout");
         strcpy_s(shaderCutoutCmp.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultGCutout");
 
-        IOs::Log("  materials : {}", _scene->mNumMaterials);
+        // Blender's FBX exporter stores the Principled BSDF's Metallic in the Phong "ReflectionFactor", which assimp
+        // hands over as AI_MATKEY_REFLECTIVITY (it only makes AI_MATKEY_METALLIC_FACTOR from Maya's PBR props). For
+        // files Blender wrote, that IS the metalness; other tools' ReflectionFactor stays a Phong value.
+        bool fromBlender = false;
+        if (_scene->mMetaData)
+        {
+            aiString gen;
+            if (_scene->mMetaData->Get("SourceAsset_Generator", gen) || _scene->mMetaData->Get("Original_ApplicationName", gen))
+                fromBlender = strstr(gen.C_Str(), "Blender") != nullptr;
+        }
+        IOs::Log("  materials : {} (writer {})", _scene->mNumMaterials, fromBlender ? "Blender: metalness from ReflectionFactor" : "other");
         for (unsigned int i = 0; i < _scene->mNumMaterials; i++)
         {
             std::cout << ".";
@@ -1850,7 +1860,8 @@ public:
             // Textures multiply their factor: a format without a metallic factor (FBX) but with a
             // metalness map means "the map decides", i.e. factor 1.
             float metalness = newMat.baseMetalnessTexture.IsValid() ? 1.0f : 0.0f;
-            m->Get(AI_MATKEY_METALLIC_FACTOR, metalness);
+            if (m->Get(AI_MATKEY_METALLIC_FACTOR, metalness) != AI_SUCCESS && fromBlender)
+                m->Get(AI_MATKEY_REFLECTIVITY, metalness);   // Blender's FBX writes Principled Metallic as ReflectionFactor
             newMat.baseMetalness = metalness;
 
             // specular

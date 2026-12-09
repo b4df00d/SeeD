@@ -1120,7 +1120,7 @@ public:
             ImGui::Checkbox("enableStructuredCommandBuffersReadback", &options.enableStructuredCommandBuffersReadback);
             ImGui::SetItemTooltip("Read back structured command buffers from the GPU for inspection.");
             ImGui::Checkbox("drawPhysicsShapes", &options.drawPhysicsShapes);
-            ImGui::SetItemTooltip("Wireframe every physics collider, coloured by motion type (static / kinematic / dynamic).\nThe SELECTED entity's collider is drawn even when this is off.");
+            ImGui::SetItemTooltip("Wireframe every physics collider, coloured by motion type (static / kinematic / dynamic).\nThe SELECTED entity's collider is drawn even when this is off -- except an RC car's,\nwhich shows its suspension geometry instead (the RC Setup views' lines).");
             ImGui::Checkbox("drawPhysicsConstraints", &options.drawPhysicsConstraints);
             ImGui::SetItemTooltip("Draw every physics constraint: anchors, axes, limits, and a yellow line joining the two bodies.\nWorld-anchored constraints show a yellow marker at the pinned point instead.\nConstraints touching the SELECTED entity are drawn even when this is off, whether it owns the Constraint or is its target.");
             ImGui::TextDisabled("Chase camera: the FollowCamera component on \"Camera\" in the hierarchy.");
@@ -2266,18 +2266,87 @@ namespace RCBuggyVisual
         uint matched = 0, unmatchedMeshes = 0;
         bool found[5][10] = {};
         std::vector<String> notOnCar, unknown;
-        // Re-fit (see RCBuggyVisual::Refit): the files are authored at the reference (B5M CAD)
-        // hardpoints; move each part group to this car's design pose so it spins and swings about
-        // the car's own axles and pins.
+        // Re-fit (see RCBuggyVisual::Refit): move each part group from the hardpoints the file was
+        // authored at to this car's design pose, so it spins and swings about the car's own axles and
+        // pins. Authored at: the file's own hardpoints when it carries them -- "HP <key> R" empties,
+        // model frame like the meshes (B7.1_build.py writes them; an axis key's empty sits 10 mm along
+        // the axis from its base point) -- else the reference (B5M CAD), which the older files
+        // (B5WithShocks) were drawn at. A key the file leaves out is taken as the car's (no move).
         const bool refit = car.Has<Components::RCBuggyGeometry>();
-        const Components::RCBuggyGeometry refGeometry = RCBuggyReferenceGeometry();
-        const Components::RCBuggyGeometry carGeometry = refit ? car.Get<Components::RCBuggyGeometry>() : refGeometry;
+        const Components::RCBuggyGeometry carGeometry = refit ? car.Get<Components::RCBuggyGeometry>() : RCBuggyReferenceGeometry();
+        Components::RCBuggyGeometry refGeometry = RCBuggyReferenceGeometry();
+        int fileHardpoints = 0;
+        if (refit)
+        {
+            std::map<std::string, float3> hp;
+            for (auto& e : CollectHierarchy(root))
+            {
+                World::Entity ent = e;
+                if (!ent.Has<Components::Name>())
+                    continue;
+                std::string name = ent.Get<Components::Name>().name;
+                size_t dot = name.find_last_of('.');
+                if (dot != std::string::npos && dot + 1 < name.size()
+                    && std::all_of(name.begin() + dot + 1, name.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                    name.resize(dot);
+                if (name.size() < 6 || name.rfind("HP ", 0) != 0 || name.compare(name.size() - 2, 2, " R") != 0)
+                    continue;
+                hp[name.substr(3, name.size() - 5)] = mul(ComputeWorldMatrix(ent), importToModel)[3].xyz;
+            }
+            if (!hp.empty())
+            {
+                static const std::pair<const char*, const char*> axisBase[] =
+                {
+                    { "frontLowerAxis", "frontLowerInner" }, { "rearLowerAxis", "rearLowerInner" },
+                    { "frontAxle", "frontWheelCenter" }, { "rearAxle", "rearWheelCenter" },
+                    { "frontBellcrankAxis", "frontBellcrankPivot" },
+                };
+                std::string text = "[RCBuggyGeometry]\n";
+                for (auto& [key, p] : hp)
+                {
+                    float3 v = p;
+                    bool ok = true;
+                    for (auto& ab : axisBase)
+                        if (key == ab.first)
+                        {
+                            auto base = hp.find(ab.second);
+                            float along = base != hp.end() ? (float)length(p - base->second) : 0.0f;
+                            ok = along > 1e-5f;
+                            if (ok)
+                                v = normalize(p - base->second);
+                        }
+                    if (!ok)
+                        continue;
+                    float f[3];
+                    store(v, f);
+                    text += std::format("{} = {} {} {}\n", key, f[0], f[1], f[2]);
+                }
+                refGeometry = carGeometry;
+                std::istringstream in(text);
+                std::string skipped;
+                fileHardpoints = ComponentTextFile::Read(in, { { "RCBuggyGeometry", (char*)&refGeometry, nullptr, {} } }, false, skipped);
+                if (!skipped.empty())
+                    IOs::Log("RC visual: hardpoint empties not in RCBuggyGeometry, ignored:{}", skipped.c_str());
+            }
+        }
         uint refitCount = 0;
+        // how far the re-fit moved things: 0 = the file was authored at this car's geometry
+        double refitMaxMove = 0.0, refitMaxAngle = 0.0;
+        String refitMaxPart;
         auto refitMatrix = [&](uint corner, uint part, float4x4& out) -> bool
         {
             RCKin::Q q; RCKin::V3 t;
             if (!refit || !RCBuggyVisual::Refit(refGeometry, carGeometry, corner, part, q, t))
                 return false;
+            {
+                // measured at the corner's wheel centre (as authored): representative for every part of the corner
+                RCKin::V3 w = RCBuggySim::ToV3(corner < 2 ? refGeometry.frontWheelCenter : refGeometry.rearWheelCenter);
+                if (corner % 2 == 0) w = RCKin::MirrorX(w);
+                const double moved = RCKin::Length(q.Rotate(w) + t - w);
+                const double angle = 2.0 * std::acos(std::min(1.0, std::fabs(q.w))) * 180.0 / RCBuggySim::pi;
+                if (moved > refitMaxMove) { refitMaxMove = moved; refitMaxPart = RCBuggyPartName(corner, part); }
+                refitMaxAngle = std::max(refitMaxAngle, angle);
+            }
             // row-vector convention (p' = p * M): rows are the images of the basis vectors
             RCKin::V3 ex = q.Rotate(RCKin::V3(1, 0, 0)), ey = q.Rotate(RCKin::V3(0, 1, 0)), ez = q.Rotate(RCKin::V3(0, 0, 1));
             out = float4x4((float)ex.x, (float)ex.y, (float)ex.z, 0,
@@ -2363,8 +2432,13 @@ namespace RCBuggyVisual
         };
         report = std::format("{}: {} part groups attached ({} old entities replaced).",
             std::filesystem::path(path.c_str()).filename().string(), matched, removed);
+        if (refitCount && fileHardpoints > 0)
+            report += std::format("\n{} part groups re-fitted from the file's own hardpoints ({} HP empties) to this car's.", refitCount, fileHardpoints);
+        else if (refitCount)
+            report += std::format("\n{} part groups re-fitted from the reference (B5M CAD) hardpoints to this car's (the file has no HP empties).", refitCount);
         if (refitCount)
-            report += std::format("\n{} part groups re-fitted from the reference (B5M CAD) hardpoints to this car's.", refitCount);
+            report += std::format("\nLargest re-fit: {:.2f} mm at the wheel centre ({}), {:.2f} deg -- 0 when the file was built on this car's geometry.",
+                refitMaxMove * 1000.0, refitMaxPart.c_str(), refitMaxAngle);
         if (!missing.empty())
             report += std::format("\nNo node for: {}", join(missing).c_str());
         if (!notOnCar.empty())
@@ -4532,7 +4606,11 @@ public:
             editorState.selectedObject = mousePick.entity;
         }
         World::Entity selected = editorState.selectedObject;
-        world.GetSystem<Physics>().debugHighlight = selected;
+        // A selected car (or any of its parts / meshes) gets its suspension geometry over the meshes
+        // INSTEAD of its body's collider wireframes, which bury it (tires, skids, tub: the Rendering
+        // window's physics shapes toggle still draws those).
+        const bool carGeometry = RCBuggyDrawGeometry3D(selected);
+        world.GetSystem<Physics>().debugHighlight = carGeometry ? World::Entity() : selected;
         if (selected.IsValid())
         {
             World::Entity car = RCBuggyChassisOf(selected);
