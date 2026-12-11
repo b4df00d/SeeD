@@ -66,7 +66,7 @@ public:
     {
         ZoneScoped;
         std::vector<World::Entity> meshEntities = CreateMeshes(scene);
-        std::vector<World::Entity> materialEntities = CreateMaterials(scene);
+        std::vector<World::Entity> materialEntities = CreateMaterials(scene, MaterialPriorities(scene, meshEntities));
         std::vector<World::Entity> nodeEntities = CreateNodes(scene, meshEntities, materialEntities);
         CreateLights(scene, nodeEntities);
         CreateCameras(scene, nodeEntities);
@@ -75,47 +75,66 @@ public:
     }
 
 private:
-    // Two per mesh: [2 * i] the LOD chain, [2 * i + 1] the ray tracing mesh.
+    // One per mesh. The meshes are processed and written in parallel; the entities are made after.
     std::vector<World::Entity> CreateMeshes(ImportedScene& scene)
     {
         ZoneScoped;
         IOs::Log("  meshes : {}", (uint)scene.meshes.size());
+        catalog.FindInImportPath(""); // builds the import path index before the workers read it
+
+        std::vector<assetID> ids(scene.meshes.size(), assetID::Invalid);
+        ParallelFor((uint)scene.meshes.size(), [&](uint i) { ids[i] = ImportMesh(scene, scene.meshes[i]); });
+
         std::vector<World::Entity> entities;
-        for (auto& m : scene.meshes)
+        for (uint i = 0; i < ids.size(); i++)
         {
-            MeshLoader::MeshOriginal& original = m.geometry;
-            float3 minBB = float3(FLT_MAX);
-            float3 maxBB = float3(-FLT_MAX);
-            for (const Vertex& v : original.vertices)
-            {
-                minBB = min(minBB, float3(v.px, v.py, v.pz));
-                maxBB = max(maxBB, float3(v.px, v.py, v.pz));
-            }
-            original.boundingSphere = float4((minBB + maxBB) * 0.5f, length(minBB - maxBB) * 0.5f);
-
-            assetID id = assetID::Invalid;
-            assetID idRT = assetID::Invalid;
-            if (original.indices.size() != 0)
-            {
-                MeshData mesh = meshLoader.Process(original, 0, 3);
-                id = meshLoader.Write(mesh, m.name);
-
-                MeshData meshRT = meshLoader.Process(original, 2, 2);
-                idRT = meshLoader.Write(meshRT, m.name + "_RTMesh");
-
-                BakeOMM(scene.materials[m.material], mesh, id);
-            }
             World::Entity ent;
-            ent.Make(Components::Mesh::mask);
-            ent.Get<Components::Mesh>().id = id;
+            ent.Make(Components::Mesh::mask | Components::AssetPriority::mask);
+            ent.Get<Components::Mesh>().id = ids[i];
+            ent.Get<Components::AssetPriority>().value = Priority(scene.meshes[i].geometry.boundingSphere.w);
             entities.push_back(ent);
-
-            World::Entity entRT;
-            entRT.Make(Components::Mesh::mask);
-            entRT.Get<Components::Mesh>().id = idRT;
-            entities.push_back(entRT);
         }
         return entities;
+    }
+
+    // Bigger streams first: the bounding radius in millimetres.
+    static int Priority(float radius)
+    {
+        return (int)std::min(radius * 1000.0f, (float)INT_MAX);
+    }
+
+    // A material streams its textures as early as its largest mesh.
+    std::vector<int> MaterialPriorities(const ImportedScene& scene, std::vector<World::Entity>& meshEntities)
+    {
+        std::vector<int> priorities(scene.materials.size(), 0);
+        for (uint i = 0; i < scene.meshes.size(); i++)
+        {
+            int& priority = priorities[scene.meshes[i].material];
+            priority = std::max(priority, meshEntities[i].Get<Components::AssetPriority>().value);
+        }
+        return priorities;
+    }
+
+    // Runs on a frame worker: touches only its own mesh, the cache files and the catalog (locked).
+    assetID ImportMesh(const ImportedScene& scene, ImportedScene::Mesh& m)
+    {
+        ZoneScoped;
+        MeshLoader::MeshOriginal& original = m.geometry;
+        float3 minBB = float3(FLT_MAX);
+        float3 maxBB = float3(-FLT_MAX);
+        for (const Vertex& v : original.vertices)
+        {
+            minBB = min(minBB, float3(v.px, v.py, v.pz));
+            maxBB = max(maxBB, float3(v.px, v.py, v.pz));
+        }
+        original.boundingSphere = float4((minBB + maxBB) * 0.5f, length(minBB - maxBB) * 0.5f);
+
+        if (original.indices.size() == 0)
+            return assetID::Invalid;
+        MeshData mesh = meshLoader.Process(original, 0, 3);
+        assetID id = meshLoader.Write(mesh, m.name);
+        BakeOMM(scene.materials[m.material], mesh, id);
+        return id;
     }
 
     // Loads the albedo the same way CreateOrLoadTexture does (extension retries, Unity .srgb case).
@@ -167,7 +186,7 @@ private:
         OMMBake::BakeAndWrite(std::move(image), std::hash<std::string>{}(texName), mesh, meshPath);
     }
 
-    Components::Handle<Components::Texture> CreateOrLoadTexture(const String& materialName, const char* slot, String texName)
+    Components::Handle<Components::Texture> CreateOrLoadTexture(const String& materialName, const char* slot, String texName, int priority)
     {
         ZoneScoped;
         World::Entity ent{ entityInvalid };
@@ -188,9 +207,10 @@ private:
 
             if (id != assetID::Invalid)
             {
-                ent.Make(Components::Texture::mask | Components::Name::mask);
+                ent.Make(Components::Texture::mask | Components::Name::mask | Components::AssetPriority::mask);
                 strcpy_s(ent.Get<Components::Name>().name, 256, texName.c_str());
                 ent.Get<Components::Texture>().id = id;
+                ent.Get<Components::AssetPriority>().value = priority;
                 break;
             }
             if (extensionTested >= _countof(exts))
@@ -221,7 +241,7 @@ private:
         return shader;
     }
 
-    std::vector<World::Entity> CreateMaterials(const ImportedScene& scene)
+    std::vector<World::Entity> CreateMaterials(const ImportedScene& scene, const std::vector<int>& priorities)
     {
         ZoneScoped;
         // The generic multi-shader GBuffer draw buckets by Material::shader: a cutout material
@@ -230,19 +250,21 @@ private:
         World::Entity shaderCutout = CreateShader("src\\Shaders\\mesh.hlsl|DefaultGCutout");
 
         std::vector<World::Entity> entities;
-        for (const auto& source : scene.materials)
+        for (uint m = 0; m < scene.materials.size(); m++)
         {
+            const ImportedScene::Material& source = scene.materials[m];
+            int priority = priorities[m];
             World::Entity ent;
             ent.Make(Components::Material::mask | Components::Name::mask);
             strcpy_s(ent.Get<Components::Name>().name, 256, source.name.c_str());
 
             auto& material = ent.Get<Components::Material>();
             material = source.values;
-            material.baseColorTexture = CreateOrLoadTexture(source.name, "base color", source.textures[ImportedScene::baseColor]);
-            material.specularRoughnessTexture = CreateOrLoadTexture(source.name, "roughness", source.textures[ImportedScene::specularRoughness]);
-            material.baseMetalnessTexture = CreateOrLoadTexture(source.name, "metalness", source.textures[ImportedScene::baseMetalness]);
-            material.normalTexture = CreateOrLoadTexture(source.name, "normal", source.textures[ImportedScene::normal]);
-            material.emissionTexture = CreateOrLoadTexture(source.name, "emission", source.textures[ImportedScene::emission]);
+            material.baseColorTexture = CreateOrLoadTexture(source.name, "base color", source.textures[ImportedScene::baseColor], priority);
+            material.specularRoughnessTexture = CreateOrLoadTexture(source.name, "roughness", source.textures[ImportedScene::specularRoughness], priority);
+            material.baseMetalnessTexture = CreateOrLoadTexture(source.name, "metalness", source.textures[ImportedScene::baseMetalness], priority);
+            material.normalTexture = CreateOrLoadTexture(source.name, "normal", source.textures[ImportedScene::normal], priority);
+            material.emissionTexture = CreateOrLoadTexture(source.name, "emission", source.textures[ImportedScene::emission], priority);
             material.shader = Components::Handle<Components::Shader>{ material.alphaCutoff != 0.0f ? shaderCutout : shader };
 
             entities.push_back(ent);
@@ -287,8 +309,7 @@ private:
             {
                 entities[i] = CreateNodeEntity(node, mask | Components::Instance::mask, parent);
                 auto& instance = entities[i].Get<Components::Instance>();
-                instance.mesh = Components::Handle<Components::Mesh>{ meshEntities[m * 2 + 0] };
-                instance.meshRT = Components::Handle<Components::Mesh>{ meshEntities[m * 2 + 1] };
+                instance.mesh = Components::Handle<Components::Mesh>{ meshEntities[m] };
                 instance.material = Components::Handle<Components::Material>{ materialEntities[scene.meshes[m].material] };
                 instance.boundingSphereOverride = float4(0); // no override: use the mesh-derived sphere
             }

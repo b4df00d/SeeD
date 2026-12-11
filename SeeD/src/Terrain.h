@@ -353,7 +353,7 @@ namespace Systems
             {
                 auto& ov = ent.Get<Components::MeshOverride>();
                 if (ov.overrideMeshIndex != ~0u)
-                    assetLibrary.meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                    assetLibrary.meshLoader.storage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
             }
             ent.ReleaseImmediately();
             churn.released++;
@@ -387,7 +387,7 @@ namespace Systems
             ComputeOverrideHeightRange(terrain, aabbMinY, aabbExtentY);
             float3 overrideAabbMin((float)sourceMesh->aabbMin.x * scaleXZ, aabbMinY, (float)sourceMesh->aabbMin.z * scaleXZ);
             float3 overrideAabbExtent((float)sourceMesh->aabbExtent.x * scaleXZ, aabbExtentY, (float)sourceMesh->aabbExtent.z * scaleXZ);
-            ov.overrideMeshIndex = assetLibrary.meshStorage.CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, assetLibrary.commandBuffer.Get());
+            ov.overrideMeshIndex = assetLibrary.meshLoader.storage.CreateMeshOverride(*sourceMesh, overrideAabbMin, overrideAabbExtent, assetLibrary.commandBuffer.Get());
             ov.sourceMeshIndex = sourceMesh->storageIndex;
             baking.terrain.Set(terrainEntity);
             ov.dirty = 1; // always bake at least once before this node is ever rendered
@@ -408,7 +408,6 @@ namespace Systems
             auto& inst = ent.Get<Components::Instance>();
             inst.mesh = terrain.gridMesh;
             inst.material = terrain.material;
-            inst.meshRT = Components::Handle<Components::Mesh>{ entityInvalid };
             inst.boundingSphereOverride = boundingSphere; // world-space, real per-node height range
             ent.Get<Components::State>().flags |= Components::State::Flags::transient;
 
@@ -483,7 +482,7 @@ namespace Systems
                                 auto& ov = ent.Get<Components::MeshOverride>();
                                 if (ov.overrideMeshIndex != ~0u)
                                 {
-                                    assetLibrary.meshStorage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
+                                    assetLibrary.meshLoader.storage.FreeMeshOverride(ov.overrideMeshIndex, ov.sourceMeshIndex);
                                     ov.overrideMeshIndex = ~0u;
                                 }
                             }

@@ -4,5 +4,5 @@
 #define TRACY_ENABLE
 #endif
 #define TRACY_ON_DEMAND
-#define TRACY_NO_SYSTEM_TRACING
+#define TRACY_TIMER_QPC
 #include "../../Third/tracy-master/public/TracyClient.cpp"

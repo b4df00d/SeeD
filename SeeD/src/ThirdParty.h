@@ -43,6 +43,7 @@
 #include <concepts>
 #include <cstdarg>
 #include <deque>
+#include <queue>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -64,11 +65,14 @@
 // ---------------- profiling ----------------
 // TracyClient.cpp (the implementation) is compiled with these same defines in Tracy.cpp.
 // Deploy builds (the shipped game) have no profiler : no listening socket, ZoneScoped compiles out.
+// System tracing is on: run SeeD as administrator and Tracy's "CPU data" shows one row per core with
+// the thread running on it (named by TracyWorkerNames, Tasks.h). Not elevated, it stays off silently.
+// QPC timer: with the default cycle counter, the kernel's context switches land outside the frames.
 #ifndef SEED_DEPLOY
 #define TRACY_ENABLE
 #endif
 #define TRACY_ON_DEMAND
-#define TRACY_NO_SYSTEM_TRACING
+#define TRACY_TIMER_QPC
 #include "../../Third/tracy-master/public/tracy/Tracy.hpp"
 
 // ---------------- ImGui ----------------

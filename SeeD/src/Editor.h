@@ -273,11 +273,6 @@ public:
             return;
         }
 
-        if (ImGui::Button("Clear"))
-        {
-            assetLibrary.map.clear();
-        }
-        ImGui::SameLine();
         if (ImGui::Checkbox("Show Only Loaded", &showOnlyLoaded))
         {
         }
@@ -290,16 +285,16 @@ public:
         }
         ImGui::Separator();
 
-        for (auto& item : assetLibrary.map)
+        assetLibrary.ForEachAsset([this](assetID id, AssetCatalog::Asset& asset)
         {
-            bool loaded = item.second.Resident();
+            bool loaded = asset.Resident();
             if (!showOnlyLoaded || loaded)
             {
                 ImGui::RadioButton("##radio", loaded);
                 ImGui::SameLine();
-                ImGui::Text("%ul %s", item.first, item.second.path.c_str());
+                ImGui::Text("%ul %s", id, asset.path.c_str());
             }
-        }
+        });
 
         ImGui::End();
     }
@@ -1013,8 +1008,8 @@ public:
                 freeCount[b] = (uint)pool->freeLists[b].size();
             for (auto& p : pool->pending)
             {
-                if (p.bucket >= 0 && p.bucket < (int)UploadBufferPool::NUM_BUCKETS)
-                    pendingCount[p.bucket]++;
+                if (p.buf.bucket >= 0)
+                    pendingCount[p.buf.bucket]++;
                 pendingTotal++;
             }
         }
@@ -1285,8 +1280,9 @@ class MeshStorageWindow : public EditorWindow
     void RefreshNames()
     {
         uint frame = gpu.frameNumber;
-        size_t assetCount = assetLibrary.map.size();
-        size_t meshCount = assetLibrary.meshStorage.allMeshes.size();
+        size_t assetCount = 0;
+        assetLibrary.ForEachAsset([&assetCount](assetID, AssetCatalog::Asset&) { assetCount++; });
+        size_t meshCount = assetLibrary.meshLoader.storage.allMeshes.size();
         if (assetCount == namesAssetCount && meshCount == namesMeshCount && frame - namesFrame < 120)
             return;
         namesAssetCount = assetCount;
@@ -1294,15 +1290,15 @@ class MeshStorageWindow : public EditorWindow
         namesFrame = frame;
 
         namesByStorageIndex.clear();
-        for (auto& kv : assetLibrary.map)
+        assetLibrary.ForEachAsset([this](assetID, AssetCatalog::Asset& asset)
         {
-            if (kv.second.type != AssetCatalog::AssetType::mesh || kv.second.storageIndex == ~0u)
-                continue;
-            const String& path = kv.second.originalFilePath.size() > 0 ? kv.second.originalFilePath : kv.second.path;
+            if (asset.type != AssetCatalog::AssetType::mesh || asset.storageIndex == ~0u)
+                return;
+            const String& path = asset.originalFilePath.size() > 0 ? asset.originalFilePath : asset.path;
             std::string_view name = path.c_str();
             size_t slash = name.find_last_of("/\\");
-            namesByStorageIndex[kv.second.storageIndex] = slash == std::string_view::npos ? name : name.substr(slash + 1);
-        }
+            namesByStorageIndex[asset.storageIndex] = slash == std::string_view::npos ? name : name.substr(slash + 1);
+        });
     }
 
     void DrawASTable(double toMB)
@@ -1311,8 +1307,8 @@ class MeshStorageWindow : public EditorWindow
 
         rows.clear();
         {
-            std::lock_guard<std::mutex> lk(assetLibrary.meshStorage.asBuildsLock);
-            for (auto& kv : assetLibrary.meshStorage.asBuilds)
+            std::lock_guard<std::mutex> lk(assetLibrary.meshLoader.storage.asBuildsLock);
+            for (auto& kv : assetLibrary.meshLoader.storage.asBuilds)
             {
                 auto& b = kv.second;
                 Row& r = rows.emplace_back();
@@ -1332,8 +1328,8 @@ class MeshStorageWindow : public EditorWindow
                 }
                 // a terrain node's BLAS belongs to an override mesh : follow it back to the
                 // source asset, which is the name that means something to the reader
-                auto src = assetLibrary.meshStorage.overrideSourceByIndex.find(b.index);
-                if (src != assetLibrary.meshStorage.overrideSourceByIndex.end())
+                auto src = assetLibrary.meshLoader.storage.overrideSourceByIndex.find(b.index);
+                if (src != assetLibrary.meshLoader.storage.overrideSourceByIndex.end())
                 {
                     r.meshIndex = src->second;
                     r.isOverride = true;
@@ -1420,7 +1416,7 @@ public:
             return;
         }
 
-        const std::lock_guard<std::recursive_mutex> lock(assetLibrary.meshStorage.lock);
+        const std::lock_guard<std::recursive_mutex> lock(assetLibrary.meshLoader.storage.lock);
 
         const double toMB = 1.0 / (1024.0 * 1024.0);
         auto bytes = [](uint count, size_t stride) { return (double)count * (double)stride; };
@@ -1437,50 +1433,52 @@ public:
             };
 
         ImGui::SeparatorText("Buffers");
-        bar("meshes", assetLibrary.meshStorage.nextMeshOffset, assetLibrary.meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh));
-        bar("meshlets", assetLibrary.meshStorage.nextMeshletOffset, assetLibrary.meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
-        bar("meshlet vertices", assetLibrary.meshStorage.nextMeshletVertexOffset, assetLibrary.meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int));
-        bar("meshlet triangles", assetLibrary.meshStorage.nextMeshletTriangleOffset, assetLibrary.meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
-        bar("vertices", assetLibrary.meshStorage.nextVertexOffset, assetLibrary.meshStorage.verticesAllocatedCount, sizeof(VertexPacked));
-        bar("indices", assetLibrary.meshStorage.nextIndexOffset, assetLibrary.meshStorage.indicesAllocatedCount, sizeof(unsigned int));
+        bar("meshes", assetLibrary.meshLoader.storage.nextMeshOffset, assetLibrary.meshLoader.storage.meshesAllocatedCount, sizeof(HLSL::Mesh));
+        bar("meshlets", assetLibrary.meshLoader.storage.nextMeshletOffset, assetLibrary.meshLoader.storage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
+        bar("meshlet vertices", assetLibrary.meshLoader.storage.nextMeshletVertexOffset, assetLibrary.meshLoader.storage.meshletVerticesAllocatedCount, sizeof(unsigned int));
+        bar("meshlet triangles", assetLibrary.meshLoader.storage.nextMeshletTriangleOffset, assetLibrary.meshLoader.storage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
+        bar("vertices", assetLibrary.meshLoader.storage.nextVertexOffset, assetLibrary.meshLoader.storage.verticesAllocatedCount, sizeof(VertexPacked));
+        bar("indices", assetLibrary.meshLoader.storage.nextIndexOffset, assetLibrary.meshLoader.storage.indicesAllocatedCount, sizeof(unsigned int));
 
         double totalUsed =
-            bytes(assetLibrary.meshStorage.nextMeshOffset, sizeof(HLSL::Mesh)) +
-            bytes(assetLibrary.meshStorage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
-            bytes(assetLibrary.meshStorage.nextMeshletVertexOffset, sizeof(unsigned int)) +
-            bytes(assetLibrary.meshStorage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
-            bytes(assetLibrary.meshStorage.nextVertexOffset, sizeof(VertexPacked)) +
-            bytes(assetLibrary.meshStorage.nextIndexOffset, sizeof(unsigned int));
+            bytes(assetLibrary.meshLoader.storage.nextMeshOffset, sizeof(HLSL::Mesh)) +
+            bytes(assetLibrary.meshLoader.storage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
+            bytes(assetLibrary.meshLoader.storage.nextMeshletVertexOffset, sizeof(unsigned int)) +
+            bytes(assetLibrary.meshLoader.storage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
+            bytes(assetLibrary.meshLoader.storage.nextVertexOffset, sizeof(VertexPacked)) +
+            bytes(assetLibrary.meshLoader.storage.nextIndexOffset, sizeof(unsigned int));
         double totalCap =
-            bytes(assetLibrary.meshStorage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
-            bytes(assetLibrary.meshStorage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
-            bytes(assetLibrary.meshStorage.meshletVerticesAllocatedCount, sizeof(unsigned int)) +
-            bytes(assetLibrary.meshStorage.meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
-            bytes(assetLibrary.meshStorage.verticesAllocatedCount, sizeof(VertexPacked)) +
-            bytes(assetLibrary.meshStorage.indicesAllocatedCount, sizeof(unsigned int));
+            bytes(assetLibrary.meshLoader.storage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
+            bytes(assetLibrary.meshLoader.storage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +
+            bytes(assetLibrary.meshLoader.storage.meshletVerticesAllocatedCount, sizeof(unsigned int)) +
+            bytes(assetLibrary.meshLoader.storage.meshletTrianglesAllocatedCount, sizeof(unsigned char)) +
+            bytes(assetLibrary.meshLoader.storage.verticesAllocatedCount, sizeof(VertexPacked)) +
+            bytes(assetLibrary.meshLoader.storage.indicesAllocatedCount, sizeof(unsigned int));
 
         ImGui::Separator();
         ImGui::Text("Total %.2f / %.2f MB across %zu meshes",
-            totalUsed * toMB, totalCap * toMB, assetLibrary.meshStorage.allMeshes.size());
+            totalUsed * toMB, totalCap * toMB, assetLibrary.meshLoader.storage.allMeshes.size());
+        ImGui::Text("Descriptors free %zu / %u",
+            gpu.descriptorHeap.globalDescriptorHeapSlots.freeslots.size(), DescriptorHeap::maxDescriptorCount);
 
         ImGui::SeparatorText("BLAS scratch");
-        uint scratchPeakFrame = assetLibrary.meshStorage.scratchPeakLastFrame.load(std::memory_order_relaxed);
-        uint scratchPeakEver = assetLibrary.meshStorage.scratchPeakEver.load(std::memory_order_relaxed);
-        bar("last frame", scratchPeakFrame, assetLibrary.meshStorage.maxScratchSizeInBytes, 1);
+        uint scratchPeakFrame = assetLibrary.meshLoader.storage.scratchPeakLastFrame.load(std::memory_order_relaxed);
+        uint scratchPeakEver = assetLibrary.meshLoader.storage.scratchPeakEver.load(std::memory_order_relaxed);
+        bar("last frame", scratchPeakFrame, assetLibrary.meshLoader.storage.maxScratchSizeInBytes, 1);
         ImGui::Text("session peak %.2f MB (%.1f%% of the %.0f MB reserved)",
             scratchPeakEver * toMB,
-            assetLibrary.meshStorage.maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / assetLibrary.meshStorage.maxScratchSizeInBytes : 0.0,
-            assetLibrary.meshStorage.maxScratchSizeInBytes * toMB);
-        ImGui::Text("extra batches last frame %u", assetLibrary.meshStorage.scratchBatchesLastFrame.load(std::memory_order_relaxed));
+            assetLibrary.meshLoader.storage.maxScratchSizeInBytes > 0 ? 100.0 * scratchPeakEver / assetLibrary.meshLoader.storage.maxScratchSizeInBytes : 0.0,
+            assetLibrary.meshLoader.storage.maxScratchSizeInBytes * toMB);
+        ImGui::Text("extra batches last frame %u", assetLibrary.meshLoader.storage.scratchBatchesLastFrame.load(std::memory_order_relaxed));
 
         // broad AS totals: a plain walk of the builds, no copies
         ImGui::SeparatorText("Acceleration structures");
         size_t asCount = 0;
         uint resultTotal = 0, batchEndMax = 0;
         {
-            std::lock_guard<std::mutex> lk(assetLibrary.meshStorage.asBuildsLock);
-            asCount = assetLibrary.meshStorage.asBuilds.size();
-            for (auto& kv : assetLibrary.meshStorage.asBuilds)
+            std::lock_guard<std::mutex> lk(assetLibrary.meshLoader.storage.asBuildsLock);
+            asCount = assetLibrary.meshLoader.storage.asBuilds.size();
+            for (auto& kv : assetLibrary.meshLoader.storage.asBuilds)
             {
                 resultTotal += kv.second.resultBytes;
                 batchEndMax = max(batchEndMax, kv.second.scratchEnd);
@@ -1492,7 +1490,7 @@ public:
         {
             ImGui::Text("%zu structures | %.2f MB live", asCount, resultTotal * toMB);
             ImGui::Text("largest batch end %.2f MB -> what the %.0f MB reservation must cover",
-                batchEndMax * toMB, assetLibrary.meshStorage.maxScratchSizeInBytes * toMB);
+                batchEndMax * toMB, assetLibrary.meshLoader.storage.maxScratchSizeInBytes * toMB);
         }
 
         // per-structure table and per-mesh layout: only paid for when expanded
@@ -1513,13 +1511,13 @@ public:
         ImVec2 p1 = ImVec2(p0.x + width, p0.y + height);
         dl->AddRectFilled(p0, p1, IM_COL32(40, 40, 40, 255));
 
-        uint cap = assetLibrary.meshStorage.verticesAllocatedCount;
+        uint cap = assetLibrary.meshLoader.storage.verticesAllocatedCount;
         if (cap > 0)
         {
             // allMeshes is a sparse unordered_map (holds both regular and override meshes,
             // recycled slots leave holes) -- iterate it directly rather than by numeric index.
             uint i = 0;
-            for (auto& kv : assetLibrary.meshStorage.allMeshes)
+            for (auto& kv : assetLibrary.meshLoader.storage.allMeshes)
             {
                 auto& m = kv.second;
                 float x0 = p0.x + width * ((float)m.vertexOffset / cap);
@@ -2686,10 +2684,10 @@ static void DrawMemberElement(const MemberInfo& m, char* element, int elementStr
     {
         ImGui::Text("%s", label);
         assetID id = *(assetID*)element;
-        if (assetLibrary.map.contains(id))
+        if (AssetCatalog::Asset* asset = assetLibrary.Find(id))
         {
             ImGui::SameLine();
-            ImGui::TextDisabled("%s", assetLibrary.map[id].originalFilePath.c_str());
+            ImGui::TextDisabled("%s", asset->originalFilePath.c_str());
         }
         break;
     }

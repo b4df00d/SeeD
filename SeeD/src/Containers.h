@@ -12,6 +12,7 @@ public:
             freeslots[i] = (count - 1) - i;
         }
     }
+    bool Full() const { return freeslots.empty(); } // no free slot left
     uint16_t Get()
     {
         seedAssert(freeslots.size() > 0);

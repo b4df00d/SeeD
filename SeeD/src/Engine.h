@@ -22,6 +22,7 @@ public:
     void On()
     {
         ZoneScoped;
+        NameWorkerThreads();
         engineTime.On();
         ios.On();
         world.On();
@@ -73,7 +74,7 @@ public:
 
             RUN();
 
-            shaderStats.Update(assetLibrary.shaderLoaded > 0);
+            shaderStats.Update(assetLibrary.LoadedThisFrame(AssetCatalog::AssetType::shader) > 0);
 
             calibration.Update(renderer);
 
@@ -126,13 +127,14 @@ public:
 
         TASK(UpdateWindow);
         tf::Task Inputs = taskflow.emplace([]() { ios.Update(); }).name("Inputs");
-        tf::Task LoadAssets = taskflow.emplace([]() { assetLibrary.Open(); assetLibrary.LoadAssets(); }).name("Loading");
+        tf::Task LoadAssets = taskflow.emplace([]() { assetLibrary.Open(); }).name("Loading"); // immediate loads record in it
         MODULE(WorldModule, worldFlow);
         tf::Task GameWindows = taskflow.emplace([]() { GameWindow::UpdateWindows(); }).name("GameUI");
         tf::Task EditorWindows = taskflow.emplace([]() { EditorWindow::UpdateWindows(); }).name("Editor");
         MODULE(RendererModule, rendererFlow);
 
         UpdateWindow.precede(Inputs);
+        UpdateWindow.precede(LoadAssets); // a dropped file imports there, writing the catalog Loading reads
         Inputs.precede(WorldModule);
         WorldModule.succeed(LoadAssets);
         // Game UI reads what the systems wrote, then the editor draws on top of it (and ImGui is

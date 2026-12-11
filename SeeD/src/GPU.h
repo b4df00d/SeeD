@@ -121,6 +121,7 @@ public:
     void CreateAppendBuffer(uint count, String name = "AppendBuffer");
     void CreateReadBackBuffer(uint size, String name = "ReadBackBuffer");
     void CreateAccelerationStructure(uint size, String name = "AccelerationStructure");
+    void CreateAccelerationStructureView();
     void BackBuffer(ID3D12Resource* backBuffer);
     void Release(bool deferred = false);
     ID3D12Resource* GetResource();
@@ -507,6 +508,8 @@ struct CommandBuffer
     void Execute(const char* name);
     // CPU-side wait until the last submission of this command buffer has completed.
     void WaitCPU(DWORD timeoutMs = INFINITE);
+    // The last submission of this command buffer has completed (no wait).
+    bool Done() { return passEnd.fence->GetCompletedValue() >= passEnd.fenceValue; }
 };
 
 struct DescriptorHeap
@@ -599,6 +602,13 @@ struct DescriptorHeap
         */
 
         lock.lock();
+        if (slots->Full())
+        {
+            // writing past the heap would remove the device: stop here with the reason instead
+            IOs::Log("CRITICAL: a descriptor heap is full");
+            seedAssert(false);
+            std::abort();
+        }
         *offset = (uint)slots->Get();
         lock.unlock();
         handle.ptr = static_cast<SIZE_T>(heap->GetCPUDescriptorHandleForHeapStart().ptr + INT64(*offset) * UINT64(descriptorIncrementSize));
@@ -707,34 +717,31 @@ public:
 
 static PerFrame<CommandBuffer>* endOfLastFrame = nullptr;
 
-// Pool of reusable CPU->GPU upload-heap buffers, bucketed by power-of-two capacity from 16KB to
-// 4MB. Mesh loading fires thousands of small Upload()/UploadElements() calls; previously each one
-// created its own D3D12MA UPLOAD allocation and deferred-freed it, which dominated load time.
-// Acquire() hands back a recycled, persistently-mapped buffer (no CreateResource / Map on the hot
-// path); Retire() queues it and Recycle() returns it to the free list once the GPU has consumed it
-// (same ~2-frame latency as Resource::releaseResources). Sizes above the top bucket bypass the pool
-// and keep the original create-and-deferred-release path. All free-list / pending access is guarded
-// by the pool's own mutex. Owned by GPU (see GPU::uploadBufferPool); On()/Off() bracket its lifetime.
+// The one source of CPU->GPU staging memory: persistently mapped upload-heap buffers, pooled by
+// power-of-two capacity from 4 KB to 8 MB. A larger request gets a buffer of its own, released
+// instead of pooled. Acquire from any thread; Retire once the copies reading it are recorded, and
+// Recycle (end of frame) hands it back once the GPU frames that may read it are done.
 class UploadBufferPool
 {
 public:
-    static constexpr uint MIN_SHIFT = 12;                         // 4 KB smallest bucket
-    static constexpr uint MAX_SHIFT = 22;                         // 4 MB  largest bucket
-    static constexpr uint MAX_SIZE = 1u << MAX_SHIFT;             // 4 MB
+    static constexpr uint MIN_SHIFT = 12;
+    static constexpr uint MAX_SHIFT = 23;
+    static constexpr uint MAX_SIZE = 1u << MAX_SHIFT;
     static constexpr uint NUM_BUCKETS = MAX_SHIFT - MIN_SHIFT + 1;
 
     struct Buffer
     {
         D3D12MA::Allocation* alloc = nullptr;
-        void* mapped = nullptr;     // kept mapped for the buffer's whole lifetime
+        uint8_t* mapped = nullptr;
         uint capacity = 0;
+        int bucket = -1;            // -1: its own buffer, released when recycled
+        ID3D12Resource* Get() const { return alloc ? alloc->GetResource() : nullptr; }
     };
 
     struct Pending
     {
         uint frameNumber;
         Buffer buf;
-        int bucket;
     };
 
     D3D12MA::Allocator* allocator = nullptr;
@@ -747,7 +754,6 @@ public:
         allocator = alloc;
     }
 
-    // Power-of-two bucket index for a byte size (floor-clamped to MIN_SHIFT), or -1 if > MAX_SIZE.
     static int BucketFor(uint size)
     {
         if (size > MAX_SIZE)
@@ -758,104 +764,94 @@ public:
         return (int)(shift - MIN_SHIFT);
     }
 
-    // Returns a buffer of the matching bucket capacity (reused if available, else newly created and
-    // persistently mapped). outBucket == -1 means size > MAX_SIZE: the returned Buffer is empty and
-    // the caller must allocate manually.
-    Buffer Acquire(uint size, int& outBucket)
+    Buffer Acquire(uint size)
     {
+        ZoneScoped;
         int bucket = BucketFor(size);
-        outBucket = bucket;
-        if (bucket < 0)
-            return {};
-
-        poolLock.lock();
-        if (!freeLists[bucket].empty())
+        if (bucket >= 0)
         {
-            Buffer buf = freeLists[bucket].back();
-            freeLists[bucket].pop_back();
-            poolLock.unlock();
-            return buf;
+            std::lock_guard<std::mutex> guard(poolLock);
+            if (!freeLists[bucket].empty())
+            {
+                Buffer buf = freeLists[bucket].back();
+                freeLists[bucket].pop_back();
+                return buf;
+            }
         }
-        poolLock.unlock();
-
-        uint capacity = 1u << (MIN_SHIFT + (uint)bucket);
 
         D3D12_RESOURCE_DESC resourceDesc = {};
         resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        resourceDesc.Alignment = 0;
-        resourceDesc.Width = capacity;
+        resourceDesc.Width = bucket >= 0 ? 1u << (MIN_SHIFT + (uint)bucket) : size;
         resourceDesc.Height = 1;
         resourceDesc.DepthOrArraySize = 1;
         resourceDesc.MipLevels = 1;
         resourceDesc.Format = DXGI_FORMAT_UNKNOWN;
         resourceDesc.SampleDesc.Count = 1;
-        resourceDesc.SampleDesc.Quality = 0;
         resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        resourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
         D3D12MA::ALLOCATION_DESC allocationDesc = {};
         allocationDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
 
         Buffer buf;
-        buf.capacity = capacity;
-        allocator->CreateResource(
-            &allocationDesc,
-            &resourceDesc,
-            D3D12_RESOURCE_STATE_COPY_SOURCE,
-            NULL,
-            &buf.alloc,
-            IID_NULL, NULL);
-        buf.alloc->SetName(L"UploadBufferPool");
-        buf.alloc->GetResource()->Map(0, nullptr, &buf.mapped);
+        buf.capacity = (uint)resourceDesc.Width;
+        buf.bucket = bucket;
+        {
+            ZoneScopedN("CreateUploadBuffer");
+            allocator->CreateResource(&allocationDesc, &resourceDesc, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &buf.alloc, IID_NULL, NULL);
+            buf.alloc->SetName(bucket >= 0 ? L"UploadBufferPool" : L"UploadBufferLarge");
+            buf.alloc->GetResource()->Map(0, nullptr, (void**)&buf.mapped);
+        }
         return buf;
     }
 
-    // Queue a consumed buffer for return to its free list.
-    void Retire(const Buffer& buf, int bucket, uint frameNumber)
+    void Retire(Buffer& buf, uint frameNumber)
     {
-        poolLock.lock();
-        pending.push_back({ frameNumber, buf, bucket });
-        poolLock.unlock();
+        if (buf.alloc == nullptr)
+            return;
+        std::lock_guard<std::mutex> guard(poolLock);
+        pending.push_back({ frameNumber, buf });
+        buf = {};
     }
 
-    // Return buffers older than the threshold to their free lists. Called with the same threshold the
-    // deferred frees use, so a buffer is only reused once the GPU is guaranteed done with it.
+    // Buffers retired before frameNumberThreshold go back to their bucket, large ones are released.
     void Recycle(uint frameNumberThreshold)
     {
-        poolLock.lock();
+        std::lock_guard<std::mutex> guard(poolLock);
         for (int i = (int)pending.size() - 1; i >= 0; i--)
         {
-            if (pending[i].frameNumber < frameNumberThreshold)
-            {
-                freeLists[pending[i].bucket].push_back(pending[i].buf);
-                pending[i] = pending.back();
-                pending.pop_back();
-            }
+            if (pending[i].frameNumber >= frameNumberThreshold)
+                continue;
+            Buffer& buf = pending[i].buf;
+            if (buf.bucket >= 0)
+                freeLists[buf.bucket].push_back(buf);
+            else
+                Free(buf);
+            pending[i] = pending.back();
+            pending.pop_back();
         }
-        poolLock.unlock();
     }
 
-    // Unmap and release every pooled allocation. Must run before the D3D12MA allocator is destroyed.
+    // Must run before the D3D12MA allocator is destroyed.
     void Off()
     {
-        poolLock.lock();
+        std::lock_guard<std::mutex> guard(poolLock);
         for (auto& p : pending)
-        {
-            p.buf.alloc->GetResource()->Unmap(0, nullptr);
-            p.buf.alloc->Release();
-        }
+            Free(p.buf);
         pending.clear();
-        for (uint b = 0; b < NUM_BUCKETS; b++)
+        for (auto& list : freeLists)
         {
-            for (auto& buf : freeLists[b])
-            {
-                buf.alloc->GetResource()->Unmap(0, nullptr);
-                buf.alloc->Release();
-            }
-            freeLists[b].clear();
+            for (auto& buf : list)
+                Free(buf);
+            list.clear();
         }
-        poolLock.unlock();
         allocator = nullptr;
+    }
+
+private:
+    static void Free(Buffer& buf)
+    {
+        buf.alloc->GetResource()->Unmap(0, nullptr);
+        buf.alloc->Release();
     }
 };
 
@@ -1321,6 +1317,7 @@ GPU gpu;
 
 void Resource::Create(D3D12_RESOURCE_DESC resourceDesc, String name, ResourceCategory category)
 {
+    ZoneScoped;
     Release(true);
     this->category = category;
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
@@ -1837,7 +1834,7 @@ void Resource::CreateReadBackBuffer(uint size, String name)
 
 void Resource::CreateAccelerationStructure(uint size, String name)
 {
-    //ZoneScoped;
+    ZoneScoped;
     Release(true);
     category = ResourceCategory::AccelerationStructure;
     D3D12_RESOURCE_DESC resourceDesc = {};
@@ -1856,47 +1853,46 @@ void Resource::CreateAccelerationStructure(uint size, String name)
     D3D12MA::ALLOCATION_DESC allocationDesc = {};
     allocationDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
-    HRESULT hr = gpu.allocator->CreateResource(
-        &allocationDesc,
-        &resourceDesc,
-        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-        NULL,
-        &allocation,
-        IID_NULL, NULL);
+    HRESULT hr;
+    {
+        ZoneScopedN("CreateResource");
+        hr = gpu.allocator->CreateResource(
+            &allocationDesc,
+            &resourceDesc,
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            NULL,
+            &allocation,
+            IID_NULL, NULL);
+    }
     if (FAILED(hr) || allocation->GetResource() == nullptr)
     {
         GPU::PrintDeviceRemovedReason(hr);
         return;
     }
 
-    std::wstring wname = name.ToWString();
-    allocation->SetName(wname.c_str());
-    lock.lock();
-    allResources.push_back({ allocation, category, stride, name });
-    lock.unlock();
-
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
-
-        D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
-        SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        SRVDesc.Format = resourceDesc.Format;
-        SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-        SRVDesc.RaytracingAccelerationStructure.Location = allocation->GetResource()->GetGPUVirtualAddress();
-        gpu.device->CreateShaderResourceView(nullptr, &SRVDesc, handle);
+        ZoneScopedN("SetName");
+        std::wstring wname = name.ToWString();
+        allocation->SetName(wname.c_str());
     }
-
-    /*
     {
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(uav);
-
-        D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc = {};
-        UAVDesc.Format = resourceDesc.Format;
-        UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        UAVDesc.Texture2D.MipSlice = 0;
-        gpu.device->CreateUnorderedAccessView(allocation->GetResource(), nullptr, &UAVDesc, handle);
+        ZoneScopedN("allResources");
+        lock.lock();
+        allResources.push_back({ allocation, category, stride, name });
+        lock.unlock();
     }
-    */
+}
+
+// Only the TLAS is read through a descriptor: a BLAS or an OMM array takes no heap slot.
+void Resource::CreateAccelerationStructureView()
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = gpu.descriptorHeap.GetGlobalSlot(srv);
+    D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
+    SRVDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    SRVDesc.Format = DXGI_FORMAT_UNKNOWN;
+    SRVDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    SRVDesc.RaytracingAccelerationStructure.Location = GetResource()->GetGPUVirtualAddress();
+    gpu.device->CreateShaderResourceView(nullptr, &SRVDesc, handle);
 }
 
 void Resource::BackBuffer(ID3D12Resource* backBuffer)
@@ -2010,62 +2006,12 @@ void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
     if (dataSize + offset > GetResource()->GetDesc().Width)
         IOs::Log("Resource {} full", WCharToString(allocation->GetName()));
 
-    int bucket;
-    UploadBufferPool::Buffer up = gpu.uploadBufferPool.Acquire(dataSize, bucket);
-
-    if (bucket >= 0)
-    {
-        // Pooled, persistently-mapped upload buffer: no per-call CreateResource / Map / Unmap.
-        memcpy(up.mapped, data, dataSize);
-
-        lock.lock();
-        cb.cmd->CopyBufferRegion(allocation->GetResource(), offset, up.alloc->GetResource(), 0, dataSize);
-        lock.unlock();
-
-        gpu.uploadBufferPool.Retire(up, bucket, gpu.frameNumber);
-        return;
-    }
-
-    // Larger than the pool's top bucket (> 4 MB): create-and-deferred-release as before.
-    D3D12MA::Allocation* uploadAllocation;
-
-    D3D12_RESOURCE_DESC resourceDesc = {};
-    resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    resourceDesc.Alignment = 0;
-    resourceDesc.Width = dataSize;
-    resourceDesc.Height = 1;
-    resourceDesc.DepthOrArraySize = 1;
-    resourceDesc.MipLevels = 1;
-    resourceDesc.Format = DXGI_FORMAT_UNKNOWN;
-    resourceDesc.SampleDesc.Count = 1;
-    resourceDesc.SampleDesc.Quality = 0;
-    resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    resourceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-    D3D12MA::ALLOCATION_DESC allocationDesc = {};
-    allocationDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
-
-    HRESULT hr = gpu.allocator->CreateResource(
-        &allocationDesc,
-        &resourceDesc,
-        D3D12_RESOURCE_STATE_COPY_SOURCE,
-        NULL,
-        &uploadAllocation,
-        IID_NULL, NULL);
-
-    uploadAllocation->SetName(L"UploadBuffer");
+    UploadBufferPool::Buffer up = gpu.uploadBufferPool.Acquire(dataSize);
+    memcpy(up.mapped, data, dataSize);
     lock.lock();
-    releaseResources.push_back({ gpu.frameNumber, uploadAllocation, { UINT32_MAX }, { UINT32_MAX }, { UINT32_MAX, 0, 0 }, { UINT32_MAX, 0 } });
+    cb.cmd->CopyBufferRegion(allocation->GetResource(), offset, up.Get(), 0, dataSize);
     lock.unlock();
-
-    void* buf;
-    uploadAllocation->GetResource()->Map(0, nullptr, &buf);
-    memcpy(buf, data, dataSize);
-    uploadAllocation->GetResource()->Unmap(0, nullptr);
-
-    lock.lock();
-    cb.cmd->CopyBufferRegion(allocation->GetResource(), offset, uploadAllocation->GetResource(), 0, dataSize);
-    lock.unlock();
+    gpu.uploadBufferPool.Retire(up, gpu.frameNumber);
 }
 
 void Resource::UploadElements(void* data, uint count, uint index, CommandBuffer& cb)
@@ -2466,13 +2412,6 @@ public:
     std::vector<uint> dirtyIndices;
     std::unordered_map<K, uint> keyToIndex;
 
-    // Cached upload buffer (reused if size < 10MB)
-    PerFrame<Resource> cachedUploadAllocation;
-    static constexpr uint MAX_CACHED_UPLOAD_SIZE = 65536;
-
-    // Option to batch contiguous indices to reduce CopyBufferRegion calls
-    bool batchContiguousUploads = true;
-
     void Clear()
     {
         cpuData.clear();
@@ -2488,15 +2427,6 @@ public:
     uint Size()
     {
         return (uint)cpuData.size();
-    }
-
-    void Release()
-    {
-        StructuredBuffer<T>::Release();
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            cachedUploadAllocation.Get(i).Release();
-        }
     }
 
     uint AddOrUpdate(const K& key, const T& value)
@@ -2606,130 +2536,31 @@ public:
 
         {
             ZoneScopedN("Upload");
+            // Dirty entries sorted (in place: the list is cleared right after), packed into one
+            // staging buffer, one copy per contiguous range.
+            std::sort(dirtyIndices.begin(), dirtyIndices.end());
+            dirtyIndices.erase(std::unique(dirtyIndices.begin(), dirtyIndices.end()), dirtyIndices.end());
+            while (!dirtyIndices.empty() && dirtyIndices.back() >= cpuData.size())
+                dirtyIndices.pop_back();
+            if (dirtyIndices.empty())
+                return;
 
-            // Allocate single upload buffer for all dirty entries
-            uint totalUploadSize = (uint)dirtyIndices.size() * sizeof(T);
+            UploadBufferPool::Buffer up = gpu.uploadBufferPool.Acquire((uint)(dirtyIndices.size() * sizeof(T)));
+            for (uint i = 0; i < dirtyIndices.size(); i++)
+                memcpy(up.mapped + i * sizeof(T), &cpuData[dirtyIndices[i]], sizeof(T));
 
-            // Check if cached allocation can be reused
-            if (cachedUploadAllocation->GetResource() && cachedUploadAllocation->GetResource()->GetDesc().Width > totalUploadSize)
+            Resource::lock.lock();
+            uint rangeStart = 0;
+            for (uint i = 1; i <= dirtyIndices.size(); i++)
             {
-                // nothing to do, we can reuse the existing upload buffer
+                if (i < dirtyIndices.size() && dirtyIndices[i] == dirtyIndices[i - 1] + 1)
+                    continue;
+                cb.cmd->CopyBufferRegion(this->gpuData.GetResource(), dirtyIndices[rangeStart] * sizeof(T),
+                    up.Get(), rangeStart * sizeof(T), (i - rangeStart) * sizeof(T));
+                rangeStart = i;
             }
-            else if (totalUploadSize > MAX_CACHED_UPLOAD_SIZE)
-            {
-                cachedUploadAllocation->CreateUploadBuffer<T>((uint)dirtyIndices.size(), "dirtyUpload");
-            }
-            else
-            {
-                cachedUploadAllocation->CreateUploadBuffer<T>(MAX_CACHED_UPLOAD_SIZE / sizeof(T), "dirtyUpload");
-            }
-
-            if (cachedUploadAllocation->GetResource())
-            {
-                // Issue CopyBufferRegion calls - either batched or individual
-                Resource::lock.lock();
-
-                if (batchContiguousUploads && dirtyIndices.size() > 1)
-                {
-                    // Sort dirty indices to batch contiguous ranges. In place: the list is cleared
-                    // right after the upload, so a sorted copy would only be a per-frame allocation.
-                    std::vector<uint>& sortedIndices = dirtyIndices;
-                    std::sort(sortedIndices.begin(), sortedIndices.end());
-
-                    // Copy all dirty entries into upload buffer
-                    void* uploadBuf = cachedUploadAllocation->Map();
-                    if (uploadBuf == nullptr)
-                    {
-                        Resource::lock.unlock();
-                        return;
-                    }
-
-                    uint uploadOffset = 0;
-                    for (uint dirtyIdx : sortedIndices)
-                    {
-                        if (dirtyIdx < cpuData.size())
-                        {
-                            memcpy((char*)uploadBuf + uploadOffset, &cpuData[dirtyIdx], sizeof(T));
-                            uploadOffset += sizeof(T);
-                        }
-                    }
-
-
-                    // Find and copy contiguous ranges
-                    uint rangeStart = sortedIndices[0];
-                    uint rangeEnd = rangeStart;
-                    uint uploadRangeStart = 0;
-
-                    for (uint i = 1; i <= sortedIndices.size(); ++i)
-                    {
-                        uint currentIdx = (i < sortedIndices.size()) ? sortedIndices[i] : UINT_MAX;
-
-                        // Check if current index is contiguous with range
-                        if (i < sortedIndices.size() && currentIdx == rangeEnd + 1)
-                        {
-                            rangeEnd = currentIdx;
-                        }
-                        else
-                        {
-                            // Copy the completed range
-                            uint rangeSize = rangeEnd - rangeStart + 1;
-                            cb.cmd->CopyBufferRegion(
-                                this->gpuData.GetResource(),
-                                rangeStart * sizeof(T),
-                                cachedUploadAllocation->GetResource(),
-                                uploadRangeStart * sizeof(T),
-                                rangeSize * sizeof(T));
-
-                            // Prepare for next range
-                            uploadRangeStart += rangeSize;
-                            if (i < sortedIndices.size())
-                            {
-                                rangeStart = currentIdx;
-                                rangeEnd = currentIdx;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    // No batching - individual CopyBufferRegion per dirty index
-
-                    // Copy all dirty entries into upload buffer
-                    void* uploadBuf = cachedUploadAllocation->Map();
-                    if (uploadBuf == nullptr)
-                    {
-                        Resource::lock.unlock();
-                        return;
-                    }
-
-                    uint uploadOffset = 0;
-                    for (uint dirtyIdx : dirtyIndices)
-                    {
-                        if (dirtyIdx < cpuData.size())
-                        {
-                            memcpy((char*)uploadBuf + uploadOffset, &cpuData[dirtyIdx], sizeof(T));
-                            uploadOffset += sizeof(T);
-                        }
-                    }
-
-                    uploadOffset = 0;
-                    for (uint dirtyIdx : dirtyIndices)
-                    {
-                        if (dirtyIdx < cpuData.size())
-                        {
-                            cb.cmd->CopyBufferRegion(
-                                this->gpuData.GetResource(), 
-                                dirtyIdx * sizeof(T),
-                                cachedUploadAllocation->GetResource(),
-                                uploadOffset, 
-                                sizeof(T));
-                            uploadOffset += sizeof(T);
-                        }
-                    }
-                }
-
-                Resource::lock.unlock();
-            }
+            Resource::lock.unlock();
+            gpu.uploadBufferPool.Retire(up, gpu.frameNumber);
         }
 
         dirtyIndices.clear();
@@ -2759,6 +2590,7 @@ struct Profiler
 
         double lastStartMs = 0.0; // scratch between the two phases of EndProfilerFrame
         bool ranThisFrame = false;
+        uint lastFrame = 0;       // gpu.frameNumber of its last StartProfile
     };
 
     struct QueueClock
@@ -2782,7 +2614,7 @@ struct Profiler
     struct PerQueueData
     {
         static constexpr UINT64 queueCount = 3;
-        static constexpr UINT64 maxProfiles = 128;
+        static constexpr UINT64 maxProfiles = 128; // per queue, two timestamps each
         StructuredBuffer<UINT64> profileBuffer;
         std::vector<ProfileData> entries;
     };
@@ -2806,7 +2638,7 @@ struct Profiler
     {
         ZoneScoped;
         D3D12_QUERY_HEAP_DESC queryheapDesc = { };
-        queryheapDesc.Count = PerQueueData::maxProfiles;
+        queryheapDesc.Count = (UINT)(PerQueueData::queueCount * PerQueueData::maxProfiles * 2); // each queue its own range
         queryheapDesc.NodeMask = 0;
         queryheapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
         gpu.device->CreateQueryHeap(&queryheapDesc, IID_PPV_ARGS(&queryHeap));
@@ -2819,9 +2651,24 @@ struct Profiler
             {
                 prof.entries[i].name = "";
             }
-            prof.profileBuffer.CreateBuffer((UINT)(PerQueueData::maxProfiles));
+            prof.profileBuffer.CreateBuffer((UINT)(PerQueueData::maxProfiles * 2));
         }
 
+    }
+
+    static uint QueueIndex(CommandBuffer& cb)
+    {
+        if (cb.queue == gpu.computeQueue)
+            return 1;
+        if (cb.queue == gpu.copyQueue)
+            return 2;
+        return 0;
+    }
+
+    // First timestamp slot of an entry in the query heap.
+    static uint QuerySlot(uint queueIndex, UINT64 profileIdx)
+    {
+        return (uint)((queueIndex * PerQueueData::maxProfiles + profileIdx) * 2);
     }
 
     UINT64 StartProfile(CommandBuffer& cb, const LPCSTR name)
@@ -2829,14 +2676,7 @@ struct Profiler
         ZoneScoped;
         lock.lock();
 
-        uint queueIndex = 0;
-        if (cb.queue == gpu.graphicQueue)
-            queueIndex = 0;
-        if (cb.queue == gpu.computeQueue)
-            queueIndex = 1;
-        if (cb.queue == gpu.copyQueue)
-            queueIndex = 2;
-
+        uint queueIndex = QueueIndex(cb);
         auto& prof = queueProfile[queueIndex];
 
         UINT64 profileIdx = UINT64(-1);
@@ -2863,9 +2703,10 @@ struct Profiler
         ProfileData& profileData = prof.entries[profileIdx];
         profileData.Active = true;
         profileData.QueryStarted = true;
+        profileData.lastFrame = gpu.frameNumber;
 
         // Insert the start timestamp
-        cb.cmd->EndQuery(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, (uint)profileIdx * 2);
+        cb.cmd->EndQuery(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, QuerySlot(queueIndex, profileIdx));
         cb.profileIdx = (uint)profileIdx;
 
         lock.unlock();
@@ -2879,24 +2720,16 @@ struct Profiler
 
         if (cb.profileIdx != UINT(-1))
         {
-            uint queueIndex = 0;
-            if (cb.queue == gpu.graphicQueue)
-                queueIndex = 0;
-            if (cb.queue == gpu.computeQueue)
-                queueIndex = 1;
-            if (cb.queue == gpu.copyQueue)
-                queueIndex = 2;
-
+            uint queueIndex = QueueIndex(cb);
             auto& prof = queueProfile[queueIndex];
-
-            ProfileData& profileData = prof.entries[cb.profileIdx];
+            uint slot = QuerySlot(queueIndex, cb.profileIdx);
 
             // Insert the end timestamp
-            cb.cmd->EndQuery(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, cb.profileIdx * 2 + 1);
+            cb.cmd->EndQuery(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, slot + 1);
 
             // Resolve the data
             const UINT64 dstOffset = (cb.profileIdx * 2) * sizeof(UINT64);
-            cb.cmd->ResolveQueryData(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, cb.profileIdx * 2, 2, prof.profileBuffer.GetResource().GetResource(), dstOffset);
+            cb.cmd->ResolveQueryData(queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, slot, 2, prof.profileBuffer.GetResource().GetResource(), dstOffset);
         }
     }
 
@@ -2929,6 +2762,12 @@ struct Profiler
             }
         }
 
+        // The readback holds the last resolve of every entry, however old: a pass that ran once (an
+        // upload, a load-time pass) would keep its start from seconds ago and drag the frame origin
+        // back with it. Only entries started within the frames still in flight count.
+        bool recent = gpu.frameNumber - profile.lastFrame <= FRAMEBUFFERING + 1;
+        if (!recent)
+            time = 0.0;
         profile.TimeSamples[profile.CurrSample] = time;
         profile.ranThisFrame = time > 0.0 && clock.valid;
         profile.lastStartMs = profile.ranThisFrame ? clock.ToCommonMs(startTime) : 0.0;
@@ -3153,18 +2992,26 @@ struct OMMData
     bool IsValid() const { return !arrayData.empty() && !descs.empty() && !indices.empty(); }
 };
 
+// A BLAS or an OMM array: a range in one of MeshStorage's acceleration-structure pools.
+struct ASRange
+{
+    ID3D12Resource* pool = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+    uint size = 0;
+};
+
 struct Mesh : HLSL::Mesh
 {
-    Resource BLAS;
-    Resource BLASLow;
+    ASRange BLAS;
+    ASRange BLASLow;
     struct OMM
     {
-        Resource array;
+        ASRange array;
         Resource indices;
         DXGI_FORMAT indexFormat = DXGI_FORMAT_R32_UINT;
         uint64_t textureHash = 0; // != 0 means the BLAS carries OMM; used for the material-mismatch DISABLE_OMMS fallback
 
-        bool IsValid() { return array.GetResource() != nullptr; }
+        bool IsValid() { return array.address != 0; }
     };
     OMM omm;
 };
@@ -3256,6 +3103,29 @@ struct MeshStorage
     // mesh-buffer slot, and BLAS/BLASLow buffers are already exactly sized). Regular (non-override)
     // meshes are never freed this way -- see Off()/AssetLibrary's deferred mesh-eviction note.
     std::unordered_map<uint, std::vector<uint>> overrideFreeListBySource;
+
+    // Every BLAS and OMM array is a range in one of these: one D3D12 resource per structure made
+    // CreateResource half of a mesh's load. Linear, never freed (meshes are never evicted yet).
+    std::vector<Resource> asPools;
+    uint asPoolUsed = 0;
+    static constexpr uint asPoolSize = 64 * 1024 * 1024;
+    std::mutex asPoolLock;
+
+    ASRange AllocateAS(uint size)
+    {
+        ZoneScoped;
+        size = (uint)ROUND_UP(size, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+        std::lock_guard<std::mutex> guard(asPoolLock);
+        if (asPools.empty() || asPoolUsed + size > asPools.back().BufferSize())
+        {
+            asPools.emplace_back().CreateAccelerationStructure(std::max(asPoolSize, size), "ASPool");
+            asPoolUsed = 0;
+        }
+        ID3D12Resource* pool = asPools.back().GetResource();
+        ASRange range{ pool, pool->GetGPUVirtualAddress() + asPoolUsed, size };
+        asPoolUsed += size;
+        return range;
+    }
 
     Resource scratchBLAS;
     uint maxScratchSizeInBytes = 64 * 1024 * 1024; // RC project peaks at ~2.3 MB; CheckScratch logs the size to set if a project needs more
@@ -3392,8 +3262,8 @@ struct MeshStorage
 
     static constexpr float GROWTH_FACTOR = 1.5f;
 
-    StructuredUploadBuffer<float4x4> identityMatrix;
-    StructuredUploadBuffer<BLASTransform> meshTransforms;
+    uint meshTransformsAllocatedCount = 0;
+    Resource meshTransforms;        // BLASTransform per storage index, read by the BLAS builds only
 
     void On()
     {
@@ -3409,19 +3279,16 @@ struct MeshStorage
         verticesAllocatedCount = vertexMaxCount;
         indices.CreateBuffer<unsigned int>(indexMaxCount, "indices");
         indicesAllocatedCount = indexMaxCount;
-
-        float4x4 iden = float4x4::identity();
-        identityMatrix.Add(iden);
-        identityMatrix.Upload();
-
-        meshTransforms.Resize(meshesMaxCount);
-        meshTransforms.Upload();
+        meshTransforms.CreateBuffer<BLASTransform>(meshesMaxCount, "mesh transforms");
+        meshTransformsAllocatedCount = meshesMaxCount;
     }
 
     void Off()
     {
         allMeshes.clear();
         overrideFreeListBySource.clear();
+        asPools.clear();
+        asPoolUsed = 0;
     }
 
     // The AS build scratch, created by the first BLAS/TLAS build: never allocated when nothing is
@@ -3444,7 +3311,7 @@ struct MeshStorage
             uint oldByteSize = allocatedCount * elementStride;
             uint newByteSize = newCount * elementStride;
 
-            IOs::Log("Growing {} buffer from {} to {} elements ({} MB -> {} MB)", 
+            IOs::Log("Growing {} buffer from {} to {} elements ({} MB -> {} MB)",
                      bufferName.c_str(), allocatedCount, newCount,
                      oldByteSize / (1024 * 1024), newByteSize / (1024 * 1024));
 
@@ -3461,9 +3328,7 @@ struct MeshStorage
 
             if (oldResource.GetResource() != nullptr && allocatedCount > 0)
             {
-                IOs::Log("  Copying {} existing elements ({} bytes) to new buffer", allocatedCount, oldByteSize);
-
-                oldResource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                oldResource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
 
                 commandBuffer.cmd->CopyBufferRegion(resource.GetResource(), 0, oldResource.GetResource(), 0, oldByteSize);
@@ -3472,154 +3337,253 @@ struct MeshStorage
             }
 
             allocatedCount = newCount;
-
-            IOs::Log("  Buffer {} growth complete", bufferName.c_str());
         }
     }
 
-    Mesh& GetOrCreate(MeshData& meshData, CommandBuffer& commandBuffer, const OMMData* omm = nullptr)
+    // One mesh read and laid out by a loading worker, waiting for Commit. The staging buffer holds,
+    // in this order: the HLSL::Mesh and the BLASTransform (written by Commit, once the offsets are
+    // known), the vertices, then per LOD the meshlets (rebased by Commit), meshlet vertices,
+    // meshlet triangles and indices.
+    struct PreparedMesh
+    {
+        MeshData data;
+        OMMData omm;
+        bool hasOMM = false;
+        UploadBufferPool::Buffer staging;   // retired when the mesh is destroyed, after its copies are recorded
+        ~PreparedMesh() { gpu.uploadBufferPool.Retire(staging, gpu.frameNumber); }
+        uint meshletVertexBase[4] = {};     // where each LOD lands in the meshlet pools (Place)
+        uint meshletTriangleBase[4] = {};
+    };
+
+    static constexpr uint stagingMeshOffset = 0;
+    static constexpr uint stagingTransformOffset = (uint)ROUND_UP(sizeof(HLSL::Mesh), 16);
+    static constexpr uint stagingVerticesOffset = stagingTransformOffset + (uint)ROUND_UP(sizeof(BLASTransform), 16);
+
+    template<typename T>
+    static uint StagingBytes(const std::vector<T>& v) { return (uint)ROUND_UP(v.size() * sizeof(T), 16); }
+
+    // Loading worker, once prepared.data (and omm) are read: lays the mesh out in its staging
+    // buffer. No MeshStorage state is touched.
+    static void Prepare(PreparedMesh& prepared)
     {
         ZoneScoped;
+        MeshData& data = prepared.data;
 
-        lock.lock();
+        uint bytes = stagingVerticesOffset + StagingBytes(data.vertices);
+        for (auto& lod : data.LODs)
+            bytes += StagingBytes(lod.meshlets) + StagingBytes(lod.meshlet_vertices) + StagingBytes(lod.meshlet_triangles) + StagingBytes(lod.indices);
+        prepared.staging = gpu.uploadBufferPool.Acquire(bytes);
 
-        uint _nextMeshOffset = nextMeshOffset;
-        uint _nextVertexOffset = nextVertexOffset;
+        uint8_t* out = prepared.staging.mapped + stagingVerticesOffset;
+        auto put = [&out](auto& v)
+        {
+            memcpy(out, v.data(), v.size() * sizeof(v[0]));
+            out += StagingBytes(v);
+        };
+        put(data.vertices);
+        for (auto& lod : data.LODs)
+        {
+            out += StagingBytes(lod.meshlets); // rebased and written by Commit
+            put(lod.meshlet_vertices);
+            put(lod.meshlet_triangles);
+            put(lod.indices);
+        }
+    }
 
-        nextMeshOffset += 1;
-        nextVertexOffset += (uint)meshData.vertices.size();
+    // Frame thread: places every prepared mesh in the pools and records its copies and its BLAS
+    // builds, as one batch: the pools grow once, the BLAS builds stack in the scratch buffer.
+    // Returns the storage index of each mesh, in order.
+    std::vector<uint> Commit(std::vector<PreparedMesh*>& batch, CommandBuffer& commandBuffer)
+    {
+        ZoneScoped;
+        std::vector<uint> storageIndices;
+        if (batch.empty())
+            return storageIndices;
+        std::lock_guard<std::recursive_mutex> guard(lock);
 
-        Mesh& newMesh = allMeshes[_nextMeshOffset];
+        std::vector<Mesh*> placed;
+        for (PreparedMesh* prepared : batch)
+            placed.push_back(&Place(*prepared));
 
         EnsureBufferCapacity(meshes, meshesAllocatedCount, nextMeshOffset, sizeof(HLSL::Mesh), "meshes", commandBuffer);
+        EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, nextMeshOffset, sizeof(BLASTransform), "mesh transforms", commandBuffer);
         EnsureBufferCapacity(vertices, verticesAllocatedCount, nextVertexOffset, sizeof(VertexPacked), "vertices", commandBuffer);
+        EnsureBufferCapacity(meshlets, meshletsAllocatedCount, nextMeshletOffset, sizeof(HLSL::Meshlet), "meshlets", commandBuffer);
+        EnsureBufferCapacity(meshletVertices, meshletVerticesAllocatedCount, nextMeshletVertexOffset, sizeof(unsigned int), "meshlet vertices", commandBuffer);
+        EnsureBufferCapacity(meshletTriangles, meshletTrianglesAllocatedCount, nextMeshletTriangleOffset, sizeof(unsigned char), "meshlet triangles", commandBuffer);
+        EnsureBufferCapacity(indices, indicesAllocatedCount, nextIndexOffset, sizeof(unsigned int), "indices", commandBuffer);
 
-        newMesh.aabbMin = meshData.aabbMin;
-        newMesh.aabbExtent = meshData.aabbExtent;
-        newMesh.lodCount = (uint)min((int)meshData.LODs.size(), 4);
-        newMesh.storageIndex = _nextMeshOffset;
-        newMesh.vertexCount = (uint)meshData.vertices.size();
-        newMesh.vertexOffset = _nextVertexOffset;
+        for (uint i = 0; i < batch.size(); i++)
+            RecordCopies(*batch[i], *placed[i], commandBuffer);
 
-        for (int i = 0; i < 4; i++) newMesh.LODs[i] = {}; // unused LODs -> meshletCount 0 (culling fallback relies on this)
+        Resource* copied[] = { &meshes, &meshTransforms, &vertices, &meshlets, &meshletVertices, &meshletTriangles, &indices };
+        for (Resource* resource : copied)
+            resource->Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+
+        if (gpu.features.raytracing)
+        {
+            BeginBLASBuilds(commandBuffer);
+            UINT64 scratchOffset = 0;
+            for (uint i = 0; i < batch.size(); i++)
+                LoadBLAS(*placed[i], commandBuffer, batch[i]->hasOMM ? &batch[i]->omm : nullptr, scratchOffset);
+            EndBLASBuilds(commandBuffer);
+        }
+
+        for (Mesh* mesh : placed)
+            storageIndices.push_back(mesh->storageIndex);
+        return storageIndices;
+    }
+
+    // Claims the mesh's ranges in every pool and fills its Mesh entry (caller holds the lock).
+    Mesh& Place(PreparedMesh& prepared)
+    {
+        ZoneScoped;
+        MeshData& data = prepared.data;
+        uint storageIndex = nextMeshOffset++;
+        Mesh& mesh = allMeshes[storageIndex];
+        mesh.aabbMin = data.aabbMin;
+        mesh.aabbExtent = data.aabbExtent;
+        mesh.lodCount = (uint)min((int)data.LODs.size(), 4);
+        mesh.storageIndex = storageIndex;
+        mesh.vertexCount = (uint)data.vertices.size();
+        mesh.vertexOffset = nextVertexOffset;
+        nextVertexOffset += mesh.vertexCount;
 
         // High RT BLAS from LOD1 unless an OMM gets linked (same condition as LoadBLAS: the micromap
         // is indexed by LOD0 triangles). Uploaded with the mesh so GetRTSurfaceData can match it.
-        bool linksOMM = omm != nullptr && omm->IsValid() && gpu.features.raytracingTier12;
-        newMesh.rtHighLod = (newMesh.lodCount > 1 && !linksOMM) ? 1 : 0;
-        newMesh.rtPad0 = newMesh.rtPad1 = newMesh.rtPad2 = 0;
+        bool linksOMM = prepared.hasOMM && prepared.omm.IsValid() && gpu.features.raytracingTier12;
+        mesh.rtHighLod = (mesh.lodCount > 1 && !linksOMM) ? 1 : 0;
+        mesh.rtPad0 = mesh.rtPad1 = mesh.rtPad2 = 0;
 
-        for (int i = 0; i < min((int)meshData.LODs.size(), 4); i++)
+        for (int i = 0; i < 4; i++) mesh.LODs[i] = {}; // unused LODs -> meshletCount 0 (culling fallback relies on this)
+        for (uint i = 0; i < mesh.lodCount; i++)
         {
-            ZoneScopedN("Load LOD");
-
-            auto& lod = meshData.LODs[i];
-            auto& newMeshLOD = newMesh.LODs[i];
-
-            uint _nextMeshletOffset = nextMeshletOffset;
-            uint _nextMeshletVertexOffset = nextMeshletVertexOffset;
-            uint _nextMeshletTriangleOffset = nextMeshletTriangleOffset;
-            uint _nextIndexOffset = nextIndexOffset;
-
+            auto& lod = data.LODs[i];
+            mesh.LODs[i].meshletCount = (uint)lod.meshlets.size();
+            mesh.LODs[i].meshletOffset = nextMeshletOffset;
+            mesh.LODs[i].indexCount = (uint)lod.indices.size();
+            mesh.LODs[i].indexOffset = nextIndexOffset;
+            prepared.meshletVertexBase[i] = nextMeshletVertexOffset;
+            prepared.meshletTriangleBase[i] = nextMeshletTriangleOffset;
+            for (auto& meshlet : lod.meshlets)
+            {
+                meshlet.triangleOffset += nextMeshletTriangleOffset;
+                meshlet.vertexOffset += nextMeshletVertexOffset;
+            }
             nextMeshletOffset += (uint)lod.meshlets.size();
             nextMeshletVertexOffset += (uint)lod.meshlet_vertices.size();
             nextMeshletTriangleOffset += (uint)lod.meshlet_triangles.size();
             nextIndexOffset += (uint)lod.indices.size();
-
-            EnsureBufferCapacity(meshlets, meshletsAllocatedCount, nextMeshletOffset, sizeof(HLSL::Meshlet), "meshlets", commandBuffer);
-            EnsureBufferCapacity(meshletVertices, meshletVerticesAllocatedCount, nextMeshletVertexOffset, sizeof(unsigned int), "meshlet vertices", commandBuffer);
-            EnsureBufferCapacity(meshletTriangles, meshletTrianglesAllocatedCount, nextMeshletTriangleOffset, sizeof(unsigned char), "meshlet triangles", commandBuffer);
-            EnsureBufferCapacity(indices, indicesAllocatedCount, nextIndexOffset, sizeof(unsigned int), "indices", commandBuffer);
-
-            newMeshLOD.meshletCount = (uint)lod.meshlets.size();
-            newMeshLOD.meshletOffset = _nextMeshletOffset;
-            newMeshLOD.indexCount = (uint)lod.indices.size();
-            newMeshLOD.indexOffset = _nextIndexOffset;
-
-            for (uint i = 0; i < lod.meshlets.size(); i++) // TODO : could we avoid this loop ?
-            {
-                lod.meshlets[i].triangleOffset += _nextMeshletTriangleOffset;
-                lod.meshlets[i].vertexOffset += _nextMeshletVertexOffset;
-            }
-
-            meshlets.UploadElements(lod.meshlets.data(), (uint)lod.meshlets.size(), _nextMeshletOffset, commandBuffer);
-            meshletVertices.UploadElements(lod.meshlet_vertices.data(), (uint)lod.meshlet_vertices.size(), _nextMeshletVertexOffset, commandBuffer);
-            meshletTriangles.UploadElements(lod.meshlet_triangles.data(), (uint)lod.meshlet_triangles.size(), _nextMeshletTriangleOffset, commandBuffer);
-            indices.UploadElements(lod.indices.data(), (uint)lod.indices.size(), _nextIndexOffset, commandBuffer);
         }
-
-        //objectPos = diag(halfExtent) * q + center, q in [-1,1].
-        {
-            ZoneScopedN("BLAS transform");
-            float hx = (float)meshData.aabbExtent.x * 0.5f, hy = (float)meshData.aabbExtent.y * 0.5f, hz = (float)meshData.aabbExtent.z * 0.5f;
-            BLASTransform xf = {};
-            xf.m[0] = hx;  xf.m[3]  = (float)meshData.aabbMin.x + hx;
-            xf.m[5] = hy;  xf.m[7]  = (float)meshData.aabbMin.y + hy;
-            xf.m[10] = hz; xf.m[11] = (float)meshData.aabbMin.z + hz;
-            if (_nextMeshOffset >= meshTransforms.Size())
-                meshTransforms.Resize(_nextMeshOffset + 64);
-            meshTransforms[_nextMeshOffset] = xf;
-            meshTransforms.Upload();
-        }
-
-        meshes.UploadElements(&newMesh, 1, _nextMeshOffset, commandBuffer);
-        vertices.UploadElements(meshData.vertices.data(), (uint)meshData.vertices.size(), _nextVertexOffset, commandBuffer);
-        
-        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        meshlets.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        meshletVertices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        meshletTriangles.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        
-        vertices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        indices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        
-        LoadBLAS(newMesh, commandBuffer, omm);
-        
-        vertices.Transition(commandBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        indices.Transition(commandBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        
-        lock.unlock();
-        return newMesh;
+        return mesh;
     }
 
-    void LoadBLAS(Mesh& mesh, CommandBuffer& commandBuffer, const OMMData* omm = nullptr)
+    // Writes what only Commit knows into the staging buffer, then copies each section to its pool.
+    void RecordCopies(PreparedMesh& prepared, Mesh& mesh, CommandBuffer& commandBuffer)
     {
         ZoneScoped;
+        MeshData& data = prepared.data;
+        uint8_t* mapped = prepared.staging.mapped;
+        ID3D12Resource* source = prepared.staging.Get();
 
+        //objectPos = diag(halfExtent) * q + center, q in [-1,1].
+        float hx = (float)data.aabbExtent.x * 0.5f, hy = (float)data.aabbExtent.y * 0.5f, hz = (float)data.aabbExtent.z * 0.5f;
+        BLASTransform xf = {};
+        xf.m[0] = hx;  xf.m[3]  = (float)data.aabbMin.x + hx;
+        xf.m[5] = hy;  xf.m[7]  = (float)data.aabbMin.y + hy;
+        xf.m[10] = hz; xf.m[11] = (float)data.aabbMin.z + hz;
+        memcpy(mapped + stagingMeshOffset, (HLSL::Mesh*)&mesh, sizeof(HLSL::Mesh));
+        memcpy(mapped + stagingTransformOffset, &xf, sizeof(xf));
+
+        auto copy = [&](Resource& pool, uint64_t elementIndex, uint64_t elementSize, uint stagingOffset, uint64_t bytes)
+        {
+            if (bytes > 0)
+                commandBuffer.cmd->CopyBufferRegion(pool.GetResource(), elementIndex * elementSize, source, stagingOffset, bytes);
+        };
+        copy(meshes, mesh.storageIndex, sizeof(HLSL::Mesh), stagingMeshOffset, sizeof(HLSL::Mesh));
+        copy(meshTransforms, mesh.storageIndex, sizeof(BLASTransform), stagingTransformOffset, sizeof(BLASTransform));
+        copy(vertices, mesh.vertexOffset, sizeof(VertexPacked), stagingVerticesOffset, data.vertices.size() * sizeof(VertexPacked));
+
+        uint offset = stagingVerticesOffset + StagingBytes(data.vertices);
+        for (uint i = 0; i < mesh.lodCount; i++)
+        {
+            auto& lod = data.LODs[i];
+            memcpy(mapped + offset, lod.meshlets.data(), lod.meshlets.size() * sizeof(Meshlet));
+            copy(meshlets, mesh.LODs[i].meshletOffset, sizeof(HLSL::Meshlet), offset, lod.meshlets.size() * sizeof(Meshlet));
+            offset += StagingBytes(lod.meshlets);
+            copy(meshletVertices, prepared.meshletVertexBase[i], sizeof(unsigned int), offset, lod.meshlet_vertices.size() * sizeof(unsigned int));
+            offset += StagingBytes(lod.meshlet_vertices);
+            copy(meshletTriangles, prepared.meshletTriangleBase[i], 1, offset, lod.meshlet_triangles.size());
+            offset += StagingBytes(lod.meshlet_triangles);
+            copy(indices, mesh.LODs[i].indexOffset, sizeof(unsigned int), offset, lod.indices.size() * sizeof(unsigned int));
+            offset += StagingBytes(lod.indices);
+        }
+    }
+
+    // BLAS builds read the geometry pools: they bracket every batch of LoadBLAS / BuildBLAS.
+    // EndBLASBuilds also waits for the builds themselves (scratch reuse, results read by the TLAS).
+    void BeginBLASBuilds(CommandBuffer& commandBuffer)
+    {
+        EnsureScratch();
+        Resource* read[] = { &vertices, &indices, &meshTransforms };
+        for (Resource* resource : read)
+            resource->Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    void EndBLASBuilds(CommandBuffer& commandBuffer)
+    {
+        Resource* read[] = { &vertices, &indices, &meshTransforms };
+        for (Resource* resource : read)
+            resource->Transition(commandBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        D3D12_RESOURCE_BARRIER all = {};
+        all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        all.UAV.pResource = nullptr;
+        commandBuffer.cmd->ResourceBarrier(1, &all);
+    }
+
+    // Where the next build lands in the scratch buffer. Builds stack until it is full, then wait for
+    // the ones before and start over.
+    UINT64 ClaimScratch(UINT64& scratchOffset, UINT64 bytes, CommandBuffer& commandBuffer)
+    {
+        if (scratchOffset != 0 && scratchOffset + bytes > (UINT64)maxScratchSizeInBytes)
+        {
+            D3D12_RESOURCE_BARRIER scratchBarrier = {};
+            scratchBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            scratchBarrier.UAV.pResource = scratchBLAS.GetResource();
+            commandBuffer.cmd->ResourceBarrier(1, &scratchBarrier);
+
+            scratchOffset = 0;
+            scratchBatchesThisFrame.fetch_add(1, std::memory_order_relaxed);
+        }
+        UINT64 at = scratchOffset;
+        scratchOffset += bytes;
+        return at;
+    }
+
+    // A mesh's OMM array (if any), BLAS and BLASLow, inside a BeginBLASBuilds / EndBLASBuilds batch.
+    void LoadBLAS(Mesh& mesh, CommandBuffer& commandBuffer, const OMMData* omm, UINT64& scratchOffset)
+    {
+        ZoneScoped;
         if (!gpu.features.raytracing)
             return; // no BLAS on a non-RT GPU: Mesh::BLAS stays empty (instance BLAS VAs are 0)
-        EnsureScratch(); // before the lock: the OMM build below uses it too
-
-        lock.lock();
-
-        // TODO : since BuildOMMArray and BuildBLAS are called just once, put all code in LoadBLAS and remove BuildOMMArray and BuildBLAS functions
 
         if (omm != nullptr && omm->IsValid() && gpu.features.raytracingTier12)
         {
-            BuildOMMArray(*omm, mesh, commandBuffer);
+            ZoneScopedN("OMM");
+            BuildOMMArray(*omm, mesh, scratchOffset, commandBuffer);
 
-            D3D12_RESOURCE_BARRIER uavBarrier;
+            D3D12_RESOURCE_BARRIER uavBarrier = {}; // the BLAS below reads the array
             uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             uavBarrier.UAV.pResource = nullptr;
-            uavBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
             commandBuffer.cmd->ResourceBarrier(1, &uavBarrier);
         }
 
-        UINT64 scratchOffset = 0;
         BuildBLAS(mesh, mesh.rtHighLod, mesh.BLAS, scratchOffset, commandBuffer);
         if (mesh.lodCount > 1)
             BuildBLAS(mesh, mesh.lodCount - 1, mesh.BLASLow, scratchOffset, commandBuffer);
-
-        D3D12_RESOURCE_BARRIER scratchBarrier;
-        scratchBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        scratchBarrier.UAV.pResource = scratchBLAS.GetResource();
-        scratchBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        commandBuffer.cmd->ResourceBarrier(1, &scratchBarrier);
-
-        lock.unlock();
     }
-    
-    void BuildOMMArray(const OMMData& ommData, Mesh& mesh, CommandBuffer& commandBuffer)
+
+    void BuildOMMArray(const OMMData& ommData, Mesh& mesh, UINT64& scratchOffset, CommandBuffer& commandBuffer)
     {
         ZoneScoped;
 
@@ -3661,24 +3625,27 @@ struct MeshStorage
         }
         UINT64 ommScratchSize = ROUND_UP(info.ScratchDataSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         UINT64 ommResultSize = ROUND_UP(info.ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-        RecordASBuild(AS_OMMArray, mesh.storageIndex, ommScratchSize, ommScratchSize, ommResultSize, (uint)ommData.descs.size());
+        UINT64 scratchAt = ClaimScratch(scratchOffset, ommScratchSize, commandBuffer);
+        RecordASBuild(AS_OMMArray, mesh.storageIndex, scratchAt + ommScratchSize, ommScratchSize, ommResultSize, (uint)ommData.descs.size());
 
-        mesh.omm.array.CreateAccelerationStructure((uint)ommResultSize, "OMMArray");
+        mesh.omm.array = AllocateAS((uint)ommResultSize);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc;
         buildDesc.Inputs = inputsDesc;
-        buildDesc.DestAccelerationStructureData = mesh.omm.array.GetResource()->GetGPUVirtualAddress();
-        buildDesc.ScratchAccelerationStructureData = scratchBLAS.GetResource()->GetGPUVirtualAddress();
+        buildDesc.DestAccelerationStructureData = mesh.omm.array.address;
+        buildDesc.ScratchAccelerationStructureData = scratchBLAS.GetResource()->GetGPUVirtualAddress() + scratchAt;
         buildDesc.SourceAccelerationStructureData = 0;
 
         commandBuffer.cmd->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
     }
 
-    void BuildBLAS(Mesh& mesh, uint lodIndex, Resource& blas, UINT64& scratchOffset, CommandBuffer& commandBuffer, bool allowInPlaceRebuild = false)
+    // Inside a BeginBLASBuilds / EndBLASBuilds batch. A BLAS that already has memory is rebuilt in
+    // place (stable VA, the TLAS instances keep pointing at it).
+    void BuildBLAS(Mesh& mesh, uint lodIndex, ASRange& blas, UINT64& scratchOffset, CommandBuffer& commandBuffer)
     {
+        ZoneScoped;
         if (!gpu.features.raytracing)
             return;
-        EnsureScratch();
         seedAssert(mesh.LODs[lodIndex].indexCount > 0);
 
         bool isOpaque = false;
@@ -3692,7 +3659,7 @@ struct MeshStorage
         triangles.IndexBuffer = indices.GetResource()->GetGPUVirtualAddress() + mesh.LODs[lodIndex].indexOffset * indices.stride;
         triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         triangles.IndexCount = mesh.LODs[lodIndex].indexCount;
-        triangles.Transform3x4 = meshTransforms.GetResourcePtr()->GetGPUVirtualAddress() + (UINT64)mesh.storageIndex * sizeof(BLASTransform);
+        triangles.Transform3x4 = meshTransforms.GetResource()->GetGPUVirtualAddress() + (UINT64)mesh.storageIndex * sizeof(BLASTransform);
 
         // With an OMM array linked, the RT cores resolve known-opaque/transparent micro-triangles
         // in hardware and only invoke any-hit for the unknown border ones. Geometry stays
@@ -3708,7 +3675,7 @@ struct MeshStorage
             ommLinkage.OpacityMicromapIndexBuffer.StrideInBytes = mesh.omm.indexFormat == DXGI_FORMAT_R16_UINT ? 2 : 4;
             ommLinkage.OpacityMicromapIndexFormat = mesh.omm.indexFormat;
             ommLinkage.OpacityMicromapBaseLocation = 0;
-            ommLinkage.OpacityMicromapArray = mesh.omm.array.GetResource()->GetGPUVirtualAddress();
+            ommLinkage.OpacityMicromapArray = mesh.omm.array.address;
             descriptor.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES;
             descriptor.OmmTriangles.pTriangles = &triangles;
             descriptor.OmmTriangles.pOmmLinkage = &ommLinkage;
@@ -3728,7 +3695,10 @@ struct MeshStorage
         prebuildDesc.Flags = buildFlags;
 
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-        gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&prebuildDesc, &info);
+        {
+            ZoneScopedN("PrebuildInfo");
+            gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&prebuildDesc, &info);
+        }
 
         if (info.ScratchDataSizeInBytes <= 0 || info.ResultDataMaxSizeInBytes <= 0)// || info.UpdateScratchDataSizeInBytes <= 0)
         {
@@ -3738,44 +3708,31 @@ struct MeshStorage
         UINT64 scratchSizeInBytes = ROUND_UP(info.ScratchDataSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         UINT64 resultSizeInBytes = ROUND_UP(info.ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 
-        if (scratchOffset != 0 && scratchOffset + scratchSizeInBytes > (UINT64)maxScratchSizeInBytes)
+        UINT64 scratchAt = ClaimScratch(scratchOffset, scratchSizeInBytes, commandBuffer);
         {
-            D3D12_RESOURCE_BARRIER scratchBarrier;
-            scratchBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            scratchBarrier.UAV.pResource = scratchBLAS.GetResource();
-            scratchBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            commandBuffer.cmd->ResourceBarrier(1, &scratchBarrier);
-
-            scratchOffset = 0;
-            scratchBatchesThisFrame.fetch_add(1, std::memory_order_relaxed);
+            ZoneScopedN("RecordASBuild");
+            RecordASBuild(lodIndex == 0 ? AS_BLAS : AS_BLASLow, mesh.storageIndex,
+                          scratchAt + scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes,
+                          mesh.LODs[lodIndex].indexCount / 3);
         }
 
-        RecordASBuild(lodIndex == 0 ? AS_BLAS : AS_BLASLow, mesh.storageIndex,
-                      scratchOffset + scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes,
-                      mesh.LODs[lodIndex].indexCount / 3);
-
-        if (!(allowInPlaceRebuild && blas.GetResource() != nullptr))
-            blas.CreateAccelerationStructure((uint)resultSizeInBytes, lodIndex == 0 ? "BLAS" : "BLASLow");
+        if (blas.address == 0)
+            blas = AllocateAS((uint)resultSizeInBytes);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc;
         buildDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
         buildDesc.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
         buildDesc.Inputs.NumDescs = 1;
         buildDesc.Inputs.pGeometryDescs = &descriptor;
-        buildDesc.DestAccelerationStructureData = blas.GetResource()->GetGPUVirtualAddress();
-        buildDesc.ScratchAccelerationStructureData = scratchBLAS.GetResource()->GetGPUVirtualAddress() + scratchOffset;
+        buildDesc.DestAccelerationStructureData = blas.address;
+        buildDesc.ScratchAccelerationStructureData = scratchBLAS.GetResource()->GetGPUVirtualAddress() + scratchAt;
         buildDesc.SourceAccelerationStructureData = 0;
         buildDesc.Inputs.Flags = buildFlags;
 
-        commandBuffer.cmd->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
-
-        D3D12_RESOURCE_BARRIER uavBarrier;
-        uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uavBarrier.UAV.pResource = blas.GetResource();
-        uavBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        commandBuffer.cmd->ResourceBarrier(1, &uavBarrier);
-
-        scratchOffset += scratchSizeInBytes;
+        {
+            ZoneScopedN("BuildRaytracingAccelerationStructure");
+            commandBuffer.cmd->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+        }
     }
 
     // aabbMin/aabbExtent are the override's own encode domain for its SNORM16 positions -- callers
@@ -3804,6 +3761,8 @@ struct MeshStorage
             nextMeshOffset += 1;
             EnsureBufferCapacity(meshes, meshesAllocatedCount, nextMeshOffset, sizeof(HLSL::Mesh), "meshes", commandBuffer);
 
+            EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, nextMeshOffset, sizeof(BLASTransform), "mesh transforms", commandBuffer);
+
             vertexOffset = nextVertexOffset;
             nextVertexOffset += source.vertexCount;
             EnsureBufferCapacity(vertices, verticesAllocatedCount, nextVertexOffset, sizeof(VertexPacked), "vertices", commandBuffer);
@@ -3831,18 +3790,16 @@ struct MeshStorage
         xf.m[0] = hx;  xf.m[3]  = ov.aabbMin.x + hx;
         xf.m[5] = hy;  xf.m[7]  = ov.aabbMin.y + hy;
         xf.m[10] = hz; xf.m[11] = ov.aabbMin.z + hz;
-        if (overrideIndex >= meshTransforms.Size())
-            meshTransforms.Resize(overrideIndex + 64);
-        meshTransforms[overrideIndex] = xf;
-        meshTransforms.Upload();
+        meshTransforms.UploadElements(&xf, 1, overrideIndex, commandBuffer);
+        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        meshTransforms.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
-        if (!recycled)
+        if (!recycled && gpu.features.raytracing)
         {
-            vertices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            indices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            LoadBLAS(ov, commandBuffer);
-            vertices.Transition(commandBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-            indices.Transition(commandBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            BeginBLASBuilds(commandBuffer);
+            UINT64 scratchOffset = 0;
+            LoadBLAS(ov, commandBuffer, nullptr, scratchOffset);
+            EndBLASBuilds(commandBuffer);
         }
 
         lock.unlock();

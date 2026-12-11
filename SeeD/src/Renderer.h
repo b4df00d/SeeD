@@ -242,15 +242,6 @@ struct ShaderBucketInfo
     uint meshletCount;
 };
 
-// Bindless SRV index of a material texture slot; ~0 when unset or not streamed in yet.
-static uint MaterialTextureIndex(Components::Handle<Components::Texture> handle)
-{
-    if (!handle.IsValid())
-        return ~0u;
-    Resource* texture = assetLibrary.Get<Resource>(handle.Get().id);
-    return texture ? texture->srv.offset : ~0u;
-}
-
 // Debug-UI snapshot of one bucket's state; see ShaderBucketRegistry::GetDebugStats.
 struct ShaderBucketDebugEntry
 {
@@ -574,7 +565,7 @@ struct RayTracingContext
     void On(uint2 resolution)
     {
         instancesRayTracingCount.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
-        TLAS.CreateAccelerationStructure(64 * 1024 * 1024, "TLAS");
+        EnsureTLASCapacity(1024);
 
         for (uint i = 0; i < FRAMEBUFFERING; i++)
         {
@@ -611,6 +602,35 @@ struct RayTracingContext
         rtParameters.directOnly = false;
         rtParameters.throughputThreshold = 0.0001f;
         rtParameters.probeDownsampling = 6.0f;
+    }
+
+    static constexpr D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS tlasFlags =
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+
+    static D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO TLASPrebuildInfo(uint instanceCount)
+    {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+        inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        inputs.NumDescs = instanceCount;
+        inputs.Flags = tlasFlags;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+        gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+        return info;
+    }
+
+    // Grows only: the old TLAS goes through the deferred release, frames in flight still trace it.
+    // Called before the frame's RTParameters take the TLAS descriptor.
+    void EnsureTLASCapacity(uint instanceCount)
+    {
+        uint resultBytes = (uint)ROUND_UP(TLASPrebuildInfo(instanceCount).ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+        if (TLAS.GetResource() != nullptr && TLAS.BufferSize() >= resultBytes)
+            return;
+        uint size = (uint)(resultBytes * 1.5f);
+        if (TLAS.GetResource() != nullptr)
+            IOs::Log("Growing TLAS from {:.1f} MB to {:.1f} MB", TLAS.BufferSize() / (1024.0 * 1024.0), size / (1024.0 * 1024.0));
+        TLAS.CreateAccelerationStructure(size, "TLAS");
+        TLAS.CreateAccelerationStructureView();
     }
 
     void Off()
@@ -785,18 +805,18 @@ public:
     {
         HLSL::CommonResourcesIndices commonResourcesIndices;
 
-        commonResourcesIndices.meshesHeapIndex = assetLibrary.meshStorage.meshes.srv.offset;
-        commonResourcesIndices.meshCount = assetLibrary.meshStorage.nextMeshOffset;
-        commonResourcesIndices.meshletsHeapIndex = assetLibrary.meshStorage.meshlets.srv.offset;
-        commonResourcesIndices.meshletCount = assetLibrary.meshStorage.nextMeshletOffset;
-        commonResourcesIndices.meshletVerticesHeapIndex = assetLibrary.meshStorage.meshletVertices.srv.offset;
-        commonResourcesIndices.meshletVertexCount = assetLibrary.meshStorage.nextMeshletVertexOffset;
-        commonResourcesIndices.meshletTrianglesHeapIndex = assetLibrary.meshStorage.meshletTriangles.srv.offset;
-        commonResourcesIndices.meshletTriangleCount = assetLibrary.meshStorage.nextMeshletTriangleOffset;
-        commonResourcesIndices.verticesHeapIndex = assetLibrary.meshStorage.vertices.srv.offset;
-        commonResourcesIndices.vertexCount = assetLibrary.meshStorage.nextVertexOffset;
-        commonResourcesIndices.indicesHeapIndex = assetLibrary.meshStorage.indices.srv.offset;
-        commonResourcesIndices.indexCount = assetLibrary.meshStorage.nextIndexOffset;
+        commonResourcesIndices.meshesHeapIndex = assetLibrary.meshLoader.storage.meshes.srv.offset;
+        commonResourcesIndices.meshCount = assetLibrary.meshLoader.storage.nextMeshOffset;
+        commonResourcesIndices.meshletsHeapIndex = assetLibrary.meshLoader.storage.meshlets.srv.offset;
+        commonResourcesIndices.meshletCount = assetLibrary.meshLoader.storage.nextMeshletOffset;
+        commonResourcesIndices.meshletVerticesHeapIndex = assetLibrary.meshLoader.storage.meshletVertices.srv.offset;
+        commonResourcesIndices.meshletVertexCount = assetLibrary.meshLoader.storage.nextMeshletVertexOffset;
+        commonResourcesIndices.meshletTrianglesHeapIndex = assetLibrary.meshLoader.storage.meshletTriangles.srv.offset;
+        commonResourcesIndices.meshletTriangleCount = assetLibrary.meshLoader.storage.nextMeshletTriangleOffset;
+        commonResourcesIndices.verticesHeapIndex = assetLibrary.meshLoader.storage.vertices.srv.offset;
+        commonResourcesIndices.vertexCount = assetLibrary.meshLoader.storage.nextVertexOffset;
+        commonResourcesIndices.indicesHeapIndex = assetLibrary.meshLoader.storage.indices.srv.offset;
+        commonResourcesIndices.indexCount = assetLibrary.meshLoader.storage.nextIndexOffset;
         commonResourcesIndices.camerasHeapIndex = viewWorld.cameras->gpuData.srv.offset;
         commonResourcesIndices.cameraCount = viewWorld.cameras->Size();
         commonResourcesIndices.lightsHeapIndex = viewWorld.lights->gpuData.srv.offset;
@@ -1292,47 +1312,17 @@ public:
             return;
         }
 
-        bool allowUpdate = true;
-
-        //CPU stuff ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-
-        // The generated AS can support iterative updates. This may change the final
-        // size of the AS as well as the temporary memory requirements, and hence has
-        // to be set before the actual build
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags = allowUpdate ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE
-            : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
-        flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-
-        // Describe the work being requested, in this case the construction of a
-        // (possibly dynamic) top-level hierarchy, with the given instance descriptors
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS prebuildDesc = {};
-        prebuildDesc.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        prebuildDesc.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        prebuildDesc.NumDescs = instanceCount;
-        prebuildDesc.Flags = flags;
-
-        // This structure is used to hold the sizes of the required scratch memory and
-        // resulting AS
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-
-        // Building the acceleration structure (AS) requires some scratch space, as
-        // well as space to store the resulting structure This function computes a
-        // conservative estimate of the memory requirements for both, based on the
-        // number of bottom-level instances.
-        gpu.device->GetRaytracingAccelerationStructurePrebuildInfo(&prebuildDesc, &info);
-
-        // Buffer sizes need to be 256-byte-aligned
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags = RayTracingContext::tlasFlags;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = RayTracingContext::TLASPrebuildInfo(instanceCount);
         uint scratchSizeInBytes = ROUND_UP(info.ScratchDataSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         uint resultSizeInBytes = ROUND_UP(info.ResultDataMaxSizeInBytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
         // this build borrows MeshStorage's scratchBLAS at offset 0, like the BLAS ones
-        assetLibrary.meshStorage.EnsureScratch();
+        assetLibrary.meshLoader.storage.EnsureScratch();
         if (tlasSlot == UINT32_MAX)
-            tlasSlot = assetLibrary.meshStorage.NextTLASSlot();
-        assetLibrary.meshStorage.RecordASBuild(MeshStorage::AS_TLAS, tlasSlot, scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes, instanceCount);
-        // The instance descriptors are stored as-is in GPU memory, so we can deduce
-        // the required size from the instance count
-        uint descriptorsSizeInBytes = ROUND_UP(sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * instanceCount, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-
+            tlasSlot = assetLibrary.meshLoader.storage.NextTLASSlot();
+        assetLibrary.meshLoader.storage.RecordASBuild(MeshStorage::AS_TLAS, tlasSlot, scratchSizeInBytes, scratchSizeInBytes, resultSizeInBytes, instanceCount);
+        // grown by the view setup (View::UploadAndSetup), before this frame's BVH index was taken
+        seedAssert(view->raytracingContext.TLAS.BufferSize() >= resultSizeInBytes);
 
         //GPU stuff ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -1348,9 +1338,6 @@ public:
             flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
         }
 
-        //seedAssert(view->raytracingContext.instancesRayTracing.Size() == instanceCount);
-        seedAssert(view->raytracingContext.TLAS.GetResource()->GetDesc().Width >= descriptorsSizeInBytes);
-
         // Create a descriptor of the requested builder work, to generate a top-level
         // AS from the input parameters
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
@@ -1359,7 +1346,7 @@ public:
         buildDesc.Inputs.InstanceDescs = view->raytracingContext.instancesRayTracing.GetResourcePtr()->GetGPUVirtualAddress();
         buildDesc.Inputs.NumDescs = instanceCount;
         buildDesc.DestAccelerationStructureData = view->raytracingContext.TLAS.GetResource()->GetGPUVirtualAddress();
-        buildDesc.ScratchAccelerationStructureData = assetLibrary.meshStorage.scratchBLAS.GetResource()->GetGPUVirtualAddress();
+        buildDesc.ScratchAccelerationStructureData = assetLibrary.meshLoader.storage.scratchBLAS.GetResource()->GetGPUVirtualAddress();
         buildDesc.SourceAccelerationStructureData = pSourceAS;
         buildDesc.Inputs.Flags = flags;
 
@@ -1815,10 +1802,9 @@ public:
 
             // one GPU Trace sub-range per bucket, named after its shader variation (e.g. "mesh.hlsl|DefaultG")
             std::string bucketName = "bucket" + std::to_string(bucketIndex);
-            auto asset = assetLibrary.map.find(bucket.shaderAssetId);
-            if (asset != assetLibrary.map.end())
+            if (AssetCatalog::Asset* asset = assetLibrary.Find(bucket.shaderAssetId))
             {
-                std::string path = asset->second.path.c_str();
+                std::string path = asset->path.c_str();
                 bucketName = path.substr(path.find_last_of("\\/") + 1);
             }
             GPUMarker marker(commandBuffer.Get(), bucketName.c_str());
@@ -2512,8 +2498,8 @@ public:
                 Mesh* sourceMesh = assetLibrary.Get<Mesh>(sourceMeshCmp.id);
                 if (sourceMesh == nullptr)
                     continue;
-                auto overrideIt = assetLibrary.meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
-                if (overrideIt == assetLibrary.meshStorage.allMeshes.end())
+                auto overrideIt = assetLibrary.meshLoader.storage.allMeshes.find(overrideCmp.overrideMeshIndex);
+                if (overrideIt == assetLibrary.meshLoader.storage.allMeshes.end())
                     continue;
                 Mesh& overrideMesh = overrideIt->second;
 
@@ -2524,7 +2510,7 @@ public:
                     bake = assetLibrary.Get<Shader>(bakeShader.Get().id, true);
 
                 HLSL::TerrainBakeParameters params;
-                params.verticesUAVIndex = assetLibrary.meshStorage.vertices.uav.offset;
+                params.verticesUAVIndex = assetLibrary.meshLoader.storage.vertices.uav.offset;
                 params.heightmapIndex = ctxIt->second.heightmapSRV;
                 params.sourceVertexOffset = sourceMesh->vertexOffset;
                 params.outputVertexOffset = overrideMesh.vertexOffset;
@@ -2546,36 +2532,33 @@ public:
                 params.nodeWorldPosScaleXZ = float4(tr.position, nodeScaleXZ);
                 params.heightmapBlurRadius = terrainCmp.heightmapBlurRadius;
 
-                assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                assetLibrary.meshLoader.storage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 commandBuffer->SetCompute(*bake, commonResourcesIndicesAddress, viewContextAddress, 0, constantBuffer.PushConstantBuffer(&params));
                 commandBuffer->cmd->Dispatch(bake->DispatchX(sourceMesh->vertexCount), 1, 1);
-                assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+                assetLibrary.meshLoader.storage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
                 overrideCmp.dirty = 0;
                 justBaked.push_back(&overrideMesh);
             }
         }
 
-        // Same-frame BLAS rebuild for everything just baked, IN PLACE (stable VA -- see BuildBLAS's
-        // allowInPlaceRebuild). This pass runs on the compute queue, ahead of the TLAS build on that
-        // same queue, so the TLAS built this frame already reflects the fresh geometry -- and sharing
+        // Same-frame BLAS rebuild for everything just baked, IN PLACE (stable VA -- see BuildBLAS).
+        // This pass runs on the compute queue, ahead of the TLAS build on that same queue, so the TLAS built this frame already reflects the fresh geometry -- and sharing
         // MeshStorage's scratchBLAS with it (both from offset 0) is safe for the same reason. The
         // raster side gets there through culling, which waits on the last compute pass of the frame.
         if (!justBaked.empty())
         {
-            assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            assetLibrary.meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             // One batch as long as the scratch buffer holds : BuildBLAS splits it into several
             // GPU-serialized batches by itself when it runs out of room.
+            assetLibrary.meshLoader.storage.BeginBLASBuilds(commandBuffer.Get());
             UINT64 scratchOffset = 0;
             for (Mesh* m : justBaked)
             {
-                assetLibrary.meshStorage.BuildBLAS(*m, m->rtHighLod, m->BLAS, scratchOffset, commandBuffer.Get(), true);
+                assetLibrary.meshLoader.storage.BuildBLAS(*m, m->rtHighLod, m->BLAS, scratchOffset, commandBuffer.Get());
                 if (m->lodCount > 1) // terrain grids are single-LOD today, but stay correct if that changes
-                    assetLibrary.meshStorage.BuildBLAS(*m, m->lodCount - 1, m->BLASLow, scratchOffset, commandBuffer.Get(), true);
+                    assetLibrary.meshLoader.storage.BuildBLAS(*m, m->lodCount - 1, m->BLASLow, scratchOffset, commandBuffer.Get());
             }
-            assetLibrary.meshStorage.vertices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-            assetLibrary.meshStorage.indices.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+            assetLibrary.meshLoader.storage.EndBLASBuilds(commandBuffer.Get());
         }
 
         Close();
@@ -3706,8 +3689,11 @@ public:
                     Components::Mesh& meshCmp = instanceCmp.mesh.Get();
                     Components::Shader& shaderCmp = materialCmp.shader.Get();
 
-                    Mesh* mesh = assetLibrary.Get<Mesh>(meshCmp.id);
-                    if (!mesh)
+                    World::Entity meshEnt = instanceCmp.mesh;
+                    int meshPriority = meshEnt.Has<Components::AssetPriority>() ? meshEnt.Get<Components::AssetPriority>().value : 0;
+                    Mesh* mesh = assetLibrary.Get<Mesh>(meshCmp.id, false, meshPriority);
+                    Shader* shader = mesh ? assetLibrary.Get<Shader>(shaderCmp.id) : nullptr;
+                    if (!shader)
                         continue;
 
                     // Terrain node displacement baking (MeshStorage::CreateMeshOverride): an
@@ -3720,14 +3706,10 @@ public:
                     if (ent.Has<Components::MeshOverride>())
                     {
                         auto& overrideCmp = ent.Get<Components::MeshOverride>();
-                        auto overrideIt = assetLibrary.meshStorage.allMeshes.find(overrideCmp.overrideMeshIndex);
-                        if (overrideIt != assetLibrary.meshStorage.allMeshes.end())
+                        auto overrideIt = assetLibrary.meshLoader.storage.allMeshes.find(overrideCmp.overrideMeshIndex);
+                        if (overrideIt != assetLibrary.meshLoader.storage.allMeshes.end())
                             effectiveMesh = &overrideIt->second;
                     }
-
-                    Shader* shader = assetLibrary.Get<Shader>(shaderCmp.id);
-                    if (!shader)
-                        continue;
 
                     // Captured before the flag is set below: true only the frame this instance
                     // actually transitions from not-loaded to loaded (not on a later dirty-refresh
@@ -3765,9 +3747,9 @@ public:
                         instance.rtFlags |= HLSL::RTInstanceFlagDisableOMMs;
                     if (meshCmp.noRayTracing)
                         instance.rtFlags |= HLSL::RTInstanceFlagNoRayTracing;
-                    instance.rayTracingBLAS = effectiveMesh->BLAS.GetResource() ? effectiveMesh->BLAS.GetResource()->GetGPUVirtualAddress() : 0; // no BLAS on a non-RT GPU
+                    instance.rayTracingBLAS = effectiveMesh->BLAS.address; // no BLAS on a non-RT GPU
                     // single-LOD meshes have no low BLAS: alias the high one so culling.hlsl can select blindly
-                    instance.rayTracingBLASLow = effectiveMesh->BLASLow.GetResource() ? effectiveMesh->BLASLow.GetResource()->GetGPUVirtualAddress() : instance.rayTracingBLAS;
+                    instance.rayTracingBLASLow = effectiveMesh->BLASLow.address != 0 ? effectiveMesh->BLASLow.address : instance.rayTracingBLAS;
 
                     viewWorld.instances.AddOrUpdate(ent, instance);
                     localMeshletCount += effectiveMesh->LODs[0].meshletCount;
@@ -3857,6 +3839,7 @@ public:
                             Components::Shader& shaderCmp = materialCmp.shader.Get();
                             if (shaderCmp.path[0] != 0)
                                 assetLibrary.AddIfMissing(shaderCmp.path, shaderCmp.id);
+                            assetLibrary.Get<Shader>(shaderCmp.id); // streams it in with the meshes, not after them (UpdateInstances asks only once a mesh is in)
                             material.shaderIndex = frameWorld.shaderBucketRegistry.GetOrRegister(shaderCmp.id, materialCmp.doubleSided);
                         }
                         // OpenPBR (one field per spec parameter) -> the GPU packing of structs.hlsl, unpacked by openpbr.hlsli's ResolveOpenPBR
@@ -3881,11 +3864,21 @@ public:
                                 | (materialCmp.geometryThinWalled ? HLSL::MaterialFlagThinWalled : 0u);
                         material.hazeLayer = materialCmp.hazeLayer;
 
-                        material.baseColorTexture = MaterialTextureIndex(materialCmp.baseColorTexture);
-                        material.specularRoughnessTexture = MaterialTextureIndex(materialCmp.specularRoughnessTexture);
-                        material.baseMetalnessTexture = MaterialTextureIndex(materialCmp.baseMetalnessTexture);
-                        material.normalTexture = MaterialTextureIndex(materialCmp.normalTexture);
-                        material.emissionTexture = MaterialTextureIndex(materialCmp.emissionTexture);
+                        // bindless SRV index of a texture slot; ~0 when unset or not streamed in yet
+                        auto textureIndex = [](Components::Handle<Components::Texture> handle) -> uint
+                        {
+                            if (!handle.IsValid())
+                                return ~0u;
+                            World::Entity ent = handle;
+                            int priority = ent.Has<Components::AssetPriority>() ? ent.Get<Components::AssetPriority>().value : 0;
+                            Resource* texture = assetLibrary.Get<Resource>(handle.Get().id, false, priority);
+                            return texture ? texture->srv.offset : ~0u;
+                        };
+                        material.baseColorTexture = textureIndex(materialCmp.baseColorTexture);
+                        material.specularRoughnessTexture = textureIndex(materialCmp.specularRoughnessTexture);
+                        material.baseMetalnessTexture = textureIndex(materialCmp.baseMetalnessTexture);
+                        material.normalTexture = textureIndex(materialCmp.normalTexture);
+                        material.emissionTexture = textureIndex(materialCmp.emissionTexture);
                     }
                     frameWorld.materials.AddOrUpdate(World::Entity(queryResult[i + subQuery].Get<Components::Entity>()), material);
                 }
@@ -4300,7 +4293,10 @@ public:
                 this->viewContext.meshletsCounter.Resize((uint)this->viewWorld.shaderBuckets.size());
                 this->viewContext.meshDispatchArgs.Resize((uint)this->viewWorld.shaderBuckets.size());
                 if (!this->albedoFallback)
+                {
                     this->raytracingContext.instancesRayTracing.Resize(this->viewWorld.instances.Size());
+                    this->raytracingContext.EnsureTLASCapacity(this->viewWorld.instances.Size());
+                }
 
                 Physics& physics = world.GetSystem<Physics>();
                 this->editorContext.cpuDebugVertices.Clear();
@@ -4441,10 +4437,14 @@ public:
         SUBTASKRENDERER(PresentFrame);
 
         SUBTASKRENDERER(ApplyPendingQualityChange);
+        tf::Task streamAssets = flow.emplace([]() { assetLibrary.StreamAssets(); }).name("StreamAssets");
 
         BeginFrame.precede(mainViewTask, editorViewTask);
         ExecuteFrame.succeed(mainViewTask, editorViewTask);
         ExecuteFrame.precede(Cleanup);
+        // streamed assets go in once the frame is submitted, in the time the CPU waits for the GPU
+        streamAssets.succeed(ExecuteFrame);
+        streamAssets.precede(WaitFrame);
         // the GPU has the whole frame: systems that only need the CPU use the wait (physics step)
         world.ScheduleAfterRender(flow, ExecuteFrame);
         Cleanup.precede(WaitFrame);
@@ -4477,9 +4477,10 @@ public:
     {
         ZoneScoped;
         Resource::ReleaseResources();
-        // Recycle pooled upload buffers on the same schedule as the deferred frees above.
-        gpu.uploadBufferPool.Recycle(gpu.frameNumber);
-        assetLibrary.meshStorage.EndFrameScratchStats();
+        // Recycle pooled upload buffers on the same schedule as the deferred frees above: up to the
+        // frame WaitFrame already waited for (frameNumber - 2), not the one the GPU may still run.
+        gpu.uploadBufferPool.Recycle(gpu.frameNumber - 1);
+        assetLibrary.meshLoader.storage.EndFrameScratchStats();
     }
 
     void WaitFrame()
@@ -4490,6 +4491,7 @@ public:
         // end-of-frame join)
         uint previous = gpu.frameIndex ? 0 : 1;
         endOfLastFrame->Get(previous).WaitCPU(10000);
+        assetLibrary.commitCommandBuffer.Get(previous).WaitCPU(10000); // submitted after it
     }
 
     void Flush()
@@ -4692,8 +4694,8 @@ public:
                 ImGui::Text("%u", s.bucketIndex);
 
                 ImGui::TableNextColumn();
-                if (assetLibrary.map.contains(s.shaderAssetId))
-                    ImGui::TextUnformatted(assetLibrary.map[s.shaderAssetId].path.c_str());
+                if (AssetCatalog::Asset* asset = assetLibrary.Find(s.shaderAssetId))
+                    ImGui::TextUnformatted(asset->path.c_str());
                 else
                     ImGui::TextDisabled("<unknown %llu>", (unsigned long long)s.shaderAssetId.hash);
 

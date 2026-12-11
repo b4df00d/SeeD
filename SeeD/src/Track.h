@@ -2905,7 +2905,6 @@ namespace Systems
                     {
                         auto& inst = e.Get<Components::Instance>();
                         inst.mesh = Components::Handle<Components::Mesh>{ meshEnt };
-                        inst.meshRT = Components::Handle<Components::Mesh>{ entityInvalid };
                         inst.material = material;
                         inst.boundingSphereOverride = float4(0.0f, 0.0f, 0.0f, 0.0f);
                         e.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;

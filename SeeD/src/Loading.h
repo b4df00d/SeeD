@@ -5,13 +5,12 @@
 // after them, adds the loading and owns the loaders and the loaded objects.
 struct AssetCatalog
 {
-    std::shared_mutex lock;
-
     enum class AssetType
     {
         mesh,
         shader,
-        texture
+        texture,
+        count
     };
     struct Asset
     {
@@ -19,19 +18,47 @@ struct AssetCatalog
         String originalFilePath;
         AssetType type;
         uint storageIndex = ~0u;        // where the loaded object lives in its store; ~0u = not loaded
-        uint lastGetFrameCount = 0;
+        uint lastGetFrame = 0;          // gpu.frameNumber of its last Get
+        std::atomic<bool> queued = false;   // waiting in AssetLibrary::queue, or being loaded
         bool Resident() const { return storageIndex != ~0u; }
+
+        Asset() = default;
+        Asset(const Asset& other)
+            : path(other.path), originalFilePath(other.originalFilePath), type(other.type),
+              storageIndex(other.storageIndex), lastGetFrame(other.lastGetFrame), queued(other.queued.load()) {}
     };
+    // Every frame thread looks assets up for every instance still streaming in: one lock for all of
+    // them would make the threads wait on each other, so the assets are split by id into shards.
+    struct Shard
+    {
+        std::shared_mutex lock;
+        std::unordered_map<assetID, Asset> map;
+    };
+    static constexpr uint shardCount = 64;
+    Shard shards[shardCount];
+    Shard& ShardOf(assetID id) { return shards[id.hash % shardCount]; }
+
+    // f(id, asset) for every known asset, one shard locked at a time.
+    template<typename F>
+    void ForEachAsset(F&& f)
+    {
+        for (Shard& shard : shards)
+        {
+            std::shared_lock<std::shared_mutex> lk(shard.lock);
+            for (auto& [id, asset] : shard.map)
+                f(id, asset);
+        }
+    }
+
+    std::mutex aliveLock;
+    std::vector<assetID> assetsAlive;   // loaded assets (aliveLock)
     String assetsPath;
-    std::unordered_map<assetID, Asset> map;
-    std::vector<assetID> assetsAlive;
     String importPath;
     std::unordered_map<assetID, String> allAssetsInImportPath;
     String allAssetsIndexedPath;        // importPath the index above was built from (for diagnostics)
 
-    AssetType GetType(assetID id)
+    static AssetType TypeOf(const String& path)
     {
-        String path = GetPath(id);
         int extentionStart = (uint)path.find_last_of('.') + 1;
         String extenstion = path.substr(extentionStart);
         AssetType type;
@@ -47,11 +74,12 @@ struct AssetCatalog
         ZoneScoped;
         if(id.hash == 0)
             id.hash = std::hash<std::string>{}(path);
-        lock.lock();
-        map[id].path = path;
-        map[id].originalFilePath = originalFilePath;
-        map[id].type = GetType(id);
-        lock.unlock();
+        Shard& shard = ShardOf(id);
+        std::unique_lock<std::shared_mutex> lk(shard.lock);
+        Asset& asset = shard.map[id];
+        asset.path = path;
+        asset.originalFilePath = originalFilePath;
+        asset.type = TypeOf(path);
         return id;
     }
 
@@ -61,12 +89,7 @@ struct AssetCatalog
     {
         if (id.hash == 0)
             id.hash = std::hash<std::string_view>{}(path);
-        bool known;
-        {
-            std::shared_lock<std::shared_mutex> lk(lock);
-            known = map.contains(id);
-        }
-        if (!known)
+        if (Find(id) == nullptr)
             Add(path, path, id);
         return id;
     }
@@ -77,13 +100,13 @@ struct AssetCatalog
     // editor re-import.
     void DropResident(assetID id)
     {
-        std::unique_lock<std::shared_mutex> lk(lock);
-        auto it = map.find(id);
-        if (it == map.end() || !it->second.Resident())
+        Asset* asset = Find(id);
+        if (asset == nullptr || !asset->Resident())
             return;
-        seedAssert(it->second.type == AssetType::mesh);
-        it->second.storageIndex = ~0u;
-        it->second.lastGetFrameCount = 0;
+        seedAssert(asset->type == AssetType::mesh);
+        asset->storageIndex = ~0u;
+        asset->lastGetFrame = gpu.frameNumber;
+        std::lock_guard<std::mutex> guard(aliveLock);
         assetsAlive.erase(std::remove(assetsAlive.begin(), assetsAlive.end(), id), assetsAlive.end());
     }
 
@@ -93,28 +116,43 @@ struct AssetCatalog
         return Add(path, path);
     }
 
-    String GetPath(assetID id)
+    // Any thread. The pointer stays valid: assets are never erased while the engine runs.
+    Asset* Find(assetID id)
     {
-        seedAssert(map.contains(id));
-        return map[id].path;
+        Shard& shard = ShardOf(id);
+        std::shared_lock<std::shared_mutex> lk(shard.lock);
+        auto it = shard.map.find(id);
+        return it == shard.map.end() ? nullptr : &it->second;
     }
 
-    bool ProbeCache(assetID id)
+    String GetPath(assetID id)
     {
+        Asset* asset = Find(id);
+        seedAssert(asset != nullptr);
+        return asset->path;
+    }
+
+    // The asset, known already or found in the cache folder; nullptr if neither.
+    Asset* FindOrProbeCache(assetID id)
+    {
+        if (Asset* asset = Find(id))
+            return asset;
         String base = std::format("{}{}", assetsPath.c_str(), id.hash);
         String path;
         AssetType type;
         if (std::filesystem::exists((std::string)(base + ".mesh"))) { path = base + ".mesh"; type = AssetType::mesh; }
         else if (std::filesystem::exists((std::string)(base + ".tex"))) { path = base + ".tex"; type = AssetType::texture; }
-        else return false;
+        else return nullptr;
 
-        lock.lock();
-        map[id].path = path;
-        map[id].type = type;
-        map[id].originalFilePath = "";
-        map[id].storageIndex = ~0u;
-        lock.unlock();
-        return true;
+        Shard& shard = ShardOf(id);
+        std::unique_lock<std::shared_mutex> lk(shard.lock);
+        auto [it, added] = shard.map.try_emplace(id);
+        if (added)
+        {
+            it->second.path = path;
+            it->second.type = type;
+        }
+        return &it->second;
     }
 
     String FindInImportPath(String name)
@@ -197,11 +235,88 @@ inline bool LoadImageFromDisk(String path, DirectX::ScratchImage& imageOut, Dire
     return SUCCEEDED(hr);
 }
 
-class TextureLoader
+// Brings one asset type in, in three steps that run in different places:
+// - Prepare: a loading worker, any thread. Storage reads, decoding, compiling, CPU-side layout, GPU
+//   resource creation (the D3D12 device and D3D12MA are free-threaded). May start GPU-side work.
+// - Ready: the sync point; true once the GPU-side work Prepare started is done. Never blocks.
+// - Commit: the sync point, one thread, with no frame recording against the storage: claims storage
+//   and records copies / builds in `cb`. It must not touch the ECS (physics systems may still run).
+// The loader owns its loaded objects; AssetLibrary only knows assets by storage index.
+class AssetLoader
+{
+public:
+    struct Prepared
+    {
+        uint storageIndex = ~0u;    // the asset's storage index when it was dispatched (a reload keeps it)
+        virtual ~Prepared() = default;
+    };
+    int typePriority = 0;           // queued assets of a higher typePriority stream first, whatever their own priority
+    virtual ~AssetLoader() = default;
+    // nullptr: failed, and queued again by the asset's next Get.
+    virtual std::unique_ptr<Prepared> Prepare(const AssetCatalog::Asset& asset) = 0;
+    virtual bool Ready(Prepared&) { return true; }
+    // A storage index per item; ~0u when the item can't be loaded (a shader that didn't compile).
+    virtual std::vector<uint> Commit(std::vector<Prepared*>& batch, CommandBuffer& cb) = 0;
+    virtual void* Loaded(uint storageIndex) = 0;
+    // Unused for a while: false if this type can't free it.
+    virtual bool Evict(uint storageIndex) { return false; }
+    // Its source changed since it was loaded (shader hot reload).
+    virtual bool NeedReload(uint storageIndex) { return false; }
+    // End of frame: frees what only finished GPU frames used.
+    virtual void EndFrame() {}
+};
+
+class TextureLoader : public AssetLoader
 {
 public:
     AssetCatalog& catalog;
     explicit TextureLoader(AssetCatalog& catalog) : catalog(catalog) {}
+
+    AssetStore<Resource> store;
+    ID3D12Fence* fence = nullptr;               // DirectStorage signals it once a texture is written
+    std::atomic<UINT64> fenceValue = 0;
+
+    struct PreparedTexture : Prepared
+    {
+        Resource texture;
+        IDStorageFile* file = nullptr;          // open until DirectStorage has read it
+        UINT64 written = 0;                     // fence value once DirectStorage wrote it
+        ~PreparedTexture() { if (file) file->Release(); }
+    };
+
+    std::unique_ptr<Prepared> Prepare(const AssetCatalog::Asset& asset) override
+    {
+        auto prepared = std::make_unique<PreparedTexture>();
+        prepared->texture = Read(asset.path, asset.originalFilePath, prepared->file, prepared->written);
+        if (prepared->texture.allocation == nullptr)
+            return nullptr;
+        return prepared;
+    }
+
+    bool Ready(Prepared& prepared) override
+    {
+        return fence->GetCompletedValue() >= ((PreparedTexture&)prepared).written;
+    }
+
+    std::vector<uint> Commit(std::vector<Prepared*>& batch, CommandBuffer&) override
+    {
+        std::vector<uint> indices;
+        for (Prepared* prepared : batch)
+        {
+            uint index;
+            store.Claim(index) = std::move(((PreparedTexture*)prepared)->texture);
+            indices.push_back(index);
+        }
+        return indices;
+    }
+
+    void* Loaded(uint storageIndex) override { return store.Find(storageIndex); }
+
+    bool Evict(uint storageIndex) override
+    {
+        store.Release(storageIndex);
+        return true;
+    }
 
     IWICImagingFactory* wicFactory = NULL;
     IDStorageFactory* factory;
@@ -238,18 +353,23 @@ public:
         queueDesc.Device = gpu.device;
 
         hr = factory->CreateQueue(&queueDesc, IID_PPV_ARGS(&queue));
+        gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
     }
 
     void Off()
     {
 		ZoneScoped;
+        store.Clear();
+        fence->Release();
         wicFactory->Release();
         queue->Release();
         compression->Release();
         factory->Release();
     }
 
-    Resource Read(String path, String name)
+    // Creates the texture and queues its DirectStorage read; `written` is the fence value the
+    // texture is complete at.
+    Resource Read(String path, String name, IDStorageFile*& fileHandle, UINT64& written)
     {
         ZoneScoped;
         Resource resource = {};
@@ -275,7 +395,6 @@ public:
         if (resource.allocation == nullptr)
             return resource;
 
-        IDStorageFile* fileHandle = nullptr;
         factory->OpenFile(path.ToWString().c_str(), IID_PPV_ARGS(&fileHandle));
 
         DSTORAGE_REQUEST req = {};
@@ -293,9 +412,13 @@ public:
         req.CancellationTag = 0;
         req.Name = (char*)path.c_str();
 
-        queue->EnqueueRequest(&req);
-        queue->Submit();
-
+        {
+            ZoneScopedN("DirectStorageSubmit");
+            queue->EnqueueRequest(&req);
+            written = ++fenceValue;
+            queue->EnqueueSignal(fence, written);
+            queue->Submit();
+        }
         return resource;
     }
 
@@ -725,11 +848,45 @@ public:
     }
 };
 
-class MeshLoader
+class MeshLoader : public AssetLoader
 {
 public:
     AssetCatalog& catalog;
     explicit MeshLoader(AssetCatalog& catalog) : catalog(catalog) {}
+
+    MeshStorage storage;                // GPU geometry pools + BLAS; Mesh entries by storage index
+
+    struct PreparedEntry : Prepared
+    {
+        MeshStorage::PreparedMesh mesh;
+    };
+
+    std::unique_ptr<Prepared> Prepare(const AssetCatalog::Asset& asset) override
+    {
+        ZoneScoped;
+        auto prepared = std::make_unique<PreparedEntry>();
+        MeshStorage::PreparedMesh& mesh = prepared->mesh;
+        mesh.data = Read(asset.path);
+        if (mesh.data.vertices.size() == 0 || mesh.data.LODs.size() == 0)
+            return nullptr;
+        mesh.hasOMM = ReadOMM(asset.path, mesh.omm);
+        MeshStorage::Prepare(mesh);
+        return prepared;
+    }
+
+    std::vector<uint> Commit(std::vector<Prepared*>& batch, CommandBuffer& cb) override
+    {
+        std::vector<MeshStorage::PreparedMesh*> meshes;
+        for (Prepared* prepared : batch)
+            meshes.push_back(&((PreparedEntry*)prepared)->mesh);
+        return storage.Commit(meshes, cb);
+    }
+
+    void* Loaded(uint storageIndex) override
+    {
+        auto it = storage.allMeshes.find(storageIndex);
+        return it == storage.allMeshes.end() ? nullptr : &it->second;
+    }
 
 
     struct MeshOriginal
@@ -742,17 +899,19 @@ public:
 	void On()
 	{
 		ZoneScoped;
+        storage.On();
 	}
 
 	void Off()
 	{
 		ZoneScoped;
+        storage.Off();
 	}
 
     static const uint32_t MeshFileMagic = 0x4853454D;   // 'MESH'
     static const uint32_t MeshFileVersion = 3;          // 2 : AABB + GPU-packed vertices, 3 : meshlet normal cone
 
-    MeshData Read(String path)
+    static MeshData Read(String path)
     {
 		ZoneScoped;
         MeshData mesh;
@@ -1382,7 +1541,7 @@ public:
             return;
         }
         assetID meshId = instanceCmp.mesh.Get().id;
-        if (!catalog.map.contains(meshId))
+        if (catalog.Find(meshId) == nullptr)
         {
             IOs::Log("bake OMM: mesh is not in the asset library");
             return;
@@ -1656,27 +1815,116 @@ struct ShaderStatsCollector
 ShaderStatsCollector shaderStats;
 thread_local ShaderStatsCollector::Pass* ShaderStatsCollector::current = nullptr;
 
-class ShaderLoader
+class ShaderLoader : public AssetLoader
 {
 public :
-    IDxcUtils* DxcUtils{};
-    IDxcCompiler3* DxcCompiler{};
+    ShaderLoader() { typePriority = 1; }
+
+    // One DXC per thread: a DXC object must not be used from two threads at once, and shaders
+    // compile on the loading workers and, for an immediate Get, on the frame workers.
+    struct Dxc
+    {
+        IDxcUtils* utils = nullptr;
+        IDxcCompiler3* compiler = nullptr;
+        Dxc()
+        {
+            DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils));
+            DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler));
+        }
+        ~Dxc()
+        {
+            if (utils) utils->Release();
+            if (compiler) compiler->Release();
+        }
+    };
+    static Dxc& ThreadDxc()
+    {
+        thread_local Dxc dxc;
+        return dxc;
+    }
+
+    AssetStore<Shader> store;
+    // Replaced by a reload: kept until the GPU frames that may use them are done.
+    std::vector<std::pair<uint, Shader>> retired;
+
+    struct PreparedShader : Prepared
+    {
+        Shader shader;
+        bool compiled = false;
+        bool committed = false;     // Shader moves copy its raw pointers: only the committed one owns them
+        ~PreparedShader() { if (!committed) shader.Release(); }
+    };
+
+    // asset path: "file|shader name"
+    std::unique_ptr<Prepared> Prepare(const AssetCatalog::Asset& asset) override
+    {
+        auto prepared = std::make_unique<PreparedShader>();
+        auto tokens = String(asset.path).Split("|");
+        prepared->compiled = Load(prepared->shader, tokens[0], tokens[1]);
+        return prepared;
+    }
+
+    // A reload goes into the shader's own slot, so every Shader& handed out stays valid. A failed
+    // compile keeps the last good shader, with the edited file's timestamps so it isn't recompiled
+    // until the source changes again.
+    std::vector<uint> Commit(std::vector<Prepared*>& batch, CommandBuffer&) override
+    {
+        std::vector<uint> indices;
+        for (Prepared* item : batch)
+        {
+            PreparedShader& prepared = *(PreparedShader*)item;
+            Shader* live = store.Find(prepared.storageIndex);
+            if (!prepared.compiled)
+            {
+                if (live != nullptr)
+                    live->creationTime = prepared.shader.creationTime;
+                indices.push_back(live != nullptr ? prepared.storageIndex : ~0u);
+                continue;
+            }
+            uint index = prepared.storageIndex;
+            if (live == nullptr)
+                live = &store.Claim(index);
+            else
+                retired.emplace_back(gpu.frameNumber, std::move(*live));
+            *live = std::move(prepared.shader);
+            prepared.committed = true;
+            indices.push_back(index);
+        }
+        return indices;
+    }
+
+    void* Loaded(uint storageIndex) override { return store.Find(storageIndex); }
+
+    bool NeedReload(uint storageIndex) override
+    {
+        Shader* shader = store.Find(storageIndex);
+        return shader != nullptr && shader->NeedReload();
+    }
+
+    void EndFrame() override
+    {
+        for (int i = (int)retired.size() - 1; i >= 0; i--)
+        {
+            if (gpu.frameNumber - retired[i].first <= FRAMEBUFFERING)
+                continue;
+            retired[i].second.Release();
+            retired[i] = std::move(retired.back());
+            retired.pop_back();
+        }
+    }
 
     void On()
     {
         ZoneScoped;
-        HRESULT hr;
-        hr = DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&DxcUtils));
-        if (FAILED(hr)) GPU::PrintDeviceRemovedReason(hr);
-        hr = DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&DxcCompiler));
-        if (FAILED(hr)) GPU::PrintDeviceRemovedReason(hr);
     }
 
 	void Off()
 	{
 		ZoneScoped;
-		DxcUtils->Release();
-		DxcCompiler->Release();
+        for (auto& item : retired)
+            item.second.Release();
+        retired.clear();
+        store.Clear();
 	}
 
     D3D12_SHADER_BYTECODE Compile(String file, String entry, String type, Shader* shader, std::vector<String>* defines)
@@ -1690,9 +1938,9 @@ public :
         // Profiles are declared as xx_6_9; compile with the highest model this GPU supports instead.
         // The device can report a model the bundled dxcompiler.dll doesn't know ("invalid profile"),
         // so the effective model is also capped by what DXC accepted; lowered on that error below.
-        static int dxcShaderModel = 0x69;
+        static std::atomic<int> dxcShaderModel = 0x69;
         const String declaredType = type;
-        int model = gpu.shaderModel < dxcShaderModel ? gpu.shaderModel : dxcShaderModel;
+        int model = std::min(gpu.shaderModel, dxcShaderModel.load());
         if (type.size() > 3 && type.substr(type.size() - 3, 3) == "6_9" && model < 0x69)
             type = type.substr(0, type.size() - 3) + String(std::format("{}_{}", model >> 4, model & 0xF).c_str());
         auto typeName = std::wstring(type.ToWString());
@@ -1711,7 +1959,7 @@ public :
 
         D3D12_SHADER_BYTECODE shaderBytecode{};
         IDxcBlobEncoding* source = nullptr;
-        DxcUtils->LoadFile(wfile.c_str(), nullptr, &source);
+        ThreadDxc().utils->LoadFile(wfile.c_str(), nullptr, &source);
         DxcBuffer Source;
         Source.Ptr = source->GetBufferPointer();
         Source.Size = source->GetBufferSize();
@@ -1719,7 +1967,7 @@ public :
 
         // Create default include handler.
         IDxcIncludeHandler* pIncludeHandler;
-        DxcUtils->CreateDefaultIncludeHandler(&pIncludeHandler);
+        ThreadDxc().utils->CreateDefaultIncludeHandler(&pIncludeHandler);
         IDxcBlob* pincludes = nullptr;
         pIncludeHandler->LoadSource(wfile.c_str(), &pincludes);
 
@@ -1774,7 +2022,7 @@ public :
 
         // Compile it with specified arguments.
         IDxcResult* pResults;
-        DxcCompiler->Compile( &Source, vArgs.data(), (UINT32)vArgs.size(), pIncludeHandler, IID_PPV_ARGS(&pResults));
+        ThreadDxc().compiler->Compile( &Source, vArgs.data(), (UINT32)vArgs.size(), pIncludeHandler, IID_PPV_ARGS(&pResults));
 
         // Print errors if present.
         IDxcBlobUtf8* pErrors = nullptr;
@@ -2318,7 +2566,7 @@ public :
         reflectionBuffer.Size = pReflectionData->GetBufferSize();
         reflectionBuffer.Encoding = 0;
         ID3D12LibraryReflection* pLibraryReflection = nullptr;
-        HRESULT hr = DxcUtils->CreateReflection(&reflectionBuffer, IID_PPV_ARGS(&pLibraryReflection));
+        HRESULT hr = ThreadDxc().utils->CreateReflection(&reflectionBuffer, IID_PPV_ARGS(&pLibraryReflection));
         pReflectionData->Release();
         if (FAILED(hr))
         {
@@ -2354,7 +2602,7 @@ public :
         reflectionBuffer.Size = pReflectionData->GetBufferSize();
         reflectionBuffer.Encoding = 0;
         ID3D12ShaderReflection* pShaderReflection;
-        HRESULT hr = DxcUtils->CreateReflection(&reflectionBuffer, IID_PPV_ARGS(&pShaderReflection));
+        HRESULT hr = ThreadDxc().utils->CreateReflection(&reflectionBuffer, IID_PPV_ARGS(&pShaderReflection));
         if (FAILED(hr))
         {
             GPU::PrintDeviceRemovedReason(hr);
@@ -2823,44 +3071,80 @@ public :
 class AssetLibrary;
 extern AssetLibrary assetLibrary;
 
-// The asset library: the catalog, the loaders that bring each asset type in, and the loaded objects
-// themselves. Assets are requested with Get<T> and streamed in a few per frame (LoadAssets).
+// The asset library: the catalog and one streaming pipeline for every asset type. What a type
+// needs is in its AssetLoader; here assets are only ids, types and storage indices.
+// A Get that misses queues the asset. The sync point at the end of the frame (StreamAssets) commits
+// what the loading workers prepared, then hands them the next queued assets.
 class AssetLibrary : public AssetCatalog
 {
 public:
-    // loaded objects, by Asset::storageIndex
-    MeshStorage meshStorage;            // GPU geometry pools + BLAS; Mesh entries by storageIndex
-    AssetStore<Resource> textureStore;
-    AssetStore<Shader> shaderStore;
-
-    // loaders and importers
     TextureLoader textureLoader{ *this };
     MeshLoader meshLoader{ *this };
-    SceneBuilder sceneBuilder{ *this, meshLoader, textureLoader };
     ShaderLoader shaderLoader;
+    SceneBuilder sceneBuilder{ *this, meshLoader, textureLoader };
     OMMBaker ommBaker{ *this, meshLoader };
+    AssetLoader* loaders[(uint)AssetType::count] = { &meshLoader, &shaderLoader, &textureLoader }; // AssetType order
 
-    std::unordered_map<assetID, uint> loadingRequest;
-    int meshLoadingLimit = 5;
-    int shaderLoadingLimit = 5;
-    int textureLoadingLimit = 5;
-    int unloadFrameThreshold = 600;
-    int meshLoaded = 0;
-    int shaderLoaded = 0;
-    int textureLoaded = 0;
+    struct Loading
+    {
+        assetID id;
+        AssetType type;
+        std::unique_ptr<AssetLoader::Prepared> prepared;    // nullptr: Prepare failed
+    };
+    // Waiting to be dispatched: by type priority, then asset priority, then request order.
+    struct Request
+    {
+        int typePriority;
+        int priority;
+        uint64_t order;
+        assetID id;
+        bool operator<(const Request& other) const
+        {
+            if (typePriority != other.typePriority) return typePriority < other.typePriority;
+            if (priority != other.priority) return priority < other.priority;
+            return order > other.order;
+        }
+    };
+    std::priority_queue<Request> queue;
+    std::mutex queueLock;
+    uint64_t requestCount = 0;
+    uint inFlight = 0;                          // dispatched and not yet committed (sync point only)
+    std::mutex preparedLock;
+    std::vector<Loading> prepared;              // filled by the workers
+    std::vector<Loading> ready;                 // waiting for their GPU work or their commit
+    std::mutex commitLock;                      // one Commit at a time: the sync point or an immediate Get
 
-    // Nothing queued for next frame and nothing streamed in during this one.
-    // LoadAssets() clears loadingRequest as it drains it, so anything still in
-    // there was requested by a Get() later in the frame -- i.e. still missing.
+    uint commitChunk = 8;
+    float commitBudgetMs = 2.0f;                // per frame; also bounds the copies and BLAS builds the GPU runs before the next frame
+    uint maxInFlight = 512;
+    uint unloadFrameThreshold = 600;
+    float lifetimeCheckSeconds = 0.5f;
+    std::chrono::steady_clock::time_point lastLifetimeCheck;
+    std::atomic<int> loadedThisFrame[(uint)AssetType::count] = {};
+
+    PerFrame<CommandBuffer> commandBuffer;          // immediate loads during the frame
+    const char* name = "AssetLibraryUpload";
+    PerFrame<CommandBuffer> commitCommandBuffer;    // the sync point, submitted after the frame
+    const char* commitName = "AssetCommit";
+
+    int LoadedThisFrame(AssetType type) const { return loadedThisFrame[(uint)type]; }
+
+    // Nothing queued or being loaded, and nothing committed since the last sync point.
     // Callers should require this to hold for several consecutive frames, since
     // one quiet frame does not mean the scene finished streaming.
-    bool IsIdle() const
+    bool QueueEmpty()
     {
-        return loadingRequest.empty() && meshLoaded == 0 && shaderLoaded == 0 && textureLoaded == 0;
+        std::lock_guard<std::mutex> guard(queueLock);
+        return queue.empty();
     }
 
-    PerFrame<CommandBuffer> commandBuffer;
-    const char* name = "AssetLibraryUpload";
+    bool IsIdle()
+    {
+        int loaded = 0;
+        for (auto& count : loadedThisFrame)
+            loaded += count;
+        return inFlight == 0 && loaded == 0 && QueueEmpty();
+    }
 
     void On()
     {
@@ -2868,6 +3152,7 @@ public:
         for (uint i = 0; i < FRAMEBUFFERING; i++)
         {
             commandBuffer.Get(i).On(gpu.graphicQueue, name); // not copyQueue: BLAS builds need it. Not compute: the frame-start passes waiting on it are on graphics (see Renderer.h)
+            commitCommandBuffer.Get(i).On(gpu.graphicQueue, commitName); // after the frame on the same queue: the next frame sees what it loaded
         }
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -2876,11 +3161,11 @@ public:
         fs::create_directories((std::string)importPath, ec);
 #endif
 
-        meshStorage.On();
         meshLoader.On();
         textureLoader.On();
         shaderLoader.On();
         ommBaker.On();
+        lastLifetimeCheck = std::chrono::steady_clock::now();
 
         world.afterLoad = [](const World::LoadResult& r) { assetLibrary.RestoreMissingTextures(r); };
     }
@@ -2903,7 +3188,7 @@ public:
             String name = e.Get<Components::Name>().name;
             if (id == assetID::Invalid || name.empty())
                 continue;
-            if (map.contains(id) || ProbeCache(id))
+            if (FindOrProbeCache(id))
                 continue;
             if (std::hash<std::string>{}(name) != id.hash)
             {
@@ -2920,21 +3205,24 @@ public:
     void Off()
     {
         ZoneScoped;
+        loadingExecutor.wait_for_all();
+        prepared.clear();
+        ready.clear();
+        queue = {};
+        inFlight = 0;
         shaderLoader.Off();
         ommBaker.Off();
         textureLoader.Off();
         meshLoader.Off();
-        meshStorage.Off();
-        textureStore.Clear();
-        shaderStore.Clear();
         for (uint i = 0; i < FRAMEBUFFERING; i++)
         {
             commandBuffer.Get(i).Off();
+            commitCommandBuffer.Get(i).Off();
         }
 
-        map.clear();
+        for (Shard& shard : shards)
+            shard.map.clear();
         assetsAlive.clear();
-        loadingRequest.clear();
     }
 
     void Open() { commandBuffer->Open(name); }
@@ -2948,86 +3236,31 @@ public:
         commandBuffer->Execute(name);
     }
 
-    void CheckAssetsLifeTime()
-    {
-        ZoneScoped;
-        for (uint i = 0; i < assetsAlive.size(); i++)
-        {
-            assetID ID = assetsAlive[i];
-            auto& item = map[ID];
-            if (item.type == AssetType::shader)
-            {
-                if (Get<Shader>(ID)->NeedReload())
-                {
-                    LoadAsset(ID, false);
-                }
-            }
-            else if (item.type == AssetType::mesh || item.type == AssetType::texture)
-            {
-                item.lastGetFrameCount++;
-                if (item.lastGetFrameCount > (uint)unloadFrameThreshold)
-                {
-                    if (item.type == AssetType::texture)
-                    {
-                        textureStore.Release(item.storageIndex);
-                        item.storageIndex = ~0u;
-                        assetsAlive[i] = assetsAlive.back();
-                        assetsAlive.pop_back();
-                        i--;
-                    }
-                    // Mesh eviction deferred: MeshStorage has no slot reclaim yet (only BLAS.Release).
-                    // Meshes stay resident until that exists -- see plan risks.
-                }
-            }
-        }
-    }
-
-    // The loaded object behind a storage index, in the store of its type.
+    // The loaded object, or nullptr while it streams in. `immediate` loads it now, on this thread.
+    // `priority` orders it in the streaming queue (Components::AssetPriority).
     template<typename T>
-    T* Loaded(uint storageIndex)
-    {
-        if constexpr (std::is_same_v<T, Mesh>)
-        {
-            auto it = meshStorage.allMeshes.find(storageIndex);
-            return it == meshStorage.allMeshes.end() ? nullptr : &it->second;
-        }
-        else if constexpr (std::is_same_v<T, Shader>)
-            return shaderStore.Find(storageIndex);
-        else
-        {
-            static_assert(std::is_same_v<T, Resource>, "assets are meshes, shaders or textures");
-            return textureStore.Find(storageIndex);
-        }
-    }
-
-    template<typename T>
-    T* Get(assetID id, bool immediate = false)
+    T* Get(assetID id, bool immediate = false, int priority = 0)
     {
         if (id == assetID::Invalid)
             return nullptr;
 
-        if (!map.contains(id) && !ProbeCache(id))
+        Asset* asset = FindOrProbeCache(id);
+        if (asset == nullptr)
             return nullptr;
-
-        auto& asset = map[id];
-        if (!asset.Resident())
+        if (!asset->Resident())
         {
             if (!immediate)
             {
-                lock.lock();
-                loadingRequest[id]++;
-                lock.unlock();
+                Queue(*asset, id, priority);
                 return nullptr;
             }
-            LoadAsset(id, true);
+            LoadNow(id);
+            if (!asset->Resident())
+                return nullptr;
         }
-
-        if (asset.Resident())
-        {
-            asset.lastGetFrameCount = 0;
-            return Loaded<T>(asset.storageIndex);
-        }
-        return nullptr;
+        if (asset->lastGetFrame != gpu.frameNumber) // shared by many instances: write it once a frame
+            asset->lastGetFrame = gpu.frameNumber;
+        return (T*)loaders[(uint)asset->type]->Loaded(asset->storageIndex);
     }
 
     // Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
@@ -3046,104 +3279,215 @@ public:
         return result;
     }
 
-    void LoadAssets()
+    // The sync point, at the end of the frame once all its command lists are submitted (nothing
+    // records against the loaders' storage any more), while the CPU would otherwise wait for the GPU.
+    void StreamAssets()
     {
-        //ZoneScoped;
-        meshLoaded = 0;
-        shaderLoaded = 0;
-        textureLoaded = 0;
-
-        for (auto& item : loadingRequest)
-        {
-            assetID id = item.first;
-            
-            LoadAsset(id, false);
-
-            if (meshLoaded > meshLoadingLimit && shaderLoaded > shaderLoadingLimit && textureLoaded > textureLoadingLimit)
-                break;
-        }
-        loadingRequest.clear();
-        CheckAssetsLifeTime();
-    }
-
-    void LoadAsset(assetID id, bool ignoreBudget)
-    {
-        switch (map[id].type)
-        {
-        case AssetType::mesh:
-            if ((ignoreBudget || meshLoaded < meshLoadingLimit) && LoadMesh(id)) meshLoaded++;
-            break;
-        case AssetType::shader:
-            if ((ignoreBudget || shaderLoaded < shaderLoadingLimit) && LoadShader(id)) shaderLoaded++;
-            break;
-        case AssetType::texture:
-            if ((ignoreBudget || textureLoaded < textureLoadingLimit) && LoadTexture(id)) textureLoaded++;
-            break;
-        default:
-            seedAssert(false);
-            break;
-        }
+        ZoneScoped;
+        for (auto& count : loadedThisFrame)
+            count = 0;
+        CommitReady();
+        Dispatch();
+        for (AssetLoader* loader : loaders)
+            loader->EndFrame();
+        CheckLifetimes();
     }
 
 private:
-    // the asset is now in its store at `storageIndex` (caller holds the lock)
-    void MarkResident(assetID id, uint storageIndex)
+    // Once per asset until it is loaded: every frame thread calls this for every asset still streaming in.
+    void Queue(Asset& asset, assetID id, int priority)
     {
-        Asset& asset = map[id];
+        if (asset.queued.load(std::memory_order_relaxed) || asset.queued.exchange(true))
+            return;
+        std::lock_guard<std::mutex> guard(queueLock);
+        queue.push({ loaders[(uint)asset.type]->typePriority, priority, requestCount++, id });
+    }
+
+    void Unqueue(assetID id)
+    {
+        Find(id)->queued = false;
+    }
+
+    Asset Snapshot(assetID id)
+    {
+        Shard& shard = ShardOf(id);
+        std::shared_lock<std::shared_mutex> lk(shard.lock);
+        return shard.map.at(id);
+    }
+
+    // `index` ~0u: the loader couldn't load it, it stays as it was.
+    void MarkResident(assetID id, uint index)
+    {
+        if (index == ~0u)
+            return;
+        Asset& asset = *Find(id);
         if (!asset.Resident())
-            assetsAlive.push_back(id);
-        asset.storageIndex = storageIndex;
-        asset.lastGetFrameCount = 0;
-    }
-
-    bool LoadMesh(assetID id)
-    {
-        MeshData meshData = meshLoader.Read(map[id].path);
-        if (meshData.vertices.size() == 0)
-            return false;
-        OMMData ommData;
-        bool hasOMM = meshLoader.ReadOMM(map[id].path, ommData);
-        Mesh& mesh = meshStorage.GetOrCreate(meshData, commandBuffer.Get(), hasOMM ? &ommData : nullptr);
-        std::lock_guard<std::shared_mutex> lk(lock);
-        MarkResident(id, mesh.storageIndex);
-        return true;
-    }
-
-    // A shader reloads in place (hot reload): its slot, and every Shader& handed out, stay the same.
-    bool LoadShader(assetID id)
-    {
-        auto tokens = map[id].path.Split("|");
-        Shader shader;
-        if (!shaderLoader.Load(shader, tokens[0], tokens[1]))
         {
-            // Failed compile: keep the last-good shader live, but copy the edited file's timestamps
-            // onto it so NeedReload() doesn't recompile every frame (reload storm) until the source
-            // actually changes again. Fixing the file bumps mtime -> reloads.
-            if (Shader* live = Loaded<Shader>(map[id].storageIndex))
-                live->creationTime = shader.creationTime;
-            shader.Release();
-            return false;
+            std::lock_guard<std::mutex> guard(aliveLock);
+            assetsAlive.push_back(id);
         }
-        std::lock_guard<std::shared_mutex> lk(lock);
-        uint index = map[id].storageIndex;
-        Shader* slot = Loaded<Shader>(index);
-        if (slot == nullptr)
-            slot = &shaderStore.Claim(index);
-        *slot = std::move(shader);
-        MarkResident(id, index);
+        asset.storageIndex = index;
+        asset.lastGetFrame = gpu.frameNumber;
+    }
+
+    // The three steps inline. A copy of the asset is committed only if nobody committed it meanwhile.
+    void LoadNow(assetID id)
+    {
+        ZoneScoped;
+        Asset asset = Snapshot(id);
+        AssetLoader& loader = *loaders[(uint)asset.type];
+        std::unique_ptr<AssetLoader::Prepared> item = loader.Prepare(asset);
+        if (item == nullptr)
+            return;
+        item->storageIndex = asset.storageIndex;
+        while (!loader.Ready(*item))
+            std::this_thread::yield();
+
+        std::lock_guard<std::mutex> guard(commitLock);
+        if (Find(id)->storageIndex != asset.storageIndex)
+            return;
+        std::vector<AssetLoader::Prepared*> batch = { item.get() };
+        MarkResident(id, loader.Commit(batch, commandBuffer.Get())[0]);
+        loadedThisFrame[(uint)asset.type]++;
+    }
+
+    // Hands queued assets to the loading workers, at most maxInFlight not yet committed.
+    void Dispatch()
+    {
+        ZoneScoped;
+        while (inFlight < maxInFlight)
+        {
+            assetID id;
+            {
+                std::lock_guard<std::mutex> guard(queueLock);
+                if (queue.empty())
+                    break;
+                id = queue.top().id;
+                queue.pop();
+            }
+            Asset asset = Snapshot(id);
+            inFlight++;
+            loadingExecutor.silent_async([this, id, asset]()
+            {
+                EnterLoadingThread();
+                std::unique_ptr<AssetLoader::Prepared> item = loaders[(uint)asset.type]->Prepare(asset);
+                if (item != nullptr)
+                    item->storageIndex = asset.storageIndex;
+                std::lock_guard<std::mutex> guard(preparedLock);
+                prepared.push_back({ id, asset.type, std::move(item) });
+            });
+        }
+    }
+
+    // Commits every ready asset, in chunks of one type, until commitBudgetMs is spent. Recorded in commitCommandBuffer, submitted after the frame on the graphics
+    // queue; Renderer::WaitFrame waits for it with the frame. Freeing what was committed is left to a
+    // loading worker.
+    void CommitReady()
+    {
+        ZoneScoped;
+        {
+            std::lock_guard<std::mutex> guard(preparedLock);
+            for (Loading& item : prepared)
+                ready.push_back(std::move(item));
+            prepared.clear();
+        }
+        if (ready.empty())
+            return;
+
+        auto start = std::chrono::steady_clock::now();
+        auto spentMs = [&start]() { return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+        CommandBuffer& cb = commitCommandBuffer.Get();
+        cb.Open(commitName);
+        auto done = std::make_shared<std::vector<Loading>>();
+        {
+            std::lock_guard<std::mutex> guard(commitLock);
+            while (CommitChunk(cb, *done) && spentMs() < commitBudgetMs) {}
+        }
+        cb.Close();
+        cb.Execute(commitName);
+
+        loadingExecutor.silent_async([done]() { done->clear(); });
+    }
+
+    // Up to commitChunk ready items of one type, in arrival order, skipping those whose GPU work isn't
+    // done. False when nothing could be taken.
+    bool CommitChunk(CommandBuffer& cb, std::vector<Loading>& done)
+    {
+        AssetType type = AssetType::count;
+        std::vector<uint> picked;
+        for (uint i = 0; i < ready.size() && picked.size() < commitChunk; i++)
+        {
+            Loading& item = ready[i];
+            if (item.prepared != nullptr && !loaders[(uint)item.type]->Ready(*item.prepared))
+                continue;
+            if (type == AssetType::count)
+                type = item.type;
+            if (item.type == type)
+                picked.push_back(i);
+        }
+        if (picked.empty())
+            return false;
+
+        // A failed Prepare, or an asset an immediate Get committed meanwhile, is only taken out.
+        std::vector<assetID> ids;
+        std::vector<AssetLoader::Prepared*> batch;
+        for (uint i : picked)
+        {
+            Loading& item = ready[i];
+            if (item.prepared != nullptr && Find(item.id)->storageIndex == item.prepared->storageIndex)
+            {
+                ids.push_back(item.id);
+                batch.push_back(item.prepared.get());
+            }
+        }
+        if (!batch.empty())
+        {
+            ZoneScopedN("Commit");
+            std::vector<uint> indices = loaders[(uint)type]->Commit(batch, cb);
+            for (uint i = 0; i < ids.size(); i++)
+                MarkResident(ids[i], indices[i]);
+            loadedThisFrame[(uint)type] += (int)ids.size();
+        }
+        for (int k = (int)picked.size() - 1; k >= 0; k--)
+        {
+            Loading& item = ready[picked[k]];
+            Unqueue(item.id);
+            inFlight--;
+            done.push_back(std::move(item));
+            ready.erase(ready.begin() + picked[k]);
+        }
         return true;
     }
 
-    bool LoadTexture(assetID id)
+    // Every lifetimeCheckSeconds: assets unused for unloadFrameThreshold frames are evicted (when
+    // their type can), assets whose source changed are queued again (shader hot reload).
+    void CheckLifetimes()
     {
-        Resource texture = textureLoader.Read(map[id].path, map[id].originalFilePath);
-        if (texture.allocation == nullptr)
-            return false;
-        std::lock_guard<std::shared_mutex> lk(lock);
-        uint index;
-        textureStore.Claim(index) = std::move(texture);
-        MarkResident(id, index);
-        return true;
+        auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration<float>(now - lastLifetimeCheck).count() < lifetimeCheckSeconds)
+            return;
+        lastLifetimeCheck = now;
+        ZoneScoped;
+        std::vector<assetID> changed;
+        {
+            std::lock_guard<std::mutex> guard(aliveLock);
+            for (uint i = 0; i < assetsAlive.size(); i++)
+            {
+                Asset& asset = *Find(assetsAlive[i]);
+                AssetLoader& loader = *loaders[(uint)asset.type];
+                if (loader.NeedReload(asset.storageIndex))
+                    changed.push_back(assetsAlive[i]);
+                else if (gpu.frameNumber - asset.lastGetFrame > unloadFrameThreshold && loader.Evict(asset.storageIndex))
+                {
+                    asset.storageIndex = ~0u;
+                    assetsAlive[i] = assetsAlive.back();
+                    assetsAlive.pop_back();
+                    i--;
+                }
+            }
+        }
+        for (assetID id : changed)
+            Queue(*Find(id), id, 0);
     }
 };
 AssetLibrary assetLibrary;

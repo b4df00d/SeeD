@@ -7,6 +7,74 @@
 static tf::Executor executor;
 static tf::Taskflow taskflow;
 
+// Asset loading. Taskflow neither prioritizes nor preempts, so a long loading job on
+// `executor` would delay the frame tasks queued behind it: loading gets its own workers, below
+// normal priority, and the OS hands them the cores the frame leaves idle. Two of them: until loading
+// can be held back by a real priority, it never takes more than two cores from the frame.
+static tf::Executor loadingExecutor(2);
+
+// Names each worker in Tracy on its first task ("Frame 3", "Loading 0"); one group per executor so
+// its workers sit together in the timeline.
+class TracyWorkerNames : public tf::ObserverInterface
+{
+    const char* prefix;
+    int32_t group;
+public:
+    TracyWorkerNames(const char* prefix, int32_t group) : prefix(prefix), group(group) {}
+    void set_up(size_t) override {}
+    void on_exit(tf::WorkerView, tf::TaskView) override {}
+    void on_entry(tf::WorkerView worker, tf::TaskView) override
+    {
+        thread_local bool named = false;
+        if (named)
+            return;
+        named = true;
+        std::string name = std::format("{} {}", prefix, worker.id());
+        tracy::SetThreadNameWithHint(name.c_str(), group);
+    }
+};
+
+inline void NameWorkerThreads()
+{
+    tracy::SetThreadNameWithHint("Main", 0);
+    executor.make_observer<TracyWorkerNames>("Frame", 1);
+    loadingExecutor.make_observer<TracyWorkerNames>("Loading", 2);
+}
+
+// COM for WIC image decoding, once per thread.
+inline void EnterComThread()
+{
+    thread_local bool ready = false;
+    if (ready)
+        return;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ready = true;
+}
+
+// First thing in every loading job: the worker's priority, and COM.
+inline void EnterLoadingThread()
+{
+    thread_local bool ready = false;
+    if (ready)
+        return;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    EnterComThread();
+    ready = true;
+}
+
+// Runs job(i) for i in [0, count) on the frame workers and waits, for work the frame waits on
+// anyway (a scene import). From a frame task, the calling worker joins in instead of blocking.
+template<typename F>
+void ParallelFor(uint count, F&& job)
+{
+    tf::Taskflow flow;
+    flow.for_each_index(0u, count, 1u, [&job](uint i) { EnterComThread(); job(i); });
+    if (executor.this_worker_id() >= 0)
+        executor.corun(flow);
+    else
+        executor.run(flow).wait();
+}
+
 // Two separate phases, easy to conflate:
 //  1. BUILD (every line that calls TASK/MODULE/flow.emplace/.precede()/.succeed()): only registers
 //     task nodes and graph edges -- none of the task bodies (the lambdas) execute yet.

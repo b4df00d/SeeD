@@ -640,10 +640,11 @@ private:
         ZoneScopedN("PhysicsReadCollisionGeometry");
 
 
-        if (!assetLibrary.map.contains(meshAssetId) && !assetLibrary.ProbeCache(meshAssetId))
+        AssetCatalog::Asset* asset = assetLibrary.FindOrProbeCache(meshAssetId);
+        if (asset == nullptr)
             return false;
 
-        String meshPath = assetLibrary.map[meshAssetId].path;
+        String meshPath = asset->path;
         if (meshPath.empty())
             return false;
 

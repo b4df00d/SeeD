@@ -167,6 +167,13 @@ namespace Components
         assetID id;
     };
 
+    // On a Mesh or Texture entity: streaming order, larger first (shaders always go first).
+    // Import sets it to the mesh's bounding radius in millimetres; a texture takes the largest of its material's meshes.
+    struct AssetPriority : ComponentBase<AssetPriority>
+    {
+        int value = 0;
+    };
+
     // OpenPBR Surface 1.1 (https://academysoftwarefoundation.github.io/OpenPBR/): every spec
     // parameter, camelCase of the spec's snake_case name, so Blender (OpenPBR from its next release)
     // round-trips losslessly. The renderer may not use them all yet: see Shaders/openpbr.hlsli.
@@ -279,7 +286,6 @@ namespace Components
     struct Instance : ComponentBase<Instance>
     {
         Handle<Mesh> mesh;
-        Handle<Mesh> meshRT;
         Handle<Material> material;
         float4 boundingSphereOverride;
     };
