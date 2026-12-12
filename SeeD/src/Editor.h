@@ -1088,9 +1088,9 @@ public:
         if (ImGui::CollapsingHeader("Debug View"))
         {
             int debugModeIndex = (int)options.debugMode;
-            const char* items[] = { "none", "boundingSphere" };
+            const char* items[] = { "none", "boundingSphere", "emissiveTriangles" };
             ImGui::Combo("debugMode", &debugModeIndex, items, IM_ARRAYSIZE(items));
-            ImGui::SetItemTooltip("Overlay debug geometry (bounding spheres).");
+            ImGui::SetItemTooltip("Overlay debug geometry: the bounding sphere under the mouse, or the emissive triangle list check (green: emitter listed right, red: listed wrong, blue: missing).");
             options.debugMode = (Options::DebugMode)debugModeIndex;
 
             int debugDrawIndex = (int)options.debugDraw;

@@ -87,6 +87,7 @@ struct Options
     {
         none,
         boundingSphere,
+        emissiveTriangles,
     };
     DebugMode debugMode = DebugMode::none;
 

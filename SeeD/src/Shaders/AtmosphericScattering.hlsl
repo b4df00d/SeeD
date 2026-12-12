@@ -30,8 +30,7 @@ cbuffer CustomAS : register(b4)
 #define FOG_INDIRECT_SHARC              0 // 1: an indirect ray hitting a surface takes that surface's SHARC radiance, 0: it counts as black (sky only)
 #define FOG_DEBUG_LIGHTS                0 // 0: analytic lights + indirect, 1: analytic lights only (RIS + shadow ray), 2: indirect only (sky + SHARC)
 #define BOUNCES_MIN                     1
-#define RIS_CANDIDATES_LIGHTS           8 // Number of candidates used for resampling of analytical lights
-#define SHADOW_RAY_IN_RIS               0 // Enable this to cast shadow rays for each candidate during resampling. This is expensive but increases quality
+#define RIS_CANDIDATES_LIGHTS           4 // light candidates per froxel: the temporal blend averages ~20 frames, and 8 cost 3x more
 
 #include "raytracingCommon.hlsl"
 
@@ -326,33 +325,14 @@ void RayGen()
 
     // ---- in-scattered radiance: sum over lights of phase * L ----
     float3 inScattered = 0.0f;
-    HLSL::Atmosphere atmo = viewContext.atmosphere;
 
 #if FOG_DEBUG_LIGHTS != 2
-    // One RIS-selected analytic light (next event estimation)
-    HLSL::Light light;
-    float lightWeight;
-    if (SampleLightRIS(rngState, worldPos, 0, light, lightWeight, AccelerationStructure))
+    // One RIS-selected light (next event estimation)
+    LightSample light;
+    if (SampleLight(rngState, worldPos, light))
     {
-        float3 incidentVector;
-        float lightDistance;
-        float irradiance;
-        float lightFalloff;
-        float2 rand2 = float2(RNG(rngState), RNG(rngState));
-        GetLightData(light, worldPos, rand2, rtParameters.enableSoftShadows, incidentVector, lightDistance, irradiance, lightFalloff);
-        // Apply distance attenuation once, after RIS selection (see GetLightData comment).
-        irradiance *= lightFalloff;
-        float3 vectorToLight = -incidentVector;
-
-        float3 lightVisibility = light.castShadow ? CastShadowRay(AccelerationStructure, worldPos, 0, vectorToLight, lightDistance) : float3(1, 1, 1);
-        if (any(lightVisibility > 0.0f))
-        {
-            float3 E = light.color.xyz * irradiance * lightWeight * lightVisibility;
-            // Directional lights come from outside the atmosphere
-            if (light.type == HLSL::LightType::Directional && atmo.transmittanceLUT != HLSL::invalidUINT)
-                E *= SampleTransmittance(atmo, AtmospherePosition(atmo, worldPos), vectorToLight);
-            inScattered += E * HenyeyGreensteinPhase(g, dot(vectorToLight, viewDir));
-        }
+        float3 lightVisibility = light.castShadow ? CastShadowRay(AccelerationStructure, worldPos, 0, light.direction, light.distance) : float3(1, 1, 1);
+        inScattered += light.radiance * lightVisibility * HenyeyGreensteinPhase(g, dot(light.direction, viewDir));
     }
 
 #endif

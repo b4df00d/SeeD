@@ -16,6 +16,7 @@ public:
     uint windowHeight = 1575;
     bool vsync = false;
     bool fullscreen = false;
+    bool asyncCompute = true;
     bool frontToBackSort = true;
     float sortMaxDistance = 512.0f;
     float lodDistanceMultiplier = 0.05f;
@@ -169,6 +170,7 @@ public:
         f << "windowHeight " << window.windowResolution.y << "\n";
         f << "vsync " << (window.usevSync ? 1 : 0) << "\n";
         f << "fullscreen " << (window.fullScreen ? 1 : 0) << "\n";
+        f << "asyncCompute " << (gpu.asyncCompute ? 1 : 0) << "\n";
 
         f << "frontToBackSort " << (options.frontToBackSort ? 1 : 0) << "\n";
         f << "sortMaxDistance " << options.sortMaxDistance << "\n";
@@ -264,6 +266,7 @@ public:
         auto& window = ios.window;
         window.usevSync = vsync;
         window.fullScreen = fullscreen;
+        gpu.asyncCompute = asyncCompute;
         window.windowResolution = uint2(windowWidth, windowHeight);
 
         options.frontToBackSort = frontToBackSort;
@@ -343,6 +346,7 @@ private:
                 else if (key == "windowHeight") windowHeight = (uint)std::stoul(val);
                 else if (key == "vsync") vsync = std::stoi(val) != 0;
                 else if (key == "fullscreen") fullscreen = std::stoi(val) != 0;
+                else if (key == "asyncCompute") asyncCompute = std::stoi(val) != 0;
                 else if (key == "frontToBackSort") frontToBackSort = std::stoi(val) != 0;
                 else if (key == "sortMaxDistance") sortMaxDistance = std::stof(val);
                 else if (key == "lodDistanceMultiplier") lodDistanceMultiplier = std::stof(val);

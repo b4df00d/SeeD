@@ -549,6 +549,15 @@ struct RayTracingContext
     StructuredBuffer<uint> instancesRayTracingCount;
     Resource TLAS;
 
+    // emissive triangle list (EmissiveTriangles pass), sized from the count it reads back
+    StructuredBuffer<HLSL::EmissiveInstance> emissiveInstances;
+    StructuredBuffer<HLSL::EmissiveTriangle> emissiveTriangles;
+    StructuredBuffer<float> emissiveCdf;
+    StructuredBuffer<uint> emissiveGuide;
+    StructuredBuffer<uint> emissiveCounter;
+    StructuredBuffer<HLSL::InstanceCullingDispatch> emissiveArgs;
+    uint emissiveTriangleCount = 0; // triangles listed a few frames ago (the readback lags)
+
     Resource SHARCHash;
     Resource SHARCAccumulation;
     Resource SHARCResolved;
@@ -560,6 +569,9 @@ struct RayTracingContext
     {
         instancesRayTracingCount.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
         EnsureTLASCapacity(1024);
+        emissiveCounter.CreateBuffer(2);
+        emissiveArgs.CreateBuffer(1);
+        EnsureEmissiveCapacity(1024);
 
         uint SHARCEntryCount = (uint)pow(2, 22);
         SHARCHash.CreateBuffer(SHARCEntryCount * 8, 8, false, "SHARCHash");
@@ -613,11 +625,47 @@ struct RayTracingContext
         TLAS.CreateAccelerationStructureView();
     }
 
+    // Grows only, to a power of two: the old buffers go through the deferred release.
+    void EnsureEmissiveCapacity(uint triangleCount)
+    {
+        if (emissiveTriangles.Size() >= triangleCount)
+            return;
+        uint capacity = 1024;
+        while (capacity < triangleCount)
+            capacity *= 2;
+        if (emissiveTriangles.Size() > 1)
+            IOs::Log("Growing the emissive triangle list from {} to {} triangles", emissiveTriangles.Size(), capacity);
+        emissiveTriangles.CreateBuffer(capacity);
+        emissiveCdf.CreateBuffer(capacity);
+        emissiveGuide.CreateBuffer(capacity);
+    }
+
+    // The GPU knows how many triangles it wanted to list: read back from an earlier frame (the
+    // copy may still be in flight, harmless for a size), grow the list to hold them.
+    void ReadEmissiveCounter()
+    {
+        if (emissiveCounter.readbackgpuData.GetResource() == nullptr)
+            return;
+        uint* counter = nullptr;
+        emissiveCounter.ReadBackMap((void**)&counter);
+        uint listed = counter[0];
+        uint wanted = counter[1];
+        emissiveCounter.ReadBackUnMap();
+        emissiveTriangleCount = listed;
+        EnsureEmissiveCapacity(wanted);
+    }
+
     void Off()
     {
         instancesRayTracing.Release();
         instancesRayTracingCount.Release();
         TLAS.Release();
+        emissiveInstances.Release();
+        emissiveTriangles.Release();
+        emissiveCdf.Release();
+        emissiveGuide.Release();
+        emissiveCounter.Release();
+        emissiveArgs.Release();
         SHARCHash.Release();
         SHARCAccumulation.Release();
         SHARCResolved.Release();
@@ -894,6 +942,17 @@ public:
         rayTracingContextParams.responsivityRadius = s.responsivityRadius;
 
         rayTracingContextParams.BVH = raytracingContext.TLAS.srv.offset;
+        if (!albedoFallback)
+        {
+            raytracingContext.ReadEmissiveCounter();
+            rayTracingContextParams.emissiveInstancesIndex = raytracingContext.emissiveInstances.GetResource().uav.offset;
+            rayTracingContextParams.emissiveTrianglesIndex = raytracingContext.emissiveTriangles.GetResource().uav.offset;
+            rayTracingContextParams.emissiveCdfIndex = raytracingContext.emissiveCdf.GetResource().uav.offset;
+            rayTracingContextParams.emissiveGuideIndex = raytracingContext.emissiveGuide.GetResource().uav.offset;
+            rayTracingContextParams.emissiveCounterIndex = raytracingContext.emissiveCounter.GetResource().uav.offset;
+            rayTracingContextParams.emissiveArgsIndex = raytracingContext.emissiveArgs.GetResource().uav.offset;
+            rayTracingContextParams.emissiveCapacity = raytracingContext.emissiveTriangles.Size();
+        }
         rayTracingContextParams.lightedIndex = GetRegisteredResource("lighted").uav.offset;
         rayTracingContextParams.specularHitDistanceIndex = GetRegisteredResource("specularHitDistance").uav.offset;
         rayTracingContextParams.responsivityMaskIndex = GetRegisteredResource("responsivityMask").uav.offset;
@@ -926,7 +985,8 @@ public:
 #else
         bool debugLines = editorContext.EnsureDebugVertices(options.debugMode == Options::DebugMode::boundingSphere);
         editorContextParams.debugFlags =
-            (options.debugMode == Options::DebugMode::boundingSphere && debugLines ? HLSL::EditorDebugBoundingVolumes : 0)
+            (options.debugMode == Options::DebugMode::emissiveTriangles ? HLSL::EditorDebugEmissiveTriangles : 0)
+            | (options.debugMode == Options::DebugMode::boundingSphere && debugLines ? HLSL::EditorDebugBoundingVolumes : 0)
             | (options.debugDraw == Options::DebugDraw::albedo ? HLSL::EditorDebugAlbedo : 0)
             | (options.debugDraw == Options::DebugDraw::normals ? HLSL::EditorDebugNormals : 0)
             | (options.debugDraw == Options::DebugDraw::clusters ? HLSL::EditorDebugClusters : 0)
@@ -1327,6 +1387,82 @@ public:
         uavBarrier.UAV.pResource = view->raytracingContext.TLAS.GetResource();
         uavBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
         commandBuffer->cmd->ResourceBarrier(1, &uavBarrier);
+
+        Close();
+    }
+};
+
+// The emissive triangle list NEE samples (emissiveTriangles.hlsl), built from the TLAS instances
+// culling wrote, on the compute queue after the TLAS build.
+class EmissiveTriangles : public Pass
+{
+    Components::Handle<Components::Shader> countShader;
+    Components::Handle<Components::Shader> prefixShader;
+    Components::Handle<Components::Shader> trianglesShader;
+    Components::Handle<Components::Shader> cdfShader;
+    Components::Handle<Components::Shader> guideShader;
+
+public:
+    void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
+    {
+        Pass::On(view, queue, _name, _dependency, _dependency2);
+        ZoneScoped;
+        countShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Count");
+        prefixShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Prefix");
+        trianglesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Triangles");
+        cdfShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Cdf");
+        guideShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Guide");
+    }
+
+    void Render(View* view) override
+    {
+        ZoneScoped;
+        Open();
+
+        RayTracingContext& rt = view->raytracingContext;
+        uint instanceCount = view->viewWorld.commonResourcesIndices.instanceCount;
+        auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
+        auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
+        auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&rt.rtParameters);
+
+        {
+            Shader& count = *assetLibrary.Get<Shader>(countShader.Get().id, true);
+            commandBuffer->SetCompute(count, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(count.DispatchX(instanceCount), 1, 1);
+        }
+        rt.emissiveInstances.GetResource().Barrier(commandBuffer.Get());
+
+        {
+            Shader& prefix = *assetLibrary.Get<Shader>(prefixShader.Get().id, true);
+            commandBuffer->SetCompute(prefix, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(1, 1, 1);
+        }
+        rt.emissiveInstances.GetResource().Barrier(commandBuffer.Get());
+        rt.emissiveCounter.GetResource().Barrier(commandBuffer.Get());
+        rt.emissiveArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+
+        {
+            Shader& triangles = *assetLibrary.Get<Shader>(trianglesShader.Get().id, true);
+            commandBuffer->SetCompute(triangles, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->ExecuteIndirect(triangles.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
+        }
+        rt.emissiveTriangles.GetResource().Barrier(commandBuffer.Get());
+
+        {
+            Shader& cdf = *assetLibrary.Get<Shader>(cdfShader.Get().id, true);
+            commandBuffer->SetCompute(cdf, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(1, 1, 1);
+        }
+        rt.emissiveCdf.GetResource().Barrier(commandBuffer.Get());
+
+        {
+            Shader& guide = *assetLibrary.Get<Shader>(guideShader.Get().id, true);
+            commandBuffer->SetCompute(guide, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->ExecuteIndirect(guide.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
+        }
+        rt.emissiveArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
+
+        rt.emissiveCounter.ReadBack(commandBuffer.Get());
 
         Close();
     }
@@ -3309,6 +3445,7 @@ public:
     Culling culling;
     ZPrepass zPrepass;
     AccelerationStructure accelerationStructure;
+    EmissiveTriangles emissiveTriangles;
     SkyAtmosphere skyAtmosphere;
     AtmosphericScattering atmospehricScattering;
     GBuffers gBuffers;
@@ -3381,6 +3518,7 @@ public:
         {
             skyAtmosphere.On(this, gpu.computeQueue, "skyAtmosphere", nullptr, nullptr); // before lightingProbes/atmospehricScattering on the same queue, see SkyAtmosphere
             accelerationStructure.On(this, gpu.computeQueue, "accelerationStructure", &culling.commandBuffer, nullptr);
+            emissiveTriangles.On(this, gpu.computeQueue, "emissiveTriangles", &culling.commandBuffer, nullptr);
             // lightingProbes ahead of atmospehricScattering on the compute queue: graphics lighting waits on
             // lightingProbes, and the froxel fog is only read from forward/postProcessHalfRes onward, so it
             // runs alongside lighting instead of delaying it.
@@ -3426,6 +3564,7 @@ public:
         {
             skyAtmosphere.Off();
             accelerationStructure.Off();
+            emissiveTriangles.Off();
             atmospehricScattering.Off();
             lightingProbes.Off();
             lighting.Off();
@@ -3506,12 +3645,13 @@ public:
         {
             SUBTASKVIEWPASS(skyAtmosphere);
             SUBTASKVIEWPASS(accelerationStructure);
+            SUBTASKVIEWPASS(emissiveTriangles);
             SUBTASKVIEWPASS(atmospehricScattering);
             SUBTASKVIEWPASS(lightingProbes);
             SUBTASKVIEWPASS(lighting);
             SUBTASKVIEWPASS(postProcessHalfRes);
             SUBTASKVIEWPASS(dlss);
-            for (tf::Task t : { skyAtmosphereTask, accelerationStructureTask, lightingProbesTask, lightingTask, atmospehricScatteringTask, postProcessHalfResTask, dlssTask })
+            for (tf::Task t : { skyAtmosphereTask, accelerationStructureTask, emissiveTrianglesTask, lightingProbesTask, lightingTask, atmospehricScatteringTask, postProcessHalfResTask, dlssTask })
             {
                 afterSetup.push_back(t);
                 beforePresent.push_back(t);
@@ -4242,6 +4382,7 @@ public:
                 if (!this->albedoFallback)
                 {
                     this->raytracingContext.instancesRayTracing.Resize(this->viewWorld.instances.Size());
+                    this->raytracingContext.emissiveInstances.Resize(this->viewWorld.instances.Size());
                     this->raytracingContext.EnsureTLASCapacity(this->viewWorld.instances.Size());
                 }
 

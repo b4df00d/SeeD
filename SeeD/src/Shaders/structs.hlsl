@@ -767,6 +767,34 @@ namespace HLSL
         uint responsivityHistoryIndex1;
         float responsivityDecay;    // history kept per frame (0 = this frame only): covers the trail the shadow leaves
         uint responsivityRadius;    // soft dilation of the raw mask, in render pixels
+
+        // Emissive triangles for NEE, rebuilt every frame from the TLAS instances (emissiveTriangles.hlsl)
+        uint emissiveInstancesIndex; // EmissiveInstance per scene instance
+        uint emissiveTrianglesIndex; // EmissiveTriangle list
+        uint emissiveCdfIndex;       // float per triangle: inclusive prefix of EmissiveTriangle::power
+        uint emissiveGuideIndex;     // uint per triangle: guide[b] = first triangle whose cdf exceeds b / count of the total power
+        uint emissiveCounterIndex;   // uint[2]: triangles in the list, triangles wanted (above the capacity, the list grows)
+        uint emissiveArgsIndex;      // InstanceCullingDispatch: one thread per listed triangle
+        uint emissiveCapacity;       // triangles the list and the cdf can hold
+    };
+
+    struct EmissiveInstance
+    {
+        uint triangleOffset; // first entry of this instance in the triangle list
+        uint triangleCount;  // 0: not emissive, or not in the TLAS
+        uint lowLod;         // RTInstanceLowLodBit when the TLAS holds its low BLAS
+        uint pad;
+    };
+
+    struct EmissiveTriangle
+    {
+        float4 p0;           // xyz world position, w power: area x luminance of the constant emission (no texture)
+        float4 e1;           // xyz p1 - p0
+        float4 e2;           // xyz p2 - p0
+        uint instanceID;     // instance index | RTInstanceLowLodBit, as GetRTHit takes it
+        uint primitiveIndex; // in the LOD the TLAS holds
+        uint pad0;
+        uint pad1;
     };
     
     // ----------------- End RT stuff ------------------
@@ -777,6 +805,7 @@ namespace HLSL
     // guarantees the two compilers pack a run of C-style `uint x : 1` bitfields into a cbuffer
     // register the same way (unlike plain scalar fields, this was never actually verified for this
     // struct). A single explicit uint + named bit masks sidesteps the packing question entirely.
+    static const uint EditorDebugEmissiveTriangles = 1u << 0;
     static const uint EditorDebugBoundingVolumes = 1u << 1;
     static const uint EditorDebugAlbedo          = 1u << 2;
     static const uint EditorDebugNormals         = 1u << 3;

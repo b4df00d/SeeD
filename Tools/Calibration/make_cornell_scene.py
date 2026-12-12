@@ -1,9 +1,11 @@
 # Builds the "cornell" calibration scene and saves it as a .blend.
 #
-#   blender -b -P make_cornell_scene.py -- [out.blend]
+#   blender -b -P make_cornell_scene.py -- [--panel] [out.blend]
 #
 # A room-sized Cornell box lit only by a household bulb, so the full entry is
-# dominated by interreflection rather than by the sky. Same material rules as
+# dominated by interreflection rather than by the sky. With --panel the bulb is
+# replaced by an emissive ceiling panel (cornell_panel.blend): the same room lit
+# through SeeD's emissive triangles instead of an analytic light. Same material rules as
 # make_falloff_scene.py (metallic 0, roughness 1, IOR 1.5, GGX, Lambertian
 # diffuse) so the two renderers can agree.
 #
@@ -15,12 +17,16 @@ RES_X, RES_Y = 1280, 720
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT = os.path.join(HERE, "cornell.blend")
+DEFAULT_PANEL_OUT = os.path.join(HERE, "cornell_panel.blend")
 
 WIDTH, DEPTH, HEIGHT = 4.4, 3.5, 2.5      # m, interior (16:9 opening); the opening is at y = 0
 BULB_LUMENS = 1600.0                      # a common 100 W-equivalent household bulb
 BULB_WATTS = BULB_LUMENS / 683.0          # Blender / glTF SPEC convention (render_reference.WATTS_TO_LUMENS)
 BULB_RADIUS = 0.03
 BULB_DROP = 0.4                           # below the ceiling
+PANEL_SIZE = (1.2, 0.6)                   # m, centred under the ceiling
+PANEL_DROP = 0.3                          # below the ceiling: its back face lights the ceiling
+PANEL_STRENGTH = 5.0                      # Principled Emission Strength, white
 
 WHITE = (0.75, 0.75, 0.75)
 RED = (0.63, 0.065, 0.05)
@@ -55,6 +61,15 @@ def quad(name, verts, rgb, index):
     return obj
 
 
+def emissive_quad(name, verts, strength, index):
+    """A white diffuse quad that also emits, from both sides as Cycles' mesh emission does."""
+    obj = quad(name, verts, WHITE, index)
+    b = obj.data.materials[0].node_tree.nodes["Principled BSDF"]
+    b.inputs["Emission Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    b.inputs["Emission Strength"].default_value = strength
+    return obj
+
+
 def block(name, size, location, yaw_deg, rgb, index):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=location)
     obj = bpy.context.active_object
@@ -69,7 +84,9 @@ def block(name, size, location, yaw_deg, rgb, index):
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    out = os.path.abspath(argv[0]) if argv else DEFAULT_OUT
+    panel = "--panel" in argv
+    argv = [a for a in argv if not a.startswith("--")]
+    out = os.path.abspath(argv[0]) if argv else (DEFAULT_PANEL_OUT if panel else DEFAULT_OUT)
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
@@ -91,13 +108,18 @@ def main():
     block("TallBlock",  (0.8, 0.8, 1.5), (-0.9, 2.4, 0.75), 20.0, WHITE, 6)
     block("ShortBlock", (0.8, 0.8, 0.8), (1.0, 1.6, 0.4), -18.0, WHITE, 7)
 
-    bulb_data = bpy.data.lights.new("Bulb", type='POINT')
-    bulb_data.energy = BULB_WATTS
-    bulb_data.shadow_soft_size = BULB_RADIUS
-    bulb_data.use_soft_falloff = False
-    bulb = bpy.data.objects.new("Bulb", bulb_data)
-    sc.collection.objects.link(bulb)
-    bulb.location = (0.0, DEPTH * 0.5, HEIGHT - BULB_DROP)
+    if panel:
+        px, py, pz, cy = PANEL_SIZE[0] / 2, PANEL_SIZE[1] / 2, HEIGHT - PANEL_DROP, DEPTH * 0.5
+        emissive_quad("LightPanel", [(-px, cy - py, pz), (-px, cy + py, pz), (px, cy + py, pz), (px, cy - py, pz)],
+                      PANEL_STRENGTH, 8)
+    else:
+        bulb_data = bpy.data.lights.new("Bulb", type='POINT')
+        bulb_data.energy = BULB_WATTS
+        bulb_data.shadow_soft_size = BULB_RADIUS
+        bulb_data.use_soft_falloff = False
+        bulb = bpy.data.objects.new("Bulb", bulb_data)
+        sc.collection.objects.link(bulb)
+        bulb.location = (0.0, DEPTH * 0.5, HEIGHT - BULB_DROP)
 
     cam_data = bpy.data.cameras.new("CalibCam")
     cam_data.sensor_fit = 'VERTICAL'

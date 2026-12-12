@@ -36,7 +36,7 @@ That runs SeeD (the project's `[calibration]` section makes it render each entry
 and exit by itself), then `compare.py`. Add `-SkipCapture` to re-score images
 already in `out\` without re-rendering.
 
-The project holds four scenes, each with a `direct` and a `full` entry per
+The project holds five scenes, each with a `direct` and a `full` entry per
 format (`<scene>_direct` from the glTF, `<scene>_usd_direct` from the USD):
 
 - `falloff`: spheres on a ground plane under Blender's default sky and sun,
@@ -44,6 +44,10 @@ format (`<scene>_direct` from the glTF, `<scene>_usd_direct` from the USD):
 - `cornell`: a room-sized Cornell box lit only by a 1600 lm bulb (2.34 W),
   black world. `full` is dominated by interreflection, at indoor light levels
   about 1000x darker than the falloff scene.
+- `cornell_panel`: the same box lit only by a white emissive panel hung 0.3 m
+  under the ceiling (`make_cornell_scene.py --panel`), so all of its light goes
+  through SeeD's emissive triangles: light-list sampling, MIS with bounce rays,
+  and two-sided emission (the ceiling sees only the panel's back face).
 - `materials`: the falloff lighting with one Standard Shader Ball per OpenPBR
   lobe (glossy, rough and black dielectrics, two metals, coat, fuzz, smooth and
   rough glass), carried through glTF's KHR material extensions. Its reference
@@ -87,6 +91,7 @@ workflow (there is no freshness tracking):
 ```powershell
 blender -b Tools\Calibration\falloff.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 blender -b Tools\Calibration\cornell.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
+blender -b Tools\Calibration\cornell_panel.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 <blender 5.4> -b Tools\Calibration\materials.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 ```
 
@@ -100,6 +105,7 @@ To rebuild a scene from scratch (overwrites its `.blend`):
 ```powershell
 blender -b -P Tools\Calibration\make_falloff_scene.py
 blender -b -P Tools\Calibration\make_cornell_scene.py
+blender -b -P Tools\Calibration\make_cornell_scene.py -- --panel
 <blender 5.4> -b -P Tools\Calibration\make_materials_scene.py
 <blender 5.4> -b -P Tools\Calibration\make_classroom_scene.py
 ```
@@ -125,6 +131,8 @@ Each capture also records the GPU cost of every profiled pass (avg and min over
 the last 64 warmup frames) in `gpuTimings.csv` next to the project. run.ps1 then
 prints them summed over all entries against `gpuTimings_baseline.csv`. This is
 report only: clocks and heat move the numbers by a few percent, so compare `min`.
+The project sets `asyncCompute 0`: on its own queue a compute pass is timed while it
+overlaps graphics work, and its cost then depends on what runs beside it.
 
 ```
 python Tools\Calibration\timings.py Tools\Calibration classroom   # only the entries named *classroom*

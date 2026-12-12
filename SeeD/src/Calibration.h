@@ -276,6 +276,7 @@ private:
             world.CountQuery(Components::Camera::mask, 0));
 
         LogLights();
+        Log("[calibration]   emissive triangles {}", view.raytracingContext.emissiveTriangleCount);
         WriteTimings(name);
 
         renderer.WaitFrame();

@@ -10,7 +10,6 @@ extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\bin\\D3D
 #include "Shaders/structs.hlsl"
 
 #define FRAMEBUFFERING 2
-#define ASYNC_COMPUTE
 
         // Helper to compute aligned buffer sizes
 #ifndef ROUND_UP
@@ -880,6 +879,8 @@ public:
     bool forceNoRaytracing = false;
     // -noDLSS on the command line: skip NGX init, as on a non-NVIDIA GPU (DLSS::CreateDLSS)
     bool forceNoDLSS = false;
+    // compute passes on their own queue, overlapping graphics. Off: one queue, each pass timed alone
+    bool asyncCompute = true;
     bool isNvidia = false; // the adapter CreateDevice picked (DLSS needs it)
     // Highest HLSL shader model the device accepts (capped at 6_9), e.g. 0x69. Shader profiles
     // written as "xx_6_9" are rewritten to this before compiling.
@@ -921,7 +922,8 @@ public:
         ZoneScoped;
         descriptorHeap.Off();
         graphicQueue->Release();
-        computeQueue->Release();
+        if (asyncCompute)
+            computeQueue->Release();
         copyQueue->Release();
 
         Resource::ReleaseResources(true);
@@ -1109,20 +1111,21 @@ public:
         }
         graphicQueue->SetName(L"graphicQueue");
 
-#ifdef ASYNC_COMPUTE
-        commandQueueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_ALLOW_DYNAMIC_PRIORITY;
-        commandQueueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
-        commandQueueDesc.Type = D3D12_COMMAND_LIST_TYPE::D3D12_COMMAND_LIST_TYPE_COMPUTE;
-        hr = device->CreateCommandQueue(&commandQueueDesc, IID_PPV_ARGS(&computeQueue));
-        if (FAILED(hr))
+        if (asyncCompute)
         {
-            GPU::PrintDeviceRemovedReason(hr);
-            return;
+            commandQueueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_ALLOW_DYNAMIC_PRIORITY;
+            commandQueueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+            commandQueueDesc.Type = D3D12_COMMAND_LIST_TYPE::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+            hr = device->CreateCommandQueue(&commandQueueDesc, IID_PPV_ARGS(&computeQueue));
+            if (FAILED(hr))
+            {
+                GPU::PrintDeviceRemovedReason(hr);
+                return;
+            }
+            computeQueue->SetName(L"computeQueue");
         }
-        computeQueue->SetName(L"computeQueue");
-#else
-        computeQueue = graphicQueue;
-#endif
+        else
+            computeQueue = graphicQueue;
 
         commandQueueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
         commandQueueDesc.Type = D3D12_COMMAND_LIST_TYPE::D3D12_COMMAND_LIST_TYPE_COPY;
@@ -2111,9 +2114,7 @@ void CommandBuffer::On(ID3D12CommandQueue* _queue, String name)
 {
     queue = _queue;
     D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-#ifdef ASYNC_COMPUTE
-    if (queue == gpu.computeQueue) type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
-#endif
+    if (queue == gpu.computeQueue && gpu.asyncCompute) type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if (queue == gpu.copyQueue) type = D3D12_COMMAND_LIST_TYPE_COPY;
     HRESULT hr = gpu.device->CreateCommandAllocator(type, IID_PPV_ARGS(&cmdAlloc));
     if (FAILED(hr))
@@ -2658,6 +2659,8 @@ struct Profiler
 
     static uint QueueIndex(CommandBuffer& cb)
     {
+        if (cb.queue == gpu.graphicQueue)
+            return 0;
         if (cb.queue == gpu.computeQueue)
             return 1;
         if (cb.queue == gpu.copyQueue)

@@ -7,6 +7,7 @@ windowWidth 1280
 windowHeight 720
 vsync 0
 fullscreen 0
+asyncCompute 0
 upscalingTechnique 3
 dlssQuality 1
 lodDistanceMultiplier 0
@@ -23,6 +24,10 @@ capture falloff_usd_direct Source\falloff\falloff.usda out\falloff_usd_direct.ex
 capture falloff_usd_full Source\falloff\falloff.usda out\falloff_usd_full.exr 0 120
 capture cornell_usd_direct Source\cornell\cornell.usda out\cornell_usd_direct.exr 1 120
 capture cornell_usd_full Source\cornell\cornell.usda out\cornell_usd_full.exr 0 120
+capture cornell_panel_direct Source\cornell_panel\cornell_panel.gltf out\cornell_panel_direct.exr 1 120
+capture cornell_panel_full Source\cornell_panel\cornell_panel.gltf out\cornell_panel_full.exr 0 120
+capture cornell_panel_usd_direct Source\cornell_panel\cornell_panel.usda out\cornell_panel_usd_direct.exr 1 120
+capture cornell_panel_usd_full Source\cornell_panel\cornell_panel.usda out\cornell_panel_usd_full.exr 0 120
 capture materials_usd_direct Source\materials\materials.usda out\materials_usd_direct.exr 1 120
 capture materials_usd_full Source\materials\materials.usda out\materials_usd_full.exr 0 120
 capture classroom_direct Source\classroom\classroom.gltf out\classroom_direct.exr 1 120

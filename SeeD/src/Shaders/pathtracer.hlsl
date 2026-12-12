@@ -5,8 +5,7 @@
 #define SPECULAR_HITT_MAX               65504.0f // fp16 max: the specularHitDistance guide is R16_FLOAT, anything above becomes +Inf
 #define BOUNCES_MIN                     0
 #define BOUNCES_MAX                     10
-#define RIS_CANDIDATES_LIGHTS           8 // Number of candidates used for resampling of analytical lights
-#define SHADOW_RAY_IN_RIS               0 // Enable this to cast shadow rays for each candidate during resampling. This is expensive but increases quality
+#define RIS_CANDIDATES_LIGHTS           8 // light candidates per shading point
 #define SHARC_SEPARATE_EMISSIVE         1
 // Shader Execution Reordering (SM 6.9): regroup threads by hit coherence after traversal, before the divergent shading.
 // SER_SUPPORTED is passed by the shader compiler (1 when compiling with SM 6.9+, 0 otherwise).
@@ -178,6 +177,7 @@ void PathTraceRays()
         float hitDistance = 0.0f; // Used by denoiser
 
         bool internalRay = false;
+        float bsdfPdf = FLT_MAX; // mixture pdf of the current ray's direction (MIS), FLT_MAX: the camera ray or a delta lobe
 
         OpenPBRSurface s;
 
@@ -294,6 +294,7 @@ void PathTraceRays()
 #endif // SHARC_UPDATE
             // OpenPBRPrepare turns the normals toward the viewer (back faces, normal maps)
             OpenPBRData pbr = OpenPBRPrepare(s, viewVector);
+            pbr.emission *= BsdfHitEmissionWeight(payload.instanceID, payload.primitiveIndex, ray.Direction, payload.hitDistance, bsdfPdf);
             float3 geometryNormal = pbr.Ng;
 
             // hitT guide direction, picked before any of the breaks below (the ray is only traced
@@ -319,9 +320,22 @@ void PathTraceRays()
                 sharcHitData.materialDemodulation = max(diffuseAlbedo, 0.05f) + max(specularAlbedo, 0.02f);
             }
 #endif // SHARC_MATERIAL_DEMODULATION
+#if SHARC_UPDATE
 #if SHARC_SEPARATE_EMISSIVE
             sharcHitData.emissive = pbr.emission;
 #endif // SHARC_SEPARATE_EMISSIVE
+#else // SHARC_QUERY
+            // Emission is counted here, before the cache lookup can end the path (so the lookup must not
+            // add it again). On the primary surface and on the hit of its bounce ray it is direct light:
+            // the bounce ray carries its MIS share of the primary surface's NEE, which directOnly keeps
+#if SHARC_SEPARATE_EMISSIVE
+            sharcHitData.emissive = 0.0f;
+#endif // SHARC_SEPARATE_EMISSIVE
+            if (bounce <= 1)
+                accumulatedSampleData.radiance += pbr.emission * throughput;
+            else
+                sampleRadiance += pbr.emission * throughput;
+#endif // SHARC_UPDATE
 
 //#if SHARC_QUERY
 #ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
@@ -365,23 +379,14 @@ void PathTraceRays()
             // ray: everything that reads it -- emission, the unshadowed light evaluation, the BSDF sample
             // for the next ray -- runs first, and the shadow ray is traced last. With pbr live across it,
             // that TraceRay was the shader's register peak (126 -> 16 warps/SM).
-            // Same semantics as the previous order: emission and the BSDF sample are skipped on the last
+            // Same semantics as the previous order: the BSDF sample is skipped on the last
             // bounce, NEE is weighted by the throughput before roulette, SharcUpdateHit sees this hit's
             // full radiance (NEE included) and runs before the roulette / absorption breaks take effect.
             const bool lastBounce = bounce > BOUNCES_MAX; // terminate early on the last bounce (no BSDF sample)
 
-#if !(SHARC_UPDATE && SHARC_SEPARATE_EMISSIVE)
+#if SHARC_UPDATE && !SHARC_SEPARATE_EMISSIVE
             if (!lastBounce)
-            {
-#ifndef SHARC_UPDATE // == SHARC_QUERY
-                // The primary surface's own emission is direct light, like its NEE: it stays when
-                // directOnly drops sampleRadiance (the indirect light)
-                if (bounce == 0)
-                    accumulatedSampleData.radiance += pbr.emission;
-                else
-#endif
-                    sampleRadiance += pbr.emission * throughput;
-            }
+                sampleRadiance += pbr.emission;
 #endif
 
             // Direct light (next event estimation): one light, evaluated unshadowed here
@@ -391,26 +396,12 @@ void PathTraceRays()
             bool neeShadowRay = false;
             if (rtParameters.enableLighting)
             {
-                HLSL::Light light;
-                float lightWeight;
-                if (SampleLightRIS(rngState, hitPos, geometryNormal, light, lightWeight, AccelerationStructure))
+                LightSample light;
+                if (SampleLight(rngState, hitPos, light))
                 {
-                    float3 incidentVector;
-                    float lightDistance;
-                    float irradiance;
-                    float lightFalloff;
-                    float2 rand2 = float2(RNG(rngState), RNG(rngState));
-                    GetLightData(light, hitPos, rand2, rtParameters.enableSoftShadows, incidentVector, lightDistance, irradiance, lightFalloff);
-                    // Apply distance attenuation once, after RIS selection (see GetLightData comment).
-                    irradiance *= lightFalloff;
-                    float3 vectorToLight = -incidentVector;
-
-                    float3 lightContribution = light.color.xyz * irradiance * lightWeight;
-                    // Directional lights are defined at the top of the atmosphere (as the sky is)
-                    if (light.type == HLSL::LightType::Directional && viewContext.atmosphere.transmittanceLUT != HLSL::invalidUINT)
-                        lightContribution *= SampleTransmittance(viewContext.atmosphere, AtmospherePosition(viewContext.atmosphere, hitPos), vectorToLight);
-                    float bsdfPdf;
-                    lightContribution *= OpenPBREval(pbr, vectorToLight, bsdfPdf);
+                    float lightBsdfPdf;
+                    float3 lightContribution = light.radiance * OpenPBREval(pbr, light.direction, lightBsdfPdf);
+                    lightContribution *= LightSampleWeight(light, lightBsdfPdf);
 #ifndef SHARC_UPDATE // bounce 0 goes to accumulatedSampleData, unweighted
                     if (bounce != 0)
 #endif
@@ -420,8 +411,8 @@ void PathTraceRays()
                     {
                         neeRadiance = lightContribution;
                         neeShadowRay = light.castShadow;
-                        neeDirection = vectorToLight;
-                        neeDistance = lightDistance;
+                        neeDirection = light.direction;
+                        neeDistance = light.distance;
                     }
                 }
             }
@@ -440,11 +431,11 @@ void PathTraceRays()
             if (continuePath)
             {
                 float3 bsdfWeight;
-                float bsdfPdf;
+                float lobePdf;
                 uint bsdfFlags;
                 float lobeRoughness;
                 float3 nextDirection;
-                if (!OpenPBRSample(pbr, float3(RNG(rngState), RNG(rngState), RNG(rngState)), nextDirection, bsdfWeight, bsdfPdf, bsdfFlags, lobeRoughness))
+                if (!OpenPBRSample(pbr, float3(RNG(rngState), RNG(rngState), RNG(rngState)), nextDirection, bsdfWeight, lobePdf, bsdfFlags, lobeRoughness))
                     continuePath = false; // the sample was absorbed
                 else
                 {
@@ -468,6 +459,10 @@ void PathTraceRays()
                         if (bsdfFlags & OpenPBRSampleCrossesMedium)
                             internalRay = !internalRay;
                         throughput *= bsdfWeight;
+                        if (bsdfFlags & OpenPBRSampleDelta)
+                            bsdfPdf = FLT_MAX;
+                        else
+                            OpenPBREval(pbr, nextDirection, bsdfPdf);
                     }
                 }
             }

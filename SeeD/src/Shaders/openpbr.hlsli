@@ -128,6 +128,15 @@ float4 OpenPBRSampleTexture(uint textureIndex, OpenPBRTexCoord t, float rayLod)
 
 // normal / tangent / bitangent: interpolated world-space vertex frame (tangent and bitangent may be
 // 0 where the caller has none: the normal map is then skipped).
+// emission_luminance * emission_color as radiance, also what NEE samples on an emissive triangle
+float3 OpenPBREmission(HLSL::Material m, OpenPBRTexCoord uv)
+{
+    float3 emissionColor = m.emissionColorLuminance.rgb;
+    if (m.emissionTexture != HLSL::invalidUINT)
+        emissionColor *= SRGBToLinear(OpenPBRSampleTexture(m.emissionTexture, uv, 1).rgb);
+    return emissionColor * (m.emissionColorLuminance.a * OpenPBRNitsToRadiance);
+}
+
 OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 normal, float3 tangent, float3 bitangent)
 {
     OpenPBRSurface s;
@@ -179,10 +188,7 @@ OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 norma
     if (m.baseMetalnessTexture != HLSL::invalidUINT)
         s.base_metalness *= OpenPBRSampleTexture(m.baseMetalnessTexture, uv, 3).r;
 
-    float3 emissionColor = m.emissionColorLuminance.rgb;
-    if (m.emissionTexture != HLSL::invalidUINT)
-        emissionColor *= SRGBToLinear(OpenPBRSampleTexture(m.emissionTexture, uv, 1).rgb);
-    s.emission = emissionColor * (m.emissionColorLuminance.a * OpenPBRNitsToRadiance);
+    s.emission = OpenPBREmission(m, uv);
 
     s.geometricNormal = normalize(normal);
     s.normal = s.geometricNormal;
@@ -421,6 +427,7 @@ float3 OpenPBRSampleCosine(float2 u)
 static const uint OpenPBRSampleGlossy = 1u << 0;        // a microfacet lobe (not diffuse / fuzz)
 static const uint OpenPBRSampleTransmission = 1u << 1;  // the direction crossed the surface
 static const uint OpenPBRSampleCrossesMedium = 1u << 2; // ... into or out of a closed medium (not thin-walled / pass-through)
+static const uint OpenPBRSampleDelta = 1u << 3;         // pass-through: a direction OpenPBREval (and so NEE) never produces
 
 struct OpenPBRData
 {
@@ -769,7 +776,7 @@ bool OpenPBRSample(OpenPBRData c, float3 u, out float3 L, out float3 weight, out
         L = -c.V;
         weight = c.wTransparent / c.pTransparent;
         pdf = c.pTransparent;
-        flags = OpenPBRSampleTransmission;
+        flags = OpenPBRSampleTransmission | OpenPBRSampleDelta;
         roughness = 0.0f;
         return true;
     }

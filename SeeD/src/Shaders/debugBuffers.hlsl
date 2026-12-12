@@ -189,6 +189,42 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
         }
     }
 
+    // Emissive list check: the camera ray's TLAS hit, rebuilt from the listed triangle, must land where
+    // the ray hit. Green: listed and matching, red: listed but elsewhere, blue: an emitter missing from the list.
+    if ((editorContext.debugFlags & HLSL::EditorDebugEmissiveTriangles) && raytracing && cd.reverseZ > 0.0f)
+    {
+        RaytracingAccelerationStructure bvh = ResourceDescriptorHeap[rtParameters.BVH];
+        RayDesc ray;
+        ray.Origin = cd.camera.worldPos.xyz;
+        ray.Direction = cd.viewDir;
+        ray.TMin = 0.01f;
+        ray.TMax = 10000.0f;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+        query.TraceRayInline(bvh, RAY_FLAG_NONE, 0xFF, ray);
+        query.Proceed();
+        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            RWStructuredBuffer<HLSL::EmissiveInstance> emissiveInstances = ResourceDescriptorHeap[rtParameters.emissiveInstancesIndex];
+            HLSL::EmissiveInstance emissive = emissiveInstances[query.CommittedInstanceID() & ~HLSL::RTInstanceLowLodBit];
+            if (emissive.triangleCount > 0)
+            {
+                RWStructuredBuffer<uint> emissiveCounter = ResourceDescriptorHeap[rtParameters.emissiveCounterIndex];
+                RWStructuredBuffer<HLSL::EmissiveTriangle> triangles = ResourceDescriptorHeap[rtParameters.emissiveTrianglesIndex];
+                uint triangleIndex = emissive.triangleOffset + query.CommittedPrimitiveIndex();
+                float3 color = float3(0, 0, 1);
+                if (triangleIndex < emissiveCounter[0])
+                {
+                    HLSL::EmissiveTriangle tri = triangles[triangleIndex];
+                    float2 bary = query.CommittedTriangleBarycentrics();
+                    float3 rebuilt = tri.p0.xyz + bary.x * tri.e1.xyz + bary.y * tri.e2.xyz;
+                    float3 hit = ray.Origin + ray.Direction * query.CommittedRayT();
+                    color = length(rebuilt - hit) < 0.001f * query.CommittedRayT() + 0.001f ? float3(0, 1, 0) : float3(1, 0, 0);
+                }
+                lighted[dtid.xy] = float4(color, 1);
+            }
+        }
+    }
+
     if (editorContext.debugFlags & HLSL::EditorDebugBoundingVolumes) // daw boundingbox
     {
         int2 debugPixel = viewContext.mousePixel.xy / float2(viewContext.displayResolution.xy) * float2(viewContext.renderResolution.xy);
