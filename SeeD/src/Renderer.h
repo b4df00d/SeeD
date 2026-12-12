@@ -17,11 +17,6 @@ struct RenderSettings
     NVSDK_NGX_RayReconstruction_Hint_Render_Preset dlssdPreset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
 
     // ray tracing, copied into HLSL::RTParameters every frame (View::SetupRayTracingContextParams)
-    uint maxFrameFilteringCount = 1;
-    float spacialRadius = 0.0f; // spatial ReSTIR off by default: not properly tested yet (> 0 enables it)
-    uint spacialSampleCount = 16;
-    float reservoirRandBias = 0.0f;
-    float reservoirSpacialRandBias = 0.2f;
     float SHARCSceneScale = 20.0f;
     float SHARCRadianceScale = 1000.0f;     // SHARC's fixed-point accumulation factor (NVIDIA's suggested start): at 1, cached radiance below 1 truncates to 0
     float SHARCRoughnessThreshold = 0.33f;
@@ -553,7 +548,6 @@ struct RayTracingContext
     StructuredBuffer<D3D12_RAYTRACING_INSTANCE_DESC> instancesRayTracing;
     StructuredBuffer<uint> instancesRayTracingCount;
     Resource TLAS;
-    PerFrame<Resource> giReservoir;
 
     Resource SHARCHash;
     Resource SHARCAccumulation;
@@ -562,30 +556,16 @@ struct RayTracingContext
     uint seenClearCount = 0;      // World::clearCount last acted on
     uint resetHistoryFrames = 0;  // frames left with rtParameters.resetHistory set
 
-    void On(uint2 resolution)
+    void On()
     {
         instancesRayTracingCount.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
         EnsureTLASCapacity(1024);
 
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            giReservoir.Get(i).CreateBuffer<HLSL::GIReservoirCompressed>(resolution.x * resolution.y, "GIReservoir");
-        }
         uint SHARCEntryCount = (uint)pow(2, 22);
         SHARCHash.CreateBuffer(SHARCEntryCount * 8, 8, false, "SHARCHash");
         SHARCAccumulation.CreateBuffer(SHARCEntryCount * 16, 16, false, "SHARCAccumulation");
         SHARCResolved.CreateBuffer(SHARCEntryCount * 16, 16, false, "SHARCResolved");
 
-        //rtParameters.maxFrameFilteringCount = 1;
-        //rtParameters.spacialRadius = 64.0f;
-        //rtParameters.spacialSampleCount = 16;
-        //rtParameters.reservoirRandBias = 0.0;
-        //rtParameters.reservoirSpacialRandBias = 0.2;
-        //rtParameters.SHARCSceneScale = 20;
-        //rtParameters.SHARCRadianceScale = 1;
-        //rtParameters.SHARCRoughnessThreshold = 0.33;
-        //rtParameters.SHARCSamplesPerPixel = 1;
-        //rtParameters.SHARCAccumulationFrameNum = 128;
         rtParameters.SHARCEntriesNum = SHARCEntryCount;
         rtParameters.SHARCHashEntriesBufferIndex = SHARCHash.uav.offset;
         rtParameters.SHARCAccumulationBufferIndex = SHARCAccumulation.uav.offset;
@@ -638,11 +618,6 @@ struct RayTracingContext
         instancesRayTracing.Release();
         instancesRayTracingCount.Release();
         TLAS.Release();
-
-        for (uint i = 0; i < FRAMEBUFFERING; i++)
-        {
-            giReservoir.Get(i).Release();
-        }
         SHARCHash.Release();
         SHARCAccumulation.Release();
         SHARCResolved.Release();
@@ -764,8 +739,8 @@ public:
         atmosphere.skyViewLUT = HLSL::invalidUINT;
         atmosphere.aerialPerspectiveLUT = HLSL::invalidUINT;
         viewWorld.On();
-        if (!albedoFallback) // no TLAS, reservoirs, SHARC... on the albedo-only path
-            raytracingContext.On(renderResolution);
+        if (!albedoFallback) // no TLAS, SHARC... on the albedo-only path
+            raytracingContext.On();
         viewContext.On();
         editorContext.On();
     }
@@ -906,11 +881,6 @@ public:
         HLSL::RTParameters rayTracingContextParams = raytracingContext.rtParameters;
 
         const RenderSettings& s = renderSettings;
-        rayTracingContextParams.maxFrameFilteringCount = s.maxFrameFilteringCount;
-        rayTracingContextParams.spacialRadius = s.spacialRadius;
-        rayTracingContextParams.spacialSampleCount = s.spacialSampleCount;
-        rayTracingContextParams.reservoirRandBias = s.reservoirRandBias;
-        rayTracingContextParams.reservoirSpacialRandBias = s.reservoirSpacialRandBias;
         rayTracingContextParams.SHARCSceneScale = s.SHARCSceneScale;
         rayTracingContextParams.SHARCRadianceScale = s.SHARCRadianceScale;
         rayTracingContextParams.SHARCRoughnessThreshold = s.SHARCRoughnessThreshold;
@@ -924,8 +894,6 @@ public:
         rayTracingContextParams.responsivityRadius = s.responsivityRadius;
 
         rayTracingContextParams.BVH = raytracingContext.TLAS.srv.offset;
-        rayTracingContextParams.giReservoirIndex = raytracingContext.giReservoir.Get().uav.offset;
-        rayTracingContextParams.previousgiReservoirIndex = raytracingContext.giReservoir.GetPrevious().uav.offset;
         rayTracingContextParams.lightedIndex = GetRegisteredResource("lighted").uav.offset;
         rayTracingContextParams.specularHitDistanceIndex = GetRegisteredResource("specularHitDistance").uav.offset;
         rayTracingContextParams.responsivityMaskIndex = GetRegisteredResource("responsivityMask").uav.offset;
@@ -935,8 +903,8 @@ public:
         rayTracingContextParams.instancesRaytracingHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracing.GetResource().uav.offset;
         rayTracingContextParams.instancesRaytracingCountHeapIndex = albedoFallback ? HLSL::invalidUINT : raytracingContext.instancesRayTracingCount.GetResource().uav.offset;
 
-        // A cleared world invalidates the GI caches (SHARC grid keyed by position, ReSTIR reservoirs by
-        // pixel). Reset for a few frames: the old scene can still be in the TLAS and in frames in flight
+        // A cleared world invalidates the SHARC cache (its grid is keyed by position).
+        // Reset for a few frames: the old scene can still be in the TLAS and in frames in flight
         if (world.clearCount != raytracingContext.seenClearCount)
         {
             raytracingContext.seenClearCount = world.clearCount;
@@ -956,11 +924,9 @@ public:
 #ifdef SEED_DEPLOY
         editorContextParams.debugFlags = 0; // no debug passes in a deployed game (MainView::On)
 #else
-        bool debugLines = editorContext.EnsureDebugVertices(options.debugMode == Options::DebugMode::ray
-                                                            || options.debugMode == Options::DebugMode::boundingSphere);
+        bool debugLines = editorContext.EnsureDebugVertices(options.debugMode == Options::DebugMode::boundingSphere);
         editorContextParams.debugFlags =
-            (options.debugMode == Options::DebugMode::ray && debugLines ? HLSL::EditorDebugRays : 0)
-            | (options.debugMode == Options::DebugMode::boundingSphere && debugLines ? HLSL::EditorDebugBoundingVolumes : 0)
+            (options.debugMode == Options::DebugMode::boundingSphere && debugLines ? HLSL::EditorDebugBoundingVolumes : 0)
             | (options.debugDraw == Options::DebugDraw::albedo ? HLSL::EditorDebugAlbedo : 0)
             | (options.debugDraw == Options::DebugDraw::normals ? HLSL::EditorDebugNormals : 0)
             | (options.debugDraw == Options::DebugDraw::clusters ? HLSL::EditorDebugClusters : 0)
@@ -1878,7 +1844,7 @@ public:
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
 
-        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\raytracing2.hlsl|Update");
+        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\pathtracer.hlsl|Update");
         resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\SHARCResolve.hlsl|sharcResolve");
 
     }
@@ -1940,13 +1906,12 @@ class Lighting : public Pass
     ViewResource lighted{ this, "lighted", ViewTexture::RenderTarget(DXGI_FORMAT_R16G16B16A16_FLOAT) };
     ViewResource specularHitDistance{ this, "specularHitDistance", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
     ViewResource responsivityMask{ this, "responsivityMask", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) }; // DLSS-RR responsivity (R16F or R8_SNORM), > 0 = moving-object shadow
-    // responsivity.hlsl inputs: raytracing2.hlsl's raw this-frame flags, and the ping-pong presence history
+    // responsivity.hlsl inputs: pathtracer.hlsl's raw this-frame flags, and the ping-pong presence history
     ViewResource responsivityRaw{ this, "responsivityRaw", ViewTexture::Texture(DXGI_FORMAT_R8_UNORM) };
     ViewResource responsivityHistory0{ this, "responsivityHistory0", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) }; // R16F: R8 decay would stall on rounding
     ViewResource responsivityHistory1{ this, "responsivityHistory1", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
     ViewResource depth{ this, "depth" };
     Components::Handle<Components::Shader> rayDispatchShader;
-    Components::Handle<Components::Shader> applyLightingShader;
     Components::Handle<Components::Shader> responsivityShader;
 
 public:
@@ -1954,8 +1919,7 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\raytracing2.hlsl|Query");
-        applyLightingShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lighting.hlsl|Lighting");
+        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\pathtracer.hlsl|Query");
         responsivityShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\responsivity.hlsl|Responsivity");
 
         Open();
@@ -1984,7 +1948,7 @@ public:
 
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        // Trace rays (+ temporal ReSTIR)
+        // Path trace: direct + indirect light into lighted
         Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader.Get().id, true);
         // global root sig for ray tracing is the same as compute shaders
         commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
@@ -1992,11 +1956,10 @@ public:
         drd.Width = view->renderResolution.x;
         drd.Height = view->renderResolution.y;
         {
-            GPUMarker marker(commandBuffer.Get(), "lightingTrace"); // trace + temporal ReSTIR
+            GPUMarker marker(commandBuffer.Get(), "lightingTrace");
             commandBuffer->cmd->DispatchRays(&drd);
         }
 
-        view->raytracingContext.giReservoir.Get().Barrier(commandBuffer.Get());
         lighted.Get().Barrier(commandBuffer.Get());
         specularHitDistance.Get().Barrier(commandBuffer.Get());
         responsivityRaw.Get().Barrier(commandBuffer.Get());
@@ -2012,22 +1975,6 @@ public:
         responsivityHistory0.Get().Barrier(commandBuffer.Get());
         responsivityHistory1.Get().Barrier(commandBuffer.Get());
 
-        // close the "lighting" zone (trace + temporal ReSTIR) and time the second dispatch separately
-        profiler.EndProfile(commandBuffer.Get());
-        profiler.StartProfile(commandBuffer.Get(), "lightingApply");
-
-        // Lighting (+ spacial ResTIR)
-        Shader& applyLighting = *assetLibrary.Get<Shader>(applyLightingShader.Get().id, true);
-        commandBuffer->SetRaytracing(applyLighting, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters));
-        drd = applyLighting.GetRTDesc();
-        drd.Width = view->renderResolution.x;
-        drd.Height = view->renderResolution.y;
-        {
-            GPUMarker marker(commandBuffer.Get(), "lightingApply"); // shading + spatial ReSTIR
-            commandBuffer->cmd->DispatchRays(&drd);
-        }
-
-        lighted.Get().Barrier(commandBuffer.Get());
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
         Close();
@@ -2130,7 +2077,7 @@ public:
             depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
             // the flags, not options: they are only set once the line buffer exists (SetupEditorParams)
-            if (view->editorContext.editorContext.debugFlags & (HLSL::EditorDebugRays | HLSL::EditorDebugBoundingVolumes))
+            if (view->editorContext.editorContext.debugFlags & HLSL::EditorDebugBoundingVolumes)
             {
                 SetupView(view, { &lighted.Get() }, false, nullptr, false, false); // debug.hlsl's line PSOs have no depth format (Loading.h lineList): no DSV may be bound
 

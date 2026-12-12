@@ -8,8 +8,8 @@
 //
 // Per entry: unload whatever is loaded, load the entry's scene, wait for
 // streaming to settle, warm up, grab one frame, write it. One frame is enough
-// because DLSS-RR does the denoising; the warmup is what matters, since DLSS-RR,
-// the ReSTIR reservoirs and the SHARC cache all converge from scratch.
+// because DLSS-RR does the denoising; the warmup is what matters, since DLSS-RR
+// and the SHARC cache both converge from scratch.
 //
 // The captured image is linear HDR from before tonemapping, which is the whole
 // point: it can be compared against a path tracer without a display transform in
@@ -46,6 +46,7 @@ public:
     uint expectedWidth = 0;    // what the project asked the window for; a smaller
     uint expectedHeight = 0;   // client area silently invalidates the comparison
     String logPath;
+    String timingsPath;        // per-pass GPU cost of every capture, read by timings.py
 
     void On()
     {
@@ -54,6 +55,8 @@ public:
         // it. The log file is how run.ps1 reports, and the record of what a
         // capture actually did.
         std::ofstream truncate((std::string)logPath, std::ios::trunc);
+        std::ofstream timings((std::string)timingsPath, std::ios::trunc);
+        timings << "capture,queue,pass,avgMs,minMs\n";
     }
 
     bool Active() const { return !captures.empty(); }
@@ -172,7 +175,7 @@ private:
     }
 
     // Slides every camera along world X; the renderer rebuilds the camera matrix from the Transform
-    // each frame, so the motion vectors, ReSTIR reprojection and DLSS-RR history all see the move.
+    // each frame, so the motion vectors and DLSS-RR history all see the move.
     void MoveCameras(float speed)
     {
         World::EntityList cameras = world.Query(Components::Camera::mask | Components::Transform::mask, 0, false);
@@ -220,6 +223,37 @@ private:
         }
     }
 
+    // Each pass's GPU cost over the profiler's last FilterSize frames, all inside the warmup.
+    // min is the stable figure; avg also catches periodic spikes.
+    void WriteTimings(const String& name)
+    {
+        static const char* queueNames[Profiler::PerQueueData::queueCount] = { "graphic", "compute", "copy" };
+        std::ofstream f((std::string)timingsPath, std::ios::app);
+        std::lock_guard<std::recursive_mutex> guard(profiler.lock);
+        for (uint q = 0; q < Profiler::PerQueueData::queueCount; q++)
+        {
+            for (Profiler::ProfileData& profile : profiler.queueProfile[q].entries)
+            {
+                if (profile.name == nullptr || profile.name[0] == '\0')
+                    continue;
+                double sum = 0.0;
+                double lowest = 0.0;
+                uint samples = 0;
+                for (double t : profile.TimeSamples)
+                {
+                    if (t <= 0.0)
+                        continue;
+                    lowest = samples == 0 ? t : std::min(lowest, t);
+                    sum += t;
+                    samples++;
+                }
+                if (samples > 0)
+                    f << name.c_str() << "," << queueNames[q] << "," << profile.name << ","
+                      << std::format("{:.4f},{:.4f}", sum / samples, lowest) << "\n";
+            }
+        }
+    }
+
     bool CaptureTo(Renderer& renderer, const String& name, const String& outPath)
     {
         MainView& view = renderer.mainView;
@@ -242,6 +276,7 @@ private:
             world.CountQuery(Components::Camera::mask, 0));
 
         LogLights();
+        WriteTimings(name);
 
         renderer.WaitFrame();
 

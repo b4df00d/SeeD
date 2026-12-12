@@ -61,7 +61,7 @@ float3 SampleHenyeyGreenstein(float g, float3 axis, float2 u)
     return normalize(axis * cosTheta + (tangent * cos(phi) + bitangent * sin(phi)) * sinTheta);
 }
 
-// Read-only view of the SHARC radiance cache, built exactly as raytracing2.hlsl does (same camera
+// Read-only view of the SHARC radiance cache, built exactly as pathtracer.hlsl does (same camera
 // for the grid levels, or the lookups miss its entries)
 SharcParameters GetSharcParameters()
 {
@@ -384,7 +384,7 @@ void RayGen()
             OpenPBRSurface s = GetRTSurface(payload.instanceID, payload.primitiveIndex, payload.barycentrics);
             SharcHitData sharcHitData;
             sharcHitData.positionWorld = worldPos + dir * payload.hitDistance;
-            sharcHitData.normalWorld = dot(s.geometricNormal, dir) > 0.0f ? -s.geometricNormal : s.geometricNormal; // same key as raytracing2.hlsl
+            sharcHitData.normalWorld = dot(s.geometricNormal, dir) > 0.0f ? -s.geometricNormal : s.geometricNormal; // same key as pathtracer.hlsl
             sharcHitData.emissive = OpenPBRPrepare(s, -dir).emission;
             float3 sharcRadiance;
             if (SharcGetCachedRadiance(GetSharcParameters(), sharcHitData, sharcRadiance, false))
@@ -402,52 +402,6 @@ void RayGen()
     float sigmaTMean = dot(sigmaT, 1.0f / 3.0f);
     float3 albedoL = sigmaS * inScattered / sigmaTMean;
     froxelData[DispatchRaysIndex().xyz] = float4(min(albedoL, FP16_MAX), min(sigmaTMean, FP16_MAX));
-}
-
-
-[shader("miss")]
-void Miss(inout RayPayload payload : SV_RayPayload)
-{
-    payload.hitDistance = -1.0f;
-}
-
-[shader("closesthit")]
-void ClosestHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    payload.instanceID = InstanceID();
-    payload.primitiveIndex = PrimitiveIndex();
-    payload.geometryIndex = GeometryIndex();
-    payload.barycentrics = attrib.uv;
-
-    uint packedDistance = asuint(RayTCurrent()) & (~0x1u);
-    packedDistance |= HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 0x1 : 0x0;
-    payload.hitDistance = asfloat(packedDistance);
-}
-
-[shader("anyhit")]
-void AnyHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    AlphaTestAnyHit(attrib);
-}
-
-// Load-bearing: shadow rays trace with RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, so reaching
-// the miss shader is the only signal that the ray was not occluded
-[shader("miss")]
-void MissShadow(inout ShadowRayPayload payload : SV_RayPayload)
-{
-    payload.missed = 1;
-}
-
-[shader("closesthit")]
-void ClosestHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    payload.visibility = float3(0.0f, 0.0f, 0.0f);
-}
-
-[shader("anyhit")]
-void AnyHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    AlphaTestAnyHitShadow(attrib);
 }
 
 #ifndef RAY_DISPATCH

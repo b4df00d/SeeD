@@ -47,7 +47,7 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
     if (hasHit && (editorContext.debugFlags & HLSL::EditorDebugTriangles))
         albedo = RandUINT(hit.meshletIndex * HLSL::max_triangles + hit.triangleIndex); // unique seed per triangle
 
-    // the albedo fallback has no TLAS, reservoirs or SHARC (View::albedoFallback): RT-only views stay off
+    // the albedo fallback has no TLAS or SHARC (View::albedoFallback): RT-only views stay off
     bool raytracing = rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT;
 
     if ((editorContext.debugFlags & (HLSL::EditorDebugAlbedo | HLSL::EditorDebugClusters | HLSL::EditorDebugTriangles)) != 0)
@@ -135,7 +135,7 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
         gridParameters.sceneScale = rtParameters.SHARCSceneScale;
         gridParameters.levelBias = SHARC_GRID_LEVEL_BIAS;
 
-        // Must match the position the SHARC update/query passes hash at bounce 0 (raytracing2.hlsl uses
+        // Must match the position the SHARC update/query passes hash at bounce 0 (pathtracer.hlsl uses
         // cd.offsetedWorldPos). The raw depth-reconstructed worldPos jitters by +-epsilon, so on a plane lying
         // exactly on a voxel boundary (floor at y=0, ...) floor(pos/voxelSize) flips per pixel -> random keys.
         float3 probePos = cd.offsetedWorldPos;
@@ -214,16 +214,6 @@ void Lighting(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, u
             float radius = instance.GetScale() * meshBS.w;
             DrawSphere(center, radius);
             }
-        }
-    }
-    if ((editorContext.debugFlags & HLSL::EditorDebugRays) && raytracing) // daw ray
-    {
-        RWStructuredBuffer<HLSL::GIReservoirCompressed> giReservoir = ResourceDescriptorHeap[rtParameters.giReservoirIndex];
-        HLSL::GIReservoir r = UnpackGIReservoir(giReservoir[dtid.x + dtid.y * viewContext.renderResolution.x]);
-        uint2 debugPixel = viewContext.mousePixel.xy / float2(viewContext.displayResolution.xy) * float2(viewContext.renderResolution.xy);
-        if (abs(length(debugPixel - dtid.xy)) < 6)
-        {
-            DrawLine(cd.offsetedWorldPos, cd.offsetedWorldPos + r.dir.xyz * min(r.dist, 2));
         }
     }
 }

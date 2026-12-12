@@ -86,7 +86,6 @@ struct Options
     enum class DebugMode
     {
         none,
-        ray,
         boundingSphere,
     };
     DebugMode debugMode = DebugMode::none;

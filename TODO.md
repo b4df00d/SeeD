@@ -4,7 +4,7 @@ Roadmap, moved out of the top of Main.cpp. `[X]` done, `[O]` in progress, `[ ]` 
 
 ## [X] 1. Shader Execution Reordering (SER)
 https://devblogs.microsoft.com/directx/shader-execution-reordering/
-- Target the EXISTING DXR pipeline. raytracing2.hlsl already has
+- Target the EXISTING DXR pipeline. pathtracer.hlsl already has
  raygeneration/miss/closesthit/anyhit shaders + TraceRay/DispatchRays,
  so no DXR rewrite is needed.
 - Use MaybeReorderThread to reorder by hit/material coherence AFTER
@@ -15,7 +15,7 @@ https://devblogs.microsoft.com/directx/shader-execution-reordering/
 ## [X] 2. Opacity Micro Map (OMM)
 https://github.com/NVIDIA-RTX/OMM
 - Cutout already works in RT but is costly: it goes through the any-hit
- shaders in raytracing2.hlsl (alpha test in any-hit).
+ shaders in pathtracer.hlsl (alpha test in any-hit).
 - OMM lets the RT cores skip most any-hit invocations (known-opaque /
  known-transparent micro-triangles), keeping any-hit only for the
  unknown border region.

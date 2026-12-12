@@ -360,3 +360,52 @@ void AlphaTestAnyHitShadow(Attributes attrib)
         AcceptHitAndEndSearch();
 }
 
+
+// -------------------------------------------------------------------------
+//    Hit groups, shared by every ray tracing library that includes this file
+// -------------------------------------------------------------------------
+[shader("miss")]
+void Miss(inout RayPayload payload : SV_RayPayload)
+{
+    payload.hitDistance = -1.0f;
+}
+
+[shader("closesthit")]
+void ClosestHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
+{
+    payload.instanceID = InstanceID();
+    payload.primitiveIndex = PrimitiveIndex();
+    payload.geometryIndex = GeometryIndex();
+    payload.barycentrics = attrib.uv;
+
+    uint packedDistance = asuint(RayTCurrent()) & (~0x1u);
+    packedDistance |= HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 0x1 : 0x0;
+    payload.hitDistance = asfloat(packedDistance);
+}
+
+[shader("anyhit")]
+void AnyHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
+{
+    AlphaTestAnyHit(attrib);
+}
+
+
+// Load-bearing: shadow rays trace with RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, so reaching
+// the miss shader is the only signal that the ray was not occluded
+[shader("miss")]
+void MissShadow(inout ShadowRayPayload payload : SV_RayPayload)
+{
+    payload.missed = 1;
+}
+
+[shader("closesthit")]
+void ClosestHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
+{
+    payload.visibility = float3(0.0f, 0.0f, 0.0f);
+}
+
+[shader("anyhit")]
+void AnyHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
+{
+    AlphaTestAnyHitShadow(attrib);
+}

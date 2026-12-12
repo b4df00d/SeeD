@@ -11,9 +11,9 @@ cbuffer CustomRT : register(b3)
 
 #pragma compute Responsivity Responsivity
 
-// DLSS-RR responsivity mask (pInResponsivityMask, Preset F only), run by Lighting after raytracing2.hlsl.
+// DLSS-RR responsivity mask (pInResponsivityMask, Preset F only), run by Lighting after pathtracer.hlsl.
 //
-// raytracing2.hlsl only flags the pixels in a moving object's shadow THIS frame. The ground the shadow
+// pathtracer.hlsl only flags the pixels in a moving object's shadow THIS frame. The ground the shadow
 // just left is lit again, so it is not flagged, and RR keeps its old "shadowed" history there: the trail.
 // Here the raw flags are softly dilated (RR works on neighbourhoods, and the soft shadow edge is noisy)
 // and max'ed with last frame's presence, reprojected through the motion vectors and decayed, so the

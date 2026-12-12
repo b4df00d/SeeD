@@ -119,6 +119,18 @@ the disagreement varies per object, which is a BRDF or falloff problem. The
 false-colour panel tells them apart at a glance: a flat tint is a gain error,
 structure is not.
 
+## GPU cost
+
+Each capture also records the GPU cost of every profiled pass (avg and min over
+the last 64 warmup frames) in `gpuTimings.csv` next to the project. run.ps1 then
+prints them summed over all entries against `gpuTimings_baseline.csv`. This is
+report only: clocks and heat move the numbers by a few percent, so compare `min`.
+
+```
+python Tools\Calibration\timings.py Tools\Calibration classroom   # only the entries named *classroom*
+python Tools\Calibration\timings.py Tools\Calibration --save-baseline
+```
+
 ## Adding a scene
 
 1. Build a `.blend` (copy `make_falloff_scene.py` as a starting point). Give
@@ -140,7 +152,7 @@ silently resampling.
 Every capture also writes DLSS-RR's inputs at render resolution, never scored:
 `out\<name>_{motion,albedo,specularAlbedo,normal,specularHitDistance}.exr`.
 A 6th `capture` field, `cameraSpeed` (m per frame along world X), slides the
-camera during warmup, so motion vectors, ReSTIR reprojection and the DLSS-RR
+camera during warmup, so motion vectors and the DLSS-RR
 history all see a moving view (motion should then be positive in x, 0 in y,
 larger on closer surfaces). Use it in a scratch project: a moved camera no
 longer matches the reference.

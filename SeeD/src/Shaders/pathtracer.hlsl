@@ -38,53 +38,6 @@ GlobalRootSignature SeeDRootSignatureRT =
 #pragma raytracing Update SHARC_UPDATE
 #pragma raytracing Query SHARC_QUERY
 
-
-[shader("miss")]
-void Miss(inout RayPayload payload : SV_RayPayload)
-{
-    payload.hitDistance = -1.0f;
-}
-
-[shader("closesthit")]
-void ClosestHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    payload.instanceID = InstanceID();
-    payload.primitiveIndex = PrimitiveIndex();
-    payload.geometryIndex = GeometryIndex();
-    payload.barycentrics = attrib.uv;
-
-    uint packedDistance = asuint(RayTCurrent()) & (~0x1u);
-    packedDistance |= HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 0x1 : 0x0;
-    payload.hitDistance = asfloat(packedDistance);
-}
-
-[shader("anyhit")]
-void AnyHit(inout RayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    AlphaTestAnyHit(attrib);
-}
-
-
-// Load-bearing: shadow rays trace with RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, so reaching
-// the miss shader is the only signal that the ray was not occluded
-[shader("miss")]
-void MissShadow(inout ShadowRayPayload payload : SV_RayPayload)
-{
-    payload.missed = 1;
-}
-
-[shader("closesthit")]
-void ClosestHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    payload.visibility = float3(0.0f, 0.0f, 0.0f);
-}
-
-[shader("anyhit")]
-void AnyHitShadow(inout ShadowRayPayload payload : SV_RayPayload, in Attributes attrib : SV_IntersectionAttributes)
-{
-    AlphaTestAnyHitShadow(attrib);
-}
-
 struct AccumulatedSampleData
 {
     float3 radiance;
@@ -100,6 +53,20 @@ float4 ResolveSampleData(inout AccumulatedSampleData accumulatedSampleData, uint
     accumulatedSampleData.radiance *= (intensityScale / sampleNum);
     return float4(accumulatedSampleData.radiance, 1.0f);
     //u_Output[DispatchRaysIndex().xy] = float4(accumulatedSampleData.radiance, 1.0f);
+}
+
+// The sky pixels' output: what the camera ray sees, no hit distance to guide DLSS-RR, no shadow
+void WriteSky(uint2 pixel)
+{
+    GBufferCameraData cd = GetGBufferCameraData(pixel, true);
+    RWTexture2D<float4> lighted = ResourceDescriptorHeap[rtParameters.lightedIndex];
+    RWTexture2D<float> specularHitDistance = ResourceDescriptorHeap[rtParameters.specularHitDistanceIndex];
+    RWTexture2D<float> responsivityRaw = ResourceDescriptorHeap[rtParameters.responsivityRawIndex];
+    // The sun disk's true radiance (~1.5e7 for a 1000 W/m^2 sun) overflows the R16F target: clamped
+    float3 sunDisk = min(SunDiskLuminance(viewContext.atmosphere, cd.camera.worldPos.xyz, cd.viewDir), 32000.0f);
+    lighted[pixel] = float4(Sky(cd.viewDir) + sunDisk, 1);
+    specularHitDistance[pixel] = SPECULAR_HITT_MAX; // "infinitely far"; 10000*100 overflowed R16_FLOAT to +Inf
+    responsivityRaw[pixel] = 0.0f;
 }
 
 // Rebuilt per bounce instead of held across the loop: everything live over a TraceRay is spilled to
@@ -163,8 +130,7 @@ void PathTraceRays()
     // there: the shadow fades and leaves a trail. The mask tells RR to favour this frame's color.
     const uint responsivityBit = 0x8000u;
     // Direction of the dedicated hitT guide ray (see after the sample loop), sampled at bounce 0 where
-    // the primary surface is already resolved: bit 31 = valid, 15:15 octahedral. 1 = sky pixel, 0 = not
-    // decided yet. Re-resolving the surface after the loop (visibility buffer + material textures) cost
+    // the primary surface is already resolved: bit 31 = valid, 15:15 octahedral, 0 = not decided yet. Re-resolving the surface after the loop (visibility buffer + material textures) cost
     // ~0.85 ms on its own, even when the roughness test then skipped the ray.
     uint specularGuideDir = 0;
 
@@ -173,11 +139,17 @@ void PathTraceRays()
     float2 rand2 = float2(RNG(rngState), RNG(rngState));
     pixel = pixel / (float2)launchDimensions * (float2)viewContext.renderResolution + (rand2 * rtParameters.probeDownsampling);
 #endif
+
+    // Sky: no surface to light, the sky and the sun disk are the pixel
+    Texture2D<float> depth = ResourceDescriptorHeap[viewContext.depthIndex];
+    if (!(depth[pixel] > 0.0f))
+    {
+        if (!isUpdatePass)
+            WriteSky(pixel);
+        return;
+    }
+
     RaytracingAccelerationStructure AccelerationStructure = ResourceDescriptorHeap[rtParameters.BVH];
-    /*
-    if (!isUpdatePass)
-        lighted[launchIndex] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    */
 
 
     const int samplesPerPixel = isUpdatePass ? 1 : rtParameters.SHARCSamplesPerPixel;
@@ -187,39 +159,15 @@ void PathTraceRays()
         SharcState sharcState;
         SharcInit(sharcState);
 
-    float primaryRoughtness = 1;
-
-    // First indirect segment, kept for temporal ReSTIR after the path loop. Only what RESTIR()
-    // reads, not a full RESTIRRay (origin + hit position collapse to a distance, proba is 1).
-    float3 restirDirection = 0;
-    float3 restirHitNormal = 0;
-    float restirHitDistance = 0;
-
-        /*
-        float2 pixel = float2(launchIndex);
-        pixel += (g_Global.enableJitter || isUpdatePass) ? float2(RNG(rngState), RNG(rngState)) : 0.5f.xx;
-        RayDesc ray = GeneratePinholeCameraRay(pixel / launchDimensions,
-            isUpdatePass ? g_Lighting.updatePassView.matViewToWorld : g_Lighting.view.matViewToWorld,
-            isUpdatePass ? g_Lighting.updatePassView.matViewToClip : g_Lighting.view.matViewToClip);
-        */
         // Camera data is used here and recomputed after the path loop, NOT held across it: bounce 0
         // reads its hit distance from ray.TMax and rebuilds its offset hit position from the ray.
-        // Temporal ReSTIR's reprojection inputs are evaluated here too (they don't depend on the path)
-        // and carried as 2 dwords, rather than recomputing the camera data after the loop, where its
-        // motion / previous-depth loads had nothing left to overlap with.
         RayDesc ray;
-        uint restirPrevPixel;
-        float restirReprojectionConfidence;
         {
             GBufferCameraData cd = GetGBufferCameraData(pixel);
             ray.Origin = cd.camera.worldPos.xyz;
             ray.Direction = cd.viewDir;
             ray.TMin = 0.01f;
             ray.TMax = cd.viewDist; // reset to TRACING_DISTANCE once bounce 0 has read it
-            restirPrevPixel = PackPixel(uint2(cd.previousPixel));
-            restirReprojectionConfidence = ReprojectionConfidence(cd);
-            if (!(cd.reverseZ > 0.0))
-                specularGuideDir = 1; // sky: no guide ray
         }
 
         float3 sampleRadiance = float3(0.0f, 0.0f, 0.0f);
@@ -256,12 +204,10 @@ void PathTraceRays()
                 s = GetPrimarySurface(pixel);
 
                 // == GBufferCameraData::offsetedWorldPos (s.geometricNormal is the visibility normal its
-                // worldNorm holds): lighting.hlsl's spatial reuse rebuilds this origin for its neighbours
+                // worldNorm holds), the position debugBuffers.hlsl hashes for the SHARC probe view
                 float viewDist = ray.TMax;
                 hitPos = ray.Origin + ray.Direction * viewDist - ray.Direction * 0.002 * viewDist + s.geometricNormal * 0.002 * viewDist;
                 ray.TMax = TRACING_DISTANCE;
-
-                primaryRoughtness = s.specular_roughness;
             }
             else
             {
@@ -304,13 +250,6 @@ void PathTraceRays()
             sampleRadiance = float3(0.0f, 0.0f, 0.0f);
             throughput = float3(1.0f, 1.0f, 1.0f);
 #endif // SHARC_UPDATE
-
-            if(bounce == 1)
-            {
-                restirDirection = ray.Direction;
-                restirHitNormal = s.normal;
-                restirHitDistance = length(hitPos - ray.Origin);
-            }
 
             hitDistance = payload.Hit() ? payload.hitDistance : TRACING_DISTANCE * 100;
 
@@ -435,9 +374,8 @@ void PathTraceRays()
             if (!lastBounce)
             {
 #ifndef SHARC_UPDATE // == SHARC_QUERY
-                // The primary surface's own emission is direct light, like the NEE: sampleRadiance
-                // becomes the ReSTIR GI sample, reprojected and shared between pixels, which would drag
-                // the emitter's colour across the screen whenever the camera or the object moves.
+                // The primary surface's own emission is direct light, like its NEE: it stays when
+                // directOnly drops sampleRadiance (the indirect light)
                 if (bounce == 0)
                     accumulatedSampleData.radiance += pbr.emission;
                 else
@@ -572,22 +510,9 @@ void PathTraceRays()
 
         if (!isUpdatePass)
         {
-            RESTIRRay indirectRay;
-            indirectRay.Origin = 0;
-            indirectRay.Direction = restirDirection;
-            indirectRay.HitPosition = restirDirection * restirHitDistance; // RESTIR only uses |HitPosition - Origin|
-            indirectRay.HitNormal = restirHitNormal;
-            indirectRay.HitRadiance = sampleRadiance;
-            indirectRay.proba = 1;
-
-            // Always run temporal ReSTIR so the reservoir is populated for the spatial
-            // reuse pass (lighting.hlsl), even when temporal filtering is disabled
-            // (maxFrameFilteringCount == 1 -> the reservoir just holds this frame's sample).
-            RESTIR(rtParameters, indirectRay, rtParameters.previousgiReservoirIndex, rtParameters.giReservoirIndex, pixel, UnpackPixel(restirPrevPixel), restirReprojectionConfidence, rngState, 1-primaryRoughtness);
-
-            // Pass 1 composites DIRECT light only (added into accumulatedSampleData at bounce 0).
-            // The indirect radiance is resolved from the reservoir AFTER spatial reuse in
-            // lighting.hlsl, which does lighted += indirect.
+            // direct light went into accumulatedSampleData at bounce 0, this is the indirect light
+            if (!rtParameters.directOnly)
+                accumulatedSampleData.radiance += sampleRadiance;
 
             if (editorContext.debugFlags & HLSL::EditorDebugGIBounces)// Bounce Heatmap
                 debugBounce = bounce;
@@ -698,7 +623,6 @@ void PathTraceRays()
     // Prefer the specular-lobe distance, fall back to the diffuse-lobe first-bounce distance
     // (rough surfaces, or the specular sample went under the surface), and only write 0
     // ("reflection sits on the surface") when the path never left the primary hit.
-    // lighting.hlsl overwrites this for sky pixels and must not clear it for the rest.
     float outSpecularHitT = specularHitTCount > 0 ? specularHitTSum / specularHitTCount
                           : (anyHitTCount > 0 ? anyHitTSum / anyHitTCount : 0.0f);
     specularHitDistance[pixel] = min(outSpecularHitT, SPECULAR_HITT_MAX);

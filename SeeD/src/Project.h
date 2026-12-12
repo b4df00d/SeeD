@@ -177,11 +177,6 @@ public:
         f << "distanceCullingValueRT " << options.distanceCullingValueRT << "\n";
 
         const RenderSettings& rt = renderSettings;
-        f << "maxFrameFilteringCount " << rt.maxFrameFilteringCount << "\n";
-        f << "spacialRadius " << rt.spacialRadius << "\n";
-        f << "spacialSampleCount " << rt.spacialSampleCount << "\n";
-        f << "reservoirRandBias " << rt.reservoirRandBias << "\n";
-        f << "reservoirSpacialRandBias " << rt.reservoirSpacialRandBias << "\n";
         f << "SHARCSceneScale " << rt.SHARCSceneScale << "\n";
         f << "SHARCRadianceScale " << rt.SHARCRadianceScale << "\n";
         f << "SHARCRoughnessThreshold " << rt.SHARCRoughnessThreshold << "\n";
@@ -299,6 +294,7 @@ public:
         calibration.expectedWidth = windowWidth;
         calibration.expectedHeight = windowHeight;
         calibration.logPath = SceneAbs(String("calibration.log"));
+        calibration.timingsPath = SceneAbs(String("gpuTimings.csv"));
 
         ui.imguiIniPath = imguiIniPath;
         for (EditorWindow* ew : EditorWindow::guiWindows)
@@ -352,11 +348,6 @@ private:
                 else if (key == "lodDistanceMultiplier") lodDistanceMultiplier = std::stof(val);
                 else if (key == "distanceCullingValue") distanceCullingValue = std::stof(val);
                 else if (key == "distanceCullingValueRT") distanceCullingValueRT = std::stof(val);
-                else if (key == "maxFrameFilteringCount") renderSettings.maxFrameFilteringCount = (uint)std::stoul(val);
-                else if (key == "spacialRadius") renderSettings.spacialRadius = std::stof(val);
-                else if (key == "spacialSampleCount") renderSettings.spacialSampleCount = (uint)std::stoul(val);
-                else if (key == "reservoirRandBias") renderSettings.reservoirRandBias = std::stof(val);
-                else if (key == "reservoirSpacialRandBias") renderSettings.reservoirSpacialRandBias = std::stof(val);
                 else if (key == "SHARCSceneScale") renderSettings.SHARCSceneScale = std::stof(val);
                 else if (key == "SHARCRadianceScale") renderSettings.SHARCRadianceScale = std::stof(val);
                 else if (key == "SHARCRoughnessThreshold") renderSettings.SHARCRoughnessThreshold = std::stof(val);

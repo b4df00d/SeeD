@@ -1088,9 +1088,9 @@ public:
         if (ImGui::CollapsingHeader("Debug View"))
         {
             int debugModeIndex = (int)options.debugMode;
-            const char* items[] = { "none", "ray", "boundingSphere" };
+            const char* items[] = { "none", "boundingSphere" };
             ImGui::Combo("debugMode", &debugModeIndex, items, IM_ARRAYSIZE(items));
-            ImGui::SetItemTooltip("Overlay debug geometry (rays / bounding spheres).");
+            ImGui::SetItemTooltip("Overlay debug geometry (bounding spheres).");
             options.debugMode = (Options::DebugMode)debugModeIndex;
 
             int debugDrawIndex = (int)options.debugDraw;
@@ -1139,9 +1139,6 @@ public:
 
         if (ImGui::CollapsingHeader("Ray Tracing", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            ImGui::SliderInt("frameFilter", (int*)&rt.maxFrameFilteringCount, 1, 512, "%d", ImGuiSliderFlags_Logarithmic);
-            ImGui::SliderFloat("spacialRadius", &rt.spacialRadius, 0, 128);
-            ImGui::SliderInt("spacialSamples", (int*)&rt.spacialSampleCount, 0, 64);
             ImGui::SliderFloat("specularHitTRayRoughness", &rt.specularHitTRayRoughnessMax, 0, 1);
             ImGui::SetItemTooltip("DLSS-RR specular hitT guide: trace an extra specular ray on primary surfaces rougher than 0 and below this roughness when the path picked the diffuse lobe. 0 = never (cheapest, blurrier reflections under motion).");
             {
@@ -1165,8 +1162,6 @@ public:
 
             if (ImGui::TreeNode("Advanced##rt"))
             {
-                ImGui::SliderFloat("randBias", &rt.reservoirRandBias, -1, 1);
-                ImGui::SliderFloat("spacialRandBias", &rt.reservoirSpacialRandBias, 0, 1);
                 ImGui::SliderFloat("SHARCSceneScale", &rt.SHARCSceneScale, 1, 64, "%f", ImGuiSliderFlags_Logarithmic);
                 ImGui::SliderFloat("SHARCRadianceScale", &rt.SHARCRadianceScale, 1, 100000, "%.0f", ImGuiSliderFlags_Logarithmic);
                 ImGui::SliderFloat("SHARCRoughnessThreshold", &rt.SHARCRoughnessThreshold, 0, 1);

@@ -59,6 +59,9 @@ $compare = Join-Path $toolsDir 'compare.py'
 & python $compare $projectPath
 $score = $LASTEXITCODE
 
+# Report only: GPU cost per pass against gpuTimings_baseline.csv (timings.py --save-baseline sets it)
+& python (Join-Path $toolsDir 'timings.py') $projectDir
+
 if ($score -eq 0) {
     Write-Host "`ncalibration passed" -ForegroundColor Green
 } else {

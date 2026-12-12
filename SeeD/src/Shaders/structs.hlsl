@@ -462,7 +462,7 @@ namespace HLSL
     static const uint RTInstanceFlagNoRayTracing = 1u << 1;
 
     // D3D12_RAYTRACING_INSTANCE_DESC.InstanceMask (culling.hlsl). Every ray traces with 0xFF; the
-    // DLSS-RR responsivity mask (raytracing2.hlsl) re-traces an occluded primary shadow ray
+    // DLSS-RR responsivity mask (pathtracer.hlsl) re-traces an occluded primary shadow ray
     // with RTInstanceMaskMoving alone to learn whether a moving object casts that shadow.
     static const uint RTInstanceMaskStatic = 1u << 0;
     static const uint RTInstanceMaskMoving = 1u << 1; // instance.current != instance.previous this frame
@@ -729,15 +729,8 @@ namespace HLSL
         uint instancesRaytracingHeapIndex;
         uint instancesRaytracingCountHeapIndex;
         
-        uint giReservoirIndex;
-        uint previousgiReservoirIndex;
         uint lightedIndex;
         uint specularHitDistanceIndex;
-        uint maxFrameFilteringCount;
-        float reservoirRandBias;
-        float reservoirSpacialRandBias;
-        float spacialRadius;
-        uint spacialSampleCount;
 
         float SHARCSceneScale;
         uint SHARCEntriesNum;
@@ -760,41 +753,22 @@ namespace HLSL
         hbool enableTransmission;
         hbool enableRussianRoulette;
         hbool enableSoftShadows;
-        hbool directOnly;   // drop the ReSTIR indirect term; matches Cycles at max_bounces 0
-        hbool resetHistory; // the world was cleared: SHARC entries and ReSTIR history belong to the old scene
-        // Dedicated specular ray for the DLSS-RR hitT guide (raytracing2.hlsl), traced only on primary
+        hbool directOnly;   // drop the indirect term; matches Cycles at max_bounces 0
+        hbool resetHistory; // the world was cleared: SHARC entries belong to the old scene
+        // Dedicated specular ray for the DLSS-RR hitT guide (pathtracer.hlsl), traced only on primary
         // surfaces with roughness < this (0 = never). Costs ~30% of lightingTrace at 0.7.
         float specularHitTRayRoughnessMax;
         hbool specularHitTRayOpaque; // RAY_FLAG_FORCE_OPAQUE on that ray: skip alpha-test any-hit
         uint responsivityMaskIndex; // DLSS-RR pInResponsivityMask (R16_FLOAT, [-1,1] nominal, Preset F only), written by responsivity.hlsl
         hbool responsivityFull;     // debug: the mask covers every pixel
         float responsivityStrength; // value written in the mask (0 = no effect, > 1 stronger but may corrupt)
-        uint responsivityRawIndex;  // R8_UNORM, raytracing2.hlsl: 1 = primary shadow ray blocked by a moving instance
+        uint responsivityRawIndex;  // R8_UNORM, pathtracer.hlsl: 1 = primary shadow ray blocked by a moving instance
         uint responsivityHistoryIndex0; // R16_FLOAT ping-pong presence history [0,1], frameNumber parity picks read/write
         uint responsivityHistoryIndex1;
         float responsivityDecay;    // history kept per frame (0 = this frame only): covers the trail the shadow leaves
         uint responsivityRadius;    // soft dilation of the raw mask, in render pixels
     };
     
-    struct GIReservoir
-    {
-        float3 dir;
-        float dist;
-        float3 color;
-        float W;
-        float Wsum;
-        float Wcount;
-        float3 hitNormal; // sample-point geometric normal (needed for the spatial reuse Jacobian)
-    };
-
-    struct GIReservoirCompressed
-    {
-        uint dir;
-        uint color;
-        uint Wcount_W;
-        uint dist_Wsum;
-        uint hitNormal; // octahedral-packed
-    };
     // ----------------- End RT stuff ------------------
     
     //----------------------- DEBUG -----------------------
@@ -803,7 +777,6 @@ namespace HLSL
     // guarantees the two compilers pack a run of C-style `uint x : 1` bitfields into a cbuffer
     // register the same way (unlike plain scalar fields, this was never actually verified for this
     // struct). A single explicit uint + named bit masks sidesteps the packing question entirely.
-    static const uint EditorDebugRays            = 1u << 0;
     static const uint EditorDebugBoundingVolumes = 1u << 1;
     static const uint EditorDebugAlbedo          = 1u << 2;
     static const uint EditorDebugNormals         = 1u << 3;

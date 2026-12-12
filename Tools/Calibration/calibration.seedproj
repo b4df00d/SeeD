@@ -10,7 +10,6 @@ fullscreen 0
 upscalingTechnique 3
 dlssQuality 1
 lodDistanceMultiplier 0
-spacialRadius 0
 shaderStatsCsv 0
 playerSystem 0
 [calibration]
