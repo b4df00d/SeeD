@@ -186,6 +186,11 @@ namespace Components
         // length in metres, w unused. Only the first constraintCount are used.
         uint   constraintCount = 0;     // @hidden
         float4 constraints[32];         // @hidden
+
+        // The on-board camera's mount (FollowCamera onboard mode), model frame. The default sits on
+        // top of the B7.1 rear shock tower, looking a little down over the car.
+        float3 onboardCameraPosition = float3(0.0f, 0.115f, -0.155f);   // metres
+        float3 onboardCameraAngles = float3(10.0f, 0.0f, 0.0f);         // pitch (+ looks down), yaw, roll, degrees
     };
 
     // A moving piece of the car, on a CHILD entity of the chassis. Its Transform is output.
@@ -617,7 +622,7 @@ namespace RCBuggySim
         Params P;
         Corner corner[4];
 
-        // Chassis collider gate, written by OnStep, read by RCBuggyValidateContact (workers) and
+        // Chassis collider gate, written by OnStep, read by RCBuggyShapeFilter (workers) and
         // Manager::Sync (which invalidates the contact cache when it flips).
         std::atomic<bool> chassisColliders = true;
         std::atomic<bool> gateChanged = false;
@@ -2241,6 +2246,17 @@ World::Entity RCBuggyFirst(World* world)
     return world->First(Components::RCBuggy::mask);
 }
 
+// The chassis entity's frame is the model frame (the body origin), so the mount is used as is.
+bool OnboardCameraMount(World::Entity car, float3*& position, float3*& angles)
+{
+    if (!car.Has<Components::RCBuggyGeometry>())
+        return false;
+    Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
+    position = &g.onboardCameraPosition;
+    angles = &g.onboardCameraAngles;
+    return true;
+}
+
 // The name of a moving part's entity ("Front Left Wheel", "Rear Right Hub Carrier", ...). It is
 // also the VISUAL CONVENTION: a source file's node with this name (see RCBuggyVisual) is the mesh
 // group that rides on that part.
@@ -2270,6 +2286,7 @@ namespace RCBuggyVisual
     void Dialog(World::Entity car);         // file browser on the project's Source dir, then Load
     inline String status;
     inline String lastPath;
+    inline std::unordered_map<uint, String> carVisual;     // chassis id -> its visual, project-relative ("Save setup..." names it)
 
     // RE-FIT. The model files are authored at RCBuggyReferenceGeometry() (the B5M CAD), but the parts
     // animate as deltas from the car's OWN design pose. When the car's hardpoints differ (measured
@@ -2476,16 +2493,11 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
             return -1;
         JPH::uint64 tag = b.GetShape()->GetSubShapeUserData(subShape);
         JPH::uint64 kind = tag & ~JPH::uint64(0xFF);
+        // gated tub / skid shapes never get here: RCBuggyShapeFilter skips them before Jolt collides them
         if (kind == tubShapeTag)
-        {
-            reject = !dbg.enabled[partTub].load(std::memory_order_relaxed) || !world.GetSystem<RCBuggySim::Manager>().ChassisCollidersOn(b);
             return partTub;
-        }
         if (kind == skidShapeTag)
-        {
-            reject = !dbg.enabled[partSkid].load(std::memory_order_relaxed) || !world.GetSystem<RCBuggySim::Manager>().ChassisCollidersOn(b);
             return partSkid;
-        }
         if (kind != wheelShapeTag)
             return -1;
         if (!dbg.enabled[partTire].load(std::memory_order_relaxed))
@@ -2583,10 +2595,37 @@ public:
 };
 RCBuggyContactListener rcBuggyContactListener;
 
+// Physics' shape filter, on Jolt's workers before any collision test: a buggy's tub and skids while
+// their gate is closed (or switched off for debugging) are not collided at all. Rejecting their
+// contacts afterwards cost a full collision each -- a big tub over dense track meshes made that
+// Jolt's FindCollisions dominate.
+class RCBuggyShapeFilter final : public JPH::SimShapeFilter
+{
+public:
+    bool ShouldCollide(const JPH::Body& body1, const JPH::Shape* shape1, const JPH::SubShapeID&,
+                       const JPH::Body& body2, const JPH::Shape* shape2, const JPH::SubShapeID&) const override
+    {
+        return Wanted(body1, shape1) && Wanted(body2, shape2);
+    }
+
+private:
+    static bool Wanted(const JPH::Body& b, const JPH::Shape* shape)
+    {
+        using namespace RCBuggySim;
+        JPH::uint64 kind = shape->GetUserData() & ~JPH::uint64(0xFF);
+        if ((kind != tubShapeTag && kind != skidShapeTag) || !b.IsDynamic())
+            return true;
+        ColliderPart part = kind == tubShapeTag ? partTub : partSkid;
+        return collisionDebug.enabled[part].load(std::memory_order_relaxed) && world.GetSystem<Manager>().ChassisCollidersOn(b);
+    }
+};
+RCBuggyShapeFilter rcBuggyShapeFilter;
+
 // Registered after physics (Engine::On), so Jolt is up here and still up in Off.
 void RCBuggySim::Manager::On()
 {
     world.GetSystem<Physics>().physicsSystem.SetContactListener(&rcBuggyContactListener);
+    world.GetSystem<Physics>().physicsSystem.SetSimShapeFilter(&rcBuggyShapeFilter);
     world.GetSystem<Physics>().shapeOverride = RCBuggyChassisShape;
 }
 
@@ -2595,6 +2634,7 @@ void RCBuggySim::Manager::Off()
     // step listeners holding body ids: out before physics destroys the bodies
     Shutdown();
     world.GetSystem<Physics>().physicsSystem.SetContactListener(nullptr);
+    world.GetSystem<Physics>().physicsSystem.SetSimShapeFilter(nullptr);
     world.GetSystem<Physics>().shapeOverride = nullptr;
 }
 
@@ -2648,6 +2688,9 @@ namespace RCSetupFile
                           "# Loading is partial: keys left out keep the car's current values.\n";
         if (car.Has<Components::Name>())
             out += std::format("# car: {}\n", (const char*)car.Get<Components::Name>().name);
+        auto visual = RCBuggyVisual::carVisual.find(car.id);
+        if (visual != RCBuggyVisual::carVisual.end())
+            out += std::format("# visual: {}\n", visual->second.c_str());
         ComponentTextFile::Write(out, TextSections(car), true);
         std::ofstream f(std::filesystem::path(path.c_str()), std::ios::binary);
         if (!f)
@@ -2672,6 +2715,22 @@ namespace RCSetupFile
         }
         Apply(car, f, std::filesystem::path(path.c_str()).filename().string(), report);
         return true;
+    }
+
+    // The "# visual: <project-relative path>" line of the file's header comments, or "".
+    static String VisualOf(const String& path)
+    {
+        std::ifstream f(std::filesystem::path(path.c_str()), std::ios::binary);
+        const std::string key = "# visual:";
+        std::string line;
+        while (std::getline(f, line) && !line.empty() && line[0] == '#')
+            if (line.rfind(key, 0) == 0)
+            {
+                size_t begin = line.find_first_not_of(" \t", key.size());
+                size_t end = line.find_last_not_of(" \t\r");
+                return begin == std::string::npos ? String() : String(line.substr(begin, end + 1 - begin).c_str());
+            }
+        return String();
     }
 
     // The same text as a file, from anywhere (the test bench's overrides).
@@ -4691,6 +4750,7 @@ bool RCBuggyDrawGeometry3D(World::Entity selected)
 // in-place meshes. fourWD picks the B84.1 numbers over the B7.1 ones.
 Components::RCBuggyGeometry RCBuggyReferenceGeometry();
 void MakeRCBuggyParts(World::Entity chassis, bool fourWD);
+World::Entity MakeRCBuggyPart(World::Entity chassis, uint corner, uint part);
 
 void MakeRCBuggy(bool fourWD)
 {
@@ -4806,22 +4866,26 @@ void MakeRCBuggyParts(World::Entity chassis, bool fourWD)
                 continue;                                   // no kingpin, steering link or bellcrank at the rear
             if (front && part == 7 && !fourWD)
                 continue;                                   // 2WD: no front driveshafts
-            String name = RCBuggyPartName(corner, part);
-
-            World::Entity e;
-            e.Make(Components::Transform::mask | Components::Parent::mask | Components::RCBuggyPart::mask, name);
-            e.Get<Components::Parent>().entity.Set(chassis);
-            auto& t = e.Get<Components::Transform>();
-            t.position = float3(0, 0, 0);
-            t.rotation = quaternion::identity();
-            t.scale = float3(1);
-            t.version = 0;
-            auto& info = e.Get<Components::RCBuggyPart>();
-            info.corner = corner;
-            info.part = part;
+            MakeRCBuggyPart(chassis, corner, part);
         }
     }
 
     editorState.selectedObject = chassis;
     world.StructureChanged();
+}
+
+World::Entity MakeRCBuggyPart(World::Entity chassis, uint corner, uint part)
+{
+    World::Entity e;
+    e.Make(Components::Transform::mask | Components::Parent::mask | Components::RCBuggyPart::mask, RCBuggyPartName(corner, part));
+    e.Get<Components::Parent>().entity.Set(chassis);
+    auto& t = e.Get<Components::Transform>();
+    t.position = float3(0, 0, 0);
+    t.rotation = quaternion::identity();
+    t.scale = float3(1);
+    t.version = 0;
+    auto& info = e.Get<Components::RCBuggyPart>();
+    info.corner = corner;
+    info.part = part;
+    return e;
 }

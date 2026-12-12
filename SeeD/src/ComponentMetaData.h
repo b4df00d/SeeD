@@ -174,7 +174,7 @@ knownComponents.push_back(
 knownComponents.push_back(
  	{ "FollowCamera", Components::FollowCamera::mask, nullptr, alignof(Components::FollowCamera), 
  		{
-			{ "mode", PropertyTypes::_raw, NULL, 1, offsetof(Components::FollowCamera, mode), sizeof(Components::FollowCamera::mode), "follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly)" },
+			{ "mode", PropertyTypes::_raw, NULL, 1, offsetof(Components::FollowCamera, mode), sizeof(Components::FollowCamera::mode), "follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. onboard: the camera rides on the car's mount; WASD and left drag move the mount, in the car's frame. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly, onboard)" },
 			{ "distance", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distance), sizeof(Components::FollowCamera::distance), "behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)" },
 			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, height), sizeof(Components::FollowCamera::height), "above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)" },
 			{ "lookAtHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, lookAtHeight), sizeof(Components::FollowCamera::lookAtHeight), "where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)" },
@@ -184,6 +184,8 @@ knownComponents.push_back(
 			{ "distanceMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distanceMax), sizeof(Components::FollowCamera::distanceMax), "camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)" },
 			{ "fovMin", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMin), sizeof(Components::FollowCamera::fovMin), "vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
 			{ "fovMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMax), sizeof(Components::FollowCamera::fovMax), "vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
+			{ "onboardSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardSmoothTime), sizeof(Components::FollowCamera::onboardSmoothTime), "seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)" },
+			{ "onboardLevel", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardLevel), sizeof(Components::FollowCamera::onboardLevel), "how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)" },
 		}
  	}); 
 // World.h
@@ -445,6 +447,8 @@ knownComponents.push_back(
 			{ "skidZRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggyGeometry, skidZRear), sizeof(Components::RCBuggyGeometry::skidZRear) },
 			{ "constraintCount", PropertyTypes::_uint, NULL, 1, offsetof(Components::RCBuggyGeometry, constraintCount), sizeof(Components::RCBuggyGeometry::constraintCount), "@hidden" },
 			{ "constraints", PropertyTypes::_float4, NULL, 32, offsetof(Components::RCBuggyGeometry, constraints), sizeof(Components::RCBuggyGeometry::constraints), "@hidden" },
+			{ "onboardCameraPosition", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, onboardCameraPosition), sizeof(Components::RCBuggyGeometry::onboardCameraPosition), "metres" },
+			{ "onboardCameraAngles", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, onboardCameraAngles), sizeof(Components::RCBuggyGeometry::onboardCameraAngles), "pitch (+ looks down), yaw, roll, degrees" },
 		}
  	}); 
 // RCBuggy.h
@@ -543,6 +547,23 @@ knownComponents.push_back(
 			{ "startLine", PropertyTypes::_bool, NULL, 1, offsetof(Components::Track, startLine), sizeof(Components::Track::startLine), "a white line at the first point, and the lap timer's gate" },
 			{ "colliders", PropertyTypes::_bool, NULL, 1, offsetof(Components::Track, colliders), sizeof(Components::Track::colliders) },
 			{ "friction", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, friction), sizeof(Components::Track::friction), "@drag(0.01, 0, 2) @format(%.2f)" },
+			{ "surface", PropertyTypes::_uint, NULL, 1, offsetof(Components::Track, surface), sizeof(Components::Track::surface), "@group(Surface, closed)  the car setup's surfaces: carpets ripple and their ramps wear unevenly, dirt gets potholes, bumps and eroded jumps @enum(Carpet, Astro turf, High-grip clay, Loose dirt, Dusty)" },
+			{ "surfaceSeed", PropertyTypes::_uint, NULL, 1, offsetof(Components::Track, surfaceSeed), sizeof(Components::Track::surfaceSeed), "@range(0, 9999)" },
+			{ "surfaceResolution", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, surfaceResolution), sizeof(Components::Track::surfaceResolution), "grid spacing of the road and jumps when they have relief @drag(0.001, 0.01, 0.5) @format(%.3f m)" },
+			{ "waviness", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, waviness), sizeof(Components::Track::waviness), "height of the carpet ripples / ground undulations @drag(0.0002, 0, 0.1) @format(%.4f m)" },
+			{ "wavinessLength", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, wavinessLength), sizeof(Components::Track::wavinessLength), "their typical length @drag(0.01, 0.05, 20) @format(%.2f m)" },
+			{ "potholes", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, potholes), sizeof(Components::Track::potholes), "per 10 m of track @drag(0.1, 0, 200) @format(%.1f / 10 m) @showIf(surface>=2)" },
+			{ "potholeDepth", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, potholeDepth), sizeof(Components::Track::potholeDepth), "@drag(0.0005, 0, 0.2) @format(%.3f m) @showIf(surface>=2)" },
+			{ "potholeSize", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, potholeSize), sizeof(Components::Track::potholeSize), "diameter @drag(0.005, 0.02, 2) @format(%.3f m) @showIf(surface>=2)" },
+			{ "bumps", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, bumps), sizeof(Components::Track::bumps), "per 10 m of track @drag(0.1, 0, 200) @format(%.1f / 10 m) @showIf(surface>=2)" },
+			{ "bumpHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, bumpHeight), sizeof(Components::Track::bumpHeight), "@drag(0.0005, 0, 0.2) @format(%.3f m) @showIf(surface>=2)" },
+			{ "bumpSize", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, bumpSize), sizeof(Components::Track::bumpSize), "diameter @drag(0.005, 0.02, 4) @format(%.3f m) @showIf(surface>=2)" },
+			{ "cracks", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, cracks), sizeof(Components::Track::cracks), "share of the ground in cracked patches, like dried mud @drag(0.01, 0, 1) @format(%.2f) @showIf(surface>=2)" },
+			{ "crackDepth", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, crackDepth), sizeof(Components::Track::crackDepth), "@drag(0.0005, 0, 0.1) @format(%.3f m) @showIf(surface>=2)" },
+			{ "crackWidth", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, crackWidth), sizeof(Components::Track::crackWidth), "never narrower than two grid cells @drag(0.001, 0.001, 0.2) @format(%.3f m) @showIf(surface>=2)" },
+			{ "crackSpacing", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, crackSpacing), sizeof(Components::Track::crackSpacing), "size of the cells between cracks @drag(0.005, 0.05, 5) @format(%.2f m) @showIf(surface>=2)" },
+			{ "jumpWear", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, jumpWear), sizeof(Components::Track::jumpWear), "depth of the worn spots, mostly at take-offs and landings: dirt erodes, carpet ramps get dents and warps @drag(0.0002, 0, 0.1) @format(%.4f m)" },
+			{ "jumpWearSize", PropertyTypes::_float, NULL, 1, offsetof(Components::Track, jumpWearSize), sizeof(Components::Track::jumpWearSize), "size of a worn spot @drag(0.005, 0.02, 2) @format(%.3f m)" },
 			{ "jumpCount", PropertyTypes::_uint, NULL, 1, offsetof(Components::Track, jumpCount), sizeof(Components::Track::jumpCount), "@hidden" },
 			{ "jumpDistance", PropertyTypes::_float, NULL, TRACK_MAX_JUMPS, offsetof(Components::Track, jumpDistance), sizeof(Components::Track::jumpDistance), "metres along the centerline from the first point @hidden" },
 			{ "jumpOffset", PropertyTypes::_float, NULL, TRACK_MAX_JUMPS, offsetof(Components::Track, jumpOffset), sizeof(Components::Track::jumpOffset), "metres to the left of the centerline @hidden" },

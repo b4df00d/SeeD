@@ -2235,6 +2235,20 @@ namespace RCBuggyVisual
                 removed++;
             }
 
+        // the parts follow the setup's layout, as MakeRCBuggyParts: front driveshafts on a 4WD car only
+        bool fourWD = car.Get<Components::RCBuggy>().fourWheelDrive != 0;
+        for (uint c = 0; c < 2; c++)
+        {
+            World::Entity& shaft = parts[c][7];
+            if (fourWD && !shaft.IsValid())
+                shaft = MakeRCBuggyPart(car, c, 7);
+            else if (!fourWD && shaft.IsValid())
+            {
+                shaft.Release();
+                shaft = World::Entity();
+            }
+        }
+
         holder.Make(Components::Transform::mask | Components::WorldMatrix::mask | Components::Parent::mask, holderName);
         {
             auto& t = holder.Get<Components::Transform>();
@@ -2445,6 +2459,12 @@ namespace RCBuggyVisual
             report += std::format("\n{} mesh(es) under no part node, put on the chassis: {}{}", unmatchedMeshes, join(unknown).c_str(), unmatchedMeshes > unknown.size() ? ", ..." : "");
         IOs::Log("RC visual: {}", report.c_str());
 
+        String relative = project.Relative(path);
+        if (relative.empty())
+            carVisual.erase(car.id);
+        else
+            carVisual[car.id] = relative;
+
         world.StructureChanged();
         editorState.dirtyHierarchy = true;
         return true;
@@ -2569,12 +2589,13 @@ static bool EvalMemberCondition(const ComponentInfo& cmp, const char* cmpData, c
     }
     String name = c, op;
     int value = 0;
-    size_t opPos = c.find_first_of("=!");
-    if (opPos != String::npos && opPos + 1 < c.size() && c[opPos + 1] == '=')
+    size_t opPos = c.find_first_of("=!<>");
+    if (opPos != String::npos)
     {
+        size_t opLen = opPos + 1 < c.size() && c[opPos + 1] == '=' ? 2 : 1;
         name = String(c.substr(0, opPos));
-        op = String(c.substr(opPos, 2));
-        value = atoi(c.c_str() + opPos + 2);
+        op = String(c.substr(opPos, opLen));
+        value = atoi(c.c_str() + opPos + opLen);
     }
     name = String(name.substr(0, name.find_last_not_of(' ') + 1));
     for (auto& m : cmp.members)
@@ -2582,7 +2603,13 @@ static bool EvalMemberCondition(const ComponentInfo& cmp, const char* cmpData, c
         if (m.name != name)
             continue;
         int v = ReadMemberInt(cmpData + m.offset, m.dataCount > 0 ? m.size / m.dataCount : m.size);
-        bool result = op.empty() ? v != 0 : (op == "==" ? v == value : v != value);
+        bool result = op.empty() ? v != 0
+                    : op[0] == '=' ? v == value
+                    : op == "!=" ? v != value
+                    : op == ">=" ? v >= value
+                    : op == "<=" ? v <= value
+                    : op == ">" ? v > value
+                    : v < value;
         return negate ? !result : result;
     }
     static std::unordered_set<std::string> reported;

@@ -72,6 +72,24 @@ namespace Components
         bool startLine = true; // a white line at the first point, and the lap timer's gate
         bool colliders = true;
         float friction = 0.2f; // @drag(0.01, 0, 2) @format(%.2f)
+        // ---- surface relief, on the road and the jumps, the same for a given seed @group(Surface, closed)
+        uint surface = 0;                               // the car setup's surfaces: carpets ripple and their ramps wear unevenly, dirt gets potholes, bumps and eroded jumps @enum(Carpet, Astro turf, High-grip clay, Loose dirt, Dusty)
+        uint surfaceSeed = 1; // @range(0, 9999)
+        float surfaceResolution = 0.04f;                // grid spacing of the road and jumps when they have relief @drag(0.001, 0.01, 0.5) @format(%.3f m)
+        float waviness = 0.006f;                        // height of the carpet ripples / ground undulations @drag(0.0002, 0, 0.1) @format(%.4f m)
+        float wavinessLength = 0.6f;                    // their typical length @drag(0.01, 0.05, 20) @format(%.2f m)
+        float potholes = 0.0f;                          // per 10 m of track @drag(0.1, 0, 200) @format(%.1f / 10 m) @showIf(surface>=2)
+        float potholeDepth = 0.02f; // @drag(0.0005, 0, 0.2) @format(%.3f m) @showIf(surface>=2)
+        float potholeSize = 0.25f;                      // diameter @drag(0.005, 0.02, 2) @format(%.3f m) @showIf(surface>=2)
+        float bumps = 0.0f;                             // per 10 m of track @drag(0.1, 0, 200) @format(%.1f / 10 m) @showIf(surface>=2)
+        float bumpHeight = 0.015f; // @drag(0.0005, 0, 0.2) @format(%.3f m) @showIf(surface>=2)
+        float bumpSize = 0.4f;                          // diameter @drag(0.005, 0.02, 4) @format(%.3f m) @showIf(surface>=2)
+        float cracks = 0.3f;                            // share of the ground in cracked patches, like dried mud @drag(0.01, 0, 1) @format(%.2f) @showIf(surface>=2)
+        float crackDepth = 0.008f; // @drag(0.0005, 0, 0.1) @format(%.3f m) @showIf(surface>=2)
+        float crackWidth = 0.015f;                      // never narrower than two grid cells @drag(0.001, 0.001, 0.2) @format(%.3f m) @showIf(surface>=2)
+        float crackSpacing = 0.35f;                     // size of the cells between cracks @drag(0.005, 0.05, 5) @format(%.2f m) @showIf(surface>=2)
+        float jumpWear = 0.004f;                         // depth of the worn spots, mostly at take-offs and landings: dirt erodes, carpet ramps get dents and warps @drag(0.0002, 0, 0.1) @format(%.4f m)
+        float jumpWearSize = 0.6f;                      // size of a worn spot @drag(0.005, 0.02, 2) @format(%.3f m)
         // ---- jumps, placed along the centerline
         uint jumpCount = 0; // @hidden
         float jumpDistance[TRACK_MAX_JUMPS] = {};    // metres along the centerline from the first point @hidden
@@ -286,6 +304,166 @@ namespace TrackGen
 
     static float BorderWidth(const Components::Track& s) { return s.borderType != borderNone ? s.borderWidth : 0.0f; }
 
+    // ---------------------------------------------------------------------------------------------
+    //  Surface relief: smooth noise plus potholes and bumps, all from the track's seed
+    // ---------------------------------------------------------------------------------------------
+    enum Surface : uint { surfaceCarpet = 0, surfaceTurf, surfaceClay, surfaceDirt, surfaceDusty };
+    inline bool IsDirt(const Components::Track& s) { return s.surface >= surfaceClay; }
+
+    // lowbias32, from Chris Wellons' "Prospecting for Hash Functions" (nullprogram.com, 2018)
+    inline uint Hash(uint x)
+    {
+        x ^= x >> 16; x *= 0x7feb352du;
+        x ^= x >> 15; x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return x;
+    }
+    inline float Random01(uint x, uint seed) { return Hash(x ^ Hash(seed)) * (1.0f / 4294967296.0f); }
+    inline float Lattice(int x, int y, uint seed) { return Random01((uint)x * 0x8da6b343u ^ Hash((uint)y * 0xd8163841u), seed) * 2.0f - 1.0f; }
+
+    // Value noise in [-1, 1], quintic fade (C2 across cells).
+    static float Noise(V2 p, uint seed)
+    {
+        float fx = floorf(p.x), fy = floorf(p.y);
+        int x = (int)fx, y = (int)fy;
+        float tx = p.x - fx, ty = p.y - fy;
+        tx = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+        ty = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+        float a = Lattice(x, y, seed) + (Lattice(x + 1, y, seed) - Lattice(x, y, seed)) * tx;
+        float b = Lattice(x, y + 1, seed) + (Lattice(x + 1, y + 1, seed) - Lattice(x, y + 1, seed)) * tx;
+        return a + (b - a) * ty;
+    }
+    // Octaves of halving amplitude, still in [-1, 1].
+    static float Fractal(V2 p, uint seed, uint octaves)
+    {
+        float sum = 0.0f, amplitude = 1.0f, total = 0.0f;
+        for (uint o = 0; o < octaves; o++, amplitude *= 0.5f, p = p * 2.03f)
+        {
+            sum += Noise(p, seed + o) * amplitude;
+            total += amplitude;
+        }
+        return sum / total;
+    }
+
+    // A pothole (h < 0: a bowl with a sharp rim) or a bump (h > 0: a smooth mound), radius r.
+    struct Feature { V2 c; float r = 0.0f, h = 0.0f; };
+
+    // Distance to the nearest cell border of a jittered-grid Voronoi diagram, in cell units.
+    // Inigo Quilez, "Voronoi - distances" (iquilezles.org/articles/voronoilines, 2012).
+    static float VoronoiBorder(V2 p, uint seed)
+    {
+        float fx = floorf(p.x), fy = floorf(p.y);
+        int x = (int)fx, y = (int)fy;
+        V2 f = { p.x - fx, p.y - fy };
+        auto site = [&](int i, int j)
+        {
+            uint cellId = (uint)(x + i) * 0x8da6b343u ^ Hash((uint)(y + j) * 0xd8163841u);
+            return V2{ i + 0.1f + 0.8f * Random01(cellId, seed), j + 0.1f + 0.8f * Random01(cellId, seed + 1) } - f;
+        };
+        V2 nearest;
+        int ni = 0, nj = 0;
+        float best = big;
+        for (int j = -1; j <= 1; j++)
+            for (int i = -1; i <= 1; i++)
+            {
+                V2 r = site(i, j);
+                if (Dot(r, r) < best) { best = Dot(r, r); nearest = r; ni = i; nj = j; }
+            }
+        float border = big;
+        for (int j = nj - 2; j <= nj + 2; j++)
+            for (int i = ni - 2; i <= ni + 2; i++)
+            {
+                V2 r = site(i, j), d = r - nearest;
+                if (Dot(d, d) > 1e-6f)
+                    border = std::min(border, Dot((nearest + r) * 0.5f, Normalize(d)));
+            }
+        return border;
+    }
+
+    // The ground's height at any point of the track's plane: road and floor share it, and every
+    // piece standing on the ground is draped over it.
+    struct Relief
+    {
+        float waviness = 0.0f, wavinessLength = 1.0f;
+        float cracks = 0.0f, crackDepth = 0.0f, crackHalfWidth = 0.01f, crackSpacing = 0.3f;
+        uint seed = 0;
+        std::vector<Feature> features;
+        V2 origin;                              // features bucketed on cells at least a feature diameter wide
+        float cell = 1.0f;
+        int nx = 0, ny = 0;
+        std::vector<std::vector<uint>> buckets;
+
+        bool Flat() const { return waviness <= 0.0f && cracks <= 0.0f && features.empty(); }
+        void Bucket(V2 mn, V2 mx)
+        {
+            float rMax = 0.05f;
+            for (const Feature& f : features)
+                rMax = std::max(rMax, f.r);
+            cell = 2.0f * rMax;
+            origin = mn;
+            nx = std::max(1, (int)ceilf((mx.x - mn.x) / cell));
+            ny = std::max(1, (int)ceilf((mx.y - mn.y) / cell));
+            buckets.assign(nx * ny, {});
+            for (uint k = 0; k < (uint)features.size(); k++)
+            {
+                int i = std::clamp((int)floorf((features[k].c.x - origin.x) / cell), 0, nx - 1);
+                int j = std::clamp((int)floorf((features[k].c.y - origin.y) / cell), 0, ny - 1);
+                buckets[j * nx + i].push_back(k);
+            }
+        }
+        float At(V2 q) const
+        {
+            float h = waviness > 0.0f ? waviness * Fractal(q / wavinessLength, seed, 3) : 0.0f;
+            int ci = (int)floorf((q.x - origin.x) / cell), cj = (int)floorf((q.y - origin.y) / cell);
+            for (int j = std::max(cj - 1, 0); j <= std::min(cj + 1, ny - 1); j++)
+                for (int i = std::max(ci - 1, 0); i <= std::min(ci + 1, nx - 1); i++)
+                    for (uint k : buckets[j * nx + i])
+                    {
+                        const Feature& f = features[k];
+                        float x = 1.0f - Dot(q - f.c, q - f.c) / (f.r * f.r);
+                        if (x > 0.0f)
+                            h += f.h * (f.h < 0.0f ? x : x * x);
+                    }
+            if (cracks > 0.0f)
+            {
+                // dried mud: cracks along the borders of irregular cells, in patches covering about `cracks` of the ground
+                float mask = Clamp((Noise(q / (6.0f * crackSpacing), seed + 101) * 0.5f + 0.5f - (1.0f - cracks)) * 5.0f, 0.0f, 1.0f);
+                if (mask > 0.0f)
+                {
+                    V2 p = q / crackSpacing;
+                    V2 warp = { Noise(p * 1.7f, seed + 102), Noise(p * 1.7f, seed + 103) };
+                    float e = VoronoiBorder(p + warp * 0.25f, seed + 104) * crackSpacing;
+                    h -= crackDepth * mask * std::max(0.0f, 1.0f - e / crackHalfWidth);
+                }
+            }
+            return h;
+        }
+    };
+
+    // Worn jumps: offset along the profile normal at arc position u along the profile, y across.
+    // Wear gathers at take-offs and landings (the tape keys); dirt only erodes, along the wheel
+    // tracks; carpet ramps dent and warp both ways.
+    struct Wear
+    {
+        float depth = 0.0f, size = 0.1f;
+        bool erode = false;
+        uint seed = 0;
+        std::vector<float> keys;
+
+        float At(float u, float y) const
+        {
+            if (depth <= 0.0f)
+                return 0.0f;
+            float nearest = big;
+            for (float k : keys)
+                nearest = std::min(nearest, fabsf(u - k));
+            float weight = 0.35f + 0.65f * expf(-nearest * nearest / (0.04f + size * size));
+            if (erode)
+                return -depth * weight * Clamp(Fractal({ u / (2.0f * size), y / size }, seed, 2) * 2.5f + 0.4f, 0.0f, 1.0f);
+            return depth * weight * Clamp(Fractal({ u / size, y / size }, seed, 2) * 2.5f, -1.0f, 1.0f);
+        }
+    };
+
     struct Issue { V2 pos; uint kind; std::string text; };
     struct Polyline { std::vector<V2> pts; bool closed = false; };
 
@@ -484,6 +662,10 @@ namespace TrackGen
         std::string name;
         MeshSet mesh;
         bool collider = true;
+        // When set, the collider is not the mesh but one convex copy of hull (material 0) at each
+        // hullAt: a hull is one GJK test where its triangles were dozens.
+        MeshSet hull;
+        std::vector<V3> hullAt;
     };
 
     struct JumpPreview
@@ -527,6 +709,7 @@ namespace TrackGen
         std::vector<Polyline> walls;        // shared cell walls (centerlines of the wall)
         std::vector<Polyline> curbLines;    // stripe curbs, along their outer edge
         std::vector<V3> discs;              // marker discs: x, y, radius
+        std::vector<V3> relief;             // potholes and bumps: x, y, radius (negative = pothole)
         std::vector<JumpPreview> jumps;
         bool hasStart = false;
         V2 startPos, startDir;
@@ -1724,11 +1907,19 @@ namespace TrackGen
         return out;
     }
 
-    // One jump, in track local space: profile x along Tj, y across along Nj, centred on c.
-    static void JumpMesh(MeshSet& ms, const std::vector<std::vector<V2>>& profiles, float w, bool tape, float tapeWidth, V2 c, V2 Tj, V2 Nj)
+    // One jump, in track local space: profile x along Tj, y across along Nj, centred on c. The riding
+    // surface is a grid of about res: worn along the profile normal (never deeper than half the
+    // height above the ground), then draped over the ground. Each profile segment is its own
+    // smoothing group. The tape is laid on that final surface.
+    static void JumpMesh(MeshSet& ms, const std::vector<std::vector<V2>>& profiles, float w, float res, Wear wear, const Relief& relief,
+                         bool tape, float tapeWidth, V2 c, V2 Tj, V2 Nj)
     {
         auto P = [&](float x, float y, float z) { return Ground(c + Tj * x + Nj * y, z); };
+        auto groundAt = [&](float x, float y) { return relief.Flat() ? 0.0f : relief.At(c + Tj * x + Nj * y); };
         V3 T3 = Flat(Tj), N3 = Flat(Nj);
+        uint cols = std::max(1u, std::min((uint)ceilf(2.0f * w / res), 512u));
+        auto across = [&](uint col) { return -w + 2.0f * w * col / cols; };
+        int group = 1;
         for (const std::vector<V2>& raw : profiles)
         {
             std::vector<V2> prof = { raw[0] };
@@ -1738,38 +1929,17 @@ namespace TrackGen
             uint m = (uint)prof.size();
             if (m < 3)
                 continue;
-            std::vector<uint> Lv(m), Rv(m), GL(m), GR(m);
-            for (uint k = 0; k < m; k++)
-            {
-                Lv[k] = ms.Add(P(prof[k].x, -w, prof[k].y));
-                Rv[k] = ms.Add(P(prof[k].x, w, prof[k].y));
-                GL[k] = ms.Add(P(prof[k].x, -w, 0.0f));
-                GR[k] = ms.Add(P(prof[k].x, w, 0.0f));
-            }
-            V2 z = {};
-            for (uint k = 0; k + 1 < m; k++)
-            {
-                float dx = prof[k + 1].x - prof[k].x, dz = prof[k + 1].y - prof[k].y;
-                V3 outward = T3 * (-dz) + up * dx;                    // left of the profile's travel = up
-                ms.AddQuad(Lv[k], Lv[k + 1], Rv[k + 1], Rv[k], z, z, z, z, matRoad, 0, outward);   // riding surface
-                if (prof[k].y > 1e-6f || prof[k + 1].y > 1e-6f)
-                {
-                    // sides, as strips down to the ground: the area under a profile is not always star shaped
-                    ms.AddQuad(GL[k], Lv[k], Lv[k + 1], GL[k + 1], z, z, z, z, matRoad, 0, -N3);
-                    ms.AddQuad(GR[k], Rv[k], Rv[k + 1], GR[k + 1], z, z, z, z, matRoad, 0, N3);
-                }
-            }
-            ms.AddQuad(GL[0], GR[0], GR[m - 1], GL[m - 1], z, z, z, z, matRoad, 0, -up);       // bottom
-
-            if (!tape)
-                continue;
-            // Thin closed slabs of tape (0.3-2 mm above the surface) wrapping the profile around each key edge.
             std::vector<float> along = { 0.0f };
             for (uint k = 1; k < m; k++)
                 along.push_back(along.back() + Length(prof[k] - prof[k - 1]));
             float total = along.back();
             if (total < 1e-6f)
                 continue;
+            wear.keys = TapeKeys(prof, along);
+            auto offset = [&](float u, float y, float height)
+            {
+                return wear.depth > 0.0f ? wear.At(u, y) * Clamp(height / (2.0f * wear.depth), 0.0f, 1.0f) : 0.0f;
+            };
             auto segNormal = [&](uint k)
             {
                 V2 d = prof[k + 1] - prof[k];
@@ -1777,56 +1947,110 @@ namespace TrackGen
                 if (L < 1e-12f) L = 1.0f;
                 return V2{ -d.y / L, d.x / L };       // left of the travel direction = outward
             };
-            struct Sample { float x, z; V2 n; };
-            auto point = [&](float s, int atVertex) -> Sample
+            auto vertexNormal = [&](uint k) { return Normalize(segNormal(k > 0 ? k - 1 : 0) + segNormal(std::min(k, m - 2))); };
+
+            // riding surface: rows along the profile, every profile point plus subdivisions
+            struct Row { float u; V2 p, n; uint seg; };
+            std::vector<Row> rows;
+            for (uint k = 0; k + 1 < m; k++)
             {
-                if (atVertex >= 0)
+                uint sub = std::max(1u, std::min((uint)ceilf((along[k + 1] - along[k]) / res), 512u));
+                for (uint i = 0; i < sub; i++)
                 {
-                    uint k = (uint)atVertex;
-                    V2 na = segNormal(k > 0 ? k - 1 : 0), nb = segNormal(std::min(k, m - 2));
-                    return { prof[k].x, prof[k].y, Normalize(na + nb) };
+                    float t = (float)i / sub;
+                    rows.push_back({ along[k] + (along[k + 1] - along[k]) * t, Lerp(prof[k], prof[k + 1], t), i == 0 ? vertexNormal(k) : segNormal(k), k });
                 }
-                uint k = 0;
-                while (k < m - 2 && along[k + 1] < s)
-                    k++;
-                float seg = along[k + 1] - along[k];
-                float t = seg < 1e-9f ? 0.0f : Clamp((s - along[k]) / seg, 0.0f, 1.0f);
-                V2 p = Lerp(prof[k], prof[k + 1], t);
-                return { p.x, p.y, segNormal(k) };
+            }
+            rows.push_back({ total, prof[m - 1], vertexNormal(m - 1), m - 2 });
+            uint R = (uint)rows.size();
+            std::vector<uint> grid(R * (cols + 1)), GL(R), GR(R);
+            for (uint r = 0; r < R; r++)
+            {
+                const Row& row = rows[r];
+                for (uint col = 0; col <= cols; col++)
+                {
+                    float y = across(col), d = offset(row.u, y, row.p.y);
+                    float g = groundAt(row.p.x, y);
+                    grid[r * (cols + 1) + col] = ms.Add(P(row.p.x + row.n.x * d, y, g + row.p.y + row.n.y * d));
+                }
+                V3 l = ms.pos[grid[r * (cols + 1)]], rr = ms.pos[grid[r * (cols + 1) + cols]];
+                GL[r] = ms.Add({ l.x, groundAt(row.p.x, -w), l.z });
+                GR[r] = ms.Add({ rr.x, groundAt(row.p.x, w), rr.z });
+            }
+            auto V = [&](uint r, uint col) { return grid[r * (cols + 1) + col]; };
+            V2 z = {};
+            for (uint r = 0; r + 1 < R; r++)
+            {
+                V2 sn = segNormal(rows[r].seg);
+                V3 outward = T3 * sn.x + up * sn.y;
+                for (uint col = 0; col < cols; col++)
+                    ms.AddQuad(V(r, col), V(r + 1, col), V(r + 1, col + 1), V(r, col + 1), z, z, z, z, matRoad, group + (int)rows[r].seg, outward);   // riding surface
+                if (rows[r].p.y > 1e-6f || rows[r + 1].p.y > 1e-6f)
+                {
+                    // sides, as strips down to the ground: the area under a profile is not always star shaped
+                    ms.AddQuad(GL[r], V(r, 0), V(r + 1, 0), GL[r + 1], z, z, z, z, matRoad, 0, -N3);
+                    ms.AddQuad(GR[r], V(r, cols), V(r + 1, cols), GR[r + 1], z, z, z, z, matRoad, 0, N3);
+                }
+            }
+            ms.AddQuad(GL[0], GR[0], GR[R - 1], GL[R - 1], z, z, z, z, matRoad, 0, -up);       // bottom
+            group += (int)m;
+
+            if (!tape)
+                continue;
+            // Thin closed slabs of tape (0.3-2 mm above the riding surface) wrapping the profile around each
+            // key edge. Every sample is a point of the final surface: a row, or interpolated between two.
+            struct Sample { uint r; float t; V2 n; };
+            auto sampleAt = [&](float u)
+            {
+                uint r = 0;
+                while (r + 2 < R && rows[r + 1].u <= u)
+                    r++;
+                float span = rows[r + 1].u - rows[r].u;
+                return Sample{ r, span < 1e-9f ? 0.0f : Clamp((u - rows[r].u) / span, 0.0f, 1.0f), segNormal(rows[r].seg) };
             };
             const float loOff = 0.0003f, hiOff = 0.002f;
-            for (float s : TapeKeys(prof, along))
+            for (float s : wear.keys)
             {
                 float a = std::max(0.0f, s - tapeWidth / 2), b = std::min(total, s + tapeWidth / 2);
                 if (b - a < 1e-4f)
                     continue;
-                std::vector<Sample> samples = { point(a, -1) };
-                for (uint k = 0; k < m; k++)
-                    if (a + 1e-6f < along[k] && along[k] < b - 1e-6f)
-                        samples.push_back(point(along[k], (int)k));
-                samples.push_back(point(b, -1));
-                uint base = (uint)ms.pos.size();
+                std::vector<Sample> samples = { sampleAt(a) };
+                for (uint r = 0; r < R; r++)
+                    if (a + 1e-6f < rows[r].u && rows[r].u < b - 1e-6f)
+                        samples.push_back({ r, 0.0f, rows[r].n });
+                samples.push_back(sampleAt(b));
+                uint base0 = (uint)ms.pos.size();
                 for (const Sample& sm : samples)
-                    for (float off : { loOff, hiOff })
+                {
+                    V3 n3 = T3 * sm.n.x + up * sm.n.y;
+                    uint r1 = std::min(sm.r + 1, R - 1);
+                    for (uint col = 0; col <= cols; col++)
                     {
-                        float px = sm.x + sm.n.x * off, pz = sm.z + sm.n.y * off;
-                        ms.Add(P(px, -w, pz));                      // 4 verts per sample: lo-, lo+, hi-, hi+
-                        ms.Add(P(px, w, pz));
+                        V3 p0 = ms.pos[V(sm.r, col)], p1 = ms.pos[V(r1, col)];
+                        V3 p = p0 + (p1 - p0) * sm.t;
+                        for (float off : { loOff, hiOff })
+                            ms.Add(p + n3 * off);
                     }
+                }
+                auto T = [&](uint i, uint col, uint hi) { return base0 + (i * (cols + 1) + col) * 2 + hi; };
                 uint n = (uint)samples.size();
                 for (uint i = 0; i + 1 < n; i++)
                 {
-                    uint a0 = base + 4 * i, b0 = base + 4 * (i + 1);
                     V3 outward = T3 * samples[i].n.x + up * samples[i].n.y;
-                    ms.AddQuad(a0 + 2, b0 + 2, b0 + 3, a0 + 3, z, z, z, z, matTape, 0, outward);    // top
-                    ms.AddQuad(a0 + 0, a0 + 1, b0 + 1, b0 + 0, z, z, z, z, matTape, 0, -outward);   // bottom
-                    ms.AddQuad(a0 + 0, b0 + 0, b0 + 2, a0 + 2, z, z, z, z, matTape, 0, -N3);        // side -Y
-                    ms.AddQuad(a0 + 1, a0 + 3, b0 + 3, b0 + 1, z, z, z, z, matTape, 0, N3);         // side +Y
+                    for (uint col = 0; col < cols; col++)
+                    {
+                        ms.AddQuad(T(i, col, 1), T(i + 1, col, 1), T(i + 1, col + 1, 1), T(i, col + 1, 1), z, z, z, z, matTape, 0, outward);    // top
+                        ms.AddQuad(T(i, col, 0), T(i, col + 1, 0), T(i + 1, col + 1, 0), T(i + 1, col, 0), z, z, z, z, matTape, 0, -outward);   // bottom
+                    }
+                    ms.AddQuad(T(i, 0, 0), T(i + 1, 0, 0), T(i + 1, 0, 1), T(i, 0, 1), z, z, z, z, matTape, 0, -N3);                         // side -Y
+                    ms.AddQuad(T(i, cols, 0), T(i, cols, 1), T(i + 1, cols, 1), T(i + 1, cols, 0), z, z, z, z, matTape, 0, N3);              // side +Y
                 }
-                uint last = base + 4 * (n - 1);
                 V2 t0 = { samples.front().n.y, -samples.front().n.x }, t1 = { samples.back().n.y, -samples.back().n.x };
-                ms.AddQuad(base, base + 2, base + 3, base + 1, z, z, z, z, matTape, 0, -(T3 * t0.x + up * t0.y));  // end caps
-                ms.AddQuad(last, last + 1, last + 3, last + 2, z, z, z, z, matTape, 0, T3 * t1.x + up * t1.y);
+                for (uint col = 0; col < cols; col++)
+                {
+                    ms.AddQuad(T(0, col, 0), T(0, col, 1), T(0, col + 1, 1), T(0, col + 1, 0), z, z, z, z, matTape, 0, -(T3 * t0.x + up * t0.y));    // end caps
+                    ms.AddQuad(T(n - 1, col, 0), T(n - 1, col + 1, 0), T(n - 1, col + 1, 1), T(n - 1, col, 1), z, z, z, z, matTape, 0, T3 * t1.x + up * t1.y);
+                }
             }
         }
     }
@@ -1929,31 +2153,6 @@ namespace TrackGen
             return idx;
         };
 
-        // ---- road surface (smooth, top-down planar UVs: seamless across sections)
-        V2 mn = { big, big }, mx = { -big, -big };
-        for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
-        {
-            std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
-            Piece piece;
-            piece.name = std::format("Road_S{:02}", sec);
-            MeshSet& ms = piece.mesh;
-            for (int i : idxs)
-            {
-                V2 l = b.pts[i] + b.nors[i] * b.hws[i];
-                V2 r = b.pts[i] - b.nors[i] * b.hws[i];
-                ms.Add(Ground(l, rz));
-                ms.Add(Ground(r, rz));
-                mn = { std::min({ mn.x, l.x, r.x }), std::min({ mn.y, l.y, r.y }) };
-                mx = { std::max({ mx.x, l.x, r.x }), std::max({ mx.y, l.y, r.y }) };
-            }
-            auto uvOf = [&](uint v) { return V2{ ms.pos[v].x / tile, ms.pos[v].z / tile }; };
-            for (uint a = 0; a + 1 < (uint)idxs.size(); a++)
-                ms.AddQuad(2 * a, 2 * a + 1, 2 * a + 3, 2 * a + 2, uvOf(2 * a), uvOf(2 * a + 1), uvOf(2 * a + 3), uvOf(2 * a + 2), matRoad, 1, up);
-            if (opt.meshes)
-                b.pieces.push_back(std::move(piece));
-        }
-
-        // ---- borders: shared cell walls, or battens / rope following both road edges
         std::unique_ptr<CellWalls> cells;
         if (s.wallMode == wallCells && opt.walls)
         {
@@ -1961,6 +2160,113 @@ namespace TrackGen
             cells = std::make_unique<CellWalls>();
             cells->Init(b, s, border);
         }
+
+        // ---- the ground: the road's bounds plus the floor margin (and the cell walls' reach)
+        V2 mn = { big, big }, mx = { -big, -big };
+        float roadArea = 0.0f;
+        for (uint i = 0; i < n; i++)
+        {
+            V2 l = b.pts[i] + b.nors[i] * b.hws[i], r = b.pts[i] - b.nors[i] * b.hws[i];
+            mn = { std::min({ mn.x, l.x, r.x }), std::min({ mn.y, l.y, r.y }) };
+            mx = { std::max({ mx.x, l.x, r.x }), std::max({ mx.y, l.y, r.y }) };
+            roadArea += 2.0f * b.hws[i] * ds;
+        }
+        float mg = s.floorMargin + border + (cells ? cells->W + 0.5f * border : 0.0f);
+        V2 groundMin = { mn.x - mg, mn.y - mg }, groundMax = { mx.x + mg, mx.y + mg };
+
+        // ---- surface relief, shared by the road and the floor: waviness everywhere; potholes, bumps
+        //      and cracks on dirt, scattered over the whole ground at the road's density
+        float fine = std::max(s.surfaceResolution, 0.005f);
+        Relief relief;
+        relief.seed = Hash(s.surfaceSeed);
+        relief.waviness = std::max(s.waviness, 0.0f);
+        relief.wavinessLength = std::max(s.wavinessLength, 0.05f);
+        if (IsDirt(s) && s.crackDepth > 0.0f)
+        {
+            relief.cracks = Clamp(s.cracks, 0.0f, 1.0f);
+            relief.crackDepth = s.crackDepth;
+            relief.crackHalfWidth = 0.5f * std::max(s.crackWidth, 2.0f * fine);
+            relief.crackSpacing = std::max(s.crackSpacing, 0.05f);
+        }
+        float groundArea = (groundMax.x - groundMin.x) * (groundMax.y - groundMin.y);
+        auto scatter = [&](float per10m, float size, float h, uint stream)
+        {
+            if (!IsDirt(s) || per10m <= 0.0f || h == 0.0f || roadArea <= 0.0f)
+                return;
+            uint count = (uint)std::min(roundf(per10m * b.total / 10.0f * groundArea / roadArea), 50000.0f);
+            for (uint k = 0; k < count; k++)
+            {
+                uint id = (stream << 24) + k * 4;
+                Feature f;
+                f.c = { groundMin.x + (groundMax.x - groundMin.x) * Random01(id, relief.seed), groundMin.y + (groundMax.y - groundMin.y) * Random01(id + 2, relief.seed) };
+                f.r = 0.5f * std::max(size, 0.02f) * (0.6f + 0.8f * Random01(id + 1, relief.seed));
+                f.h = h * (0.5f + 0.5f * Random01(id + 3, relief.seed));
+                relief.features.push_back(f);
+                b.relief.push_back({ f.c.x, f.c.y, h < 0.0f ? -f.r : f.r });
+            }
+        };
+        scatter(s.potholes, s.potholeSize, -s.potholeDepth, 1);
+        scatter(s.bumps, s.bumpSize, s.bumpHeight, 2);
+        relief.Bucket(groundMin, groundMax);
+        float res = relief.Flat() ? big : fine;
+        // pieces standing on the ground (borders, curbs, discs, start line, jumps) follow it
+        auto drape = [&](MeshSet& ms)
+        {
+            if (!relief.Flat())
+                for (V3& p : ms.pos)
+                    p.y += relief.At({ p.x, p.z });
+        };
+
+        // ---- road surface (smooth, top-down planar UVs: seamless across sections): roadHeight above the
+        //      ground, a grid of about surfaceResolution when it has relief; skirts close both edges.
+        float maxHw = 0.0f;
+        for (float hw : b.hws)
+            maxHw = std::max(maxHw, hw);
+        uint cols = std::max(1u, std::min((uint)ceilf(2.0f * maxHw / res), 512u));
+        uint sub = std::max(1u, std::min((uint)ceilf(ds / res), 64u));
+        uint stride = cols + 3;                         // cols + 1 across, then the two skirt bottoms
+        for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
+        {
+            std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
+            Piece piece;
+            piece.name = std::format("Road_S{:02}", sec);
+            MeshSet& ms = piece.mesh;
+            std::vector<V2> rowNormal;
+            for (uint a = 0; a < (uint)idxs.size(); a++)
+            {
+                int i0 = idxs[a], i1 = idxs[std::min(a + 1, (uint)idxs.size() - 1)];
+                for (uint k = 0; k < (a + 1 < (uint)idxs.size() ? sub : 1u); k++)
+                {
+                    float t = (float)k / sub;
+                    V2 p = Lerp(b.pts[i0], b.pts[i1], t);
+                    V2 N = Normalize(Lerp(b.nors[i0], b.nors[i1], t));
+                    float hw = b.hws[i0] + (b.hws[i1] - b.hws[i0]) * t;
+                    for (uint col = 0; col <= cols; col++)
+                        ms.Add(Ground(p + N * (hw * (1.0f - 2.0f * col / cols)), rz));
+                    ms.Add(Ground(p + N * hw, 0.0f));
+                    ms.Add(Ground(p - N * hw, 0.0f));
+                    rowNormal.push_back(N);
+                }
+            }
+            drape(ms);
+            auto uvOf = [&](uint v) { return V2{ ms.pos[v].x / tile, ms.pos[v].z / tile }; };
+            auto quad = [&](uint a, uint b, uint c, uint d, int group, V3 hint)
+            {
+                ms.AddQuad(a, b, c, d, uvOf(a), uvOf(b), uvOf(c), uvOf(d), matRoad, group, hint);
+            };
+            for (uint r = 0; r + 1 < (uint)rowNormal.size(); r++)
+            {
+                uint v = r * stride, w = v + stride;
+                for (uint col = 0; col < cols; col++)
+                    quad(v + col, v + col + 1, w + col + 1, w + col, 1, up);
+                quad(v + cols + 1, v, w, w + cols + 1, 0, Flat(rowNormal[r]));                           // skirts
+                quad(v + cols + 2, v + cols, w + cols, w + cols + 2, 0, Flat(-rowNormal[r]));
+            }
+            if (opt.meshes)
+                b.pieces.push_back(std::move(piece));
+        }
+
+        // ---- borders: shared cell walls, or battens / rope following both road edges
         if (s.borderType != borderNone)
         {
             std::vector<V2> prof = BorderProfile(s);
@@ -1976,6 +2282,7 @@ namespace TrackGen
                         Piece piece;
                         piece.name = std::format("Wall_{:03}", k);
                         SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, prof, 0.5f * border, tile, true, true, 0.0f, mat, group);
+                        drape(piece.mesh);
                         b.pieces.push_back(std::move(piece));
                     }
             }
@@ -1990,6 +2297,7 @@ namespace TrackGen
                         Piece piece;
                         piece.name = std::format("Border{}_S{:02}", side > 0 ? "L" : "R", sec);
                         Sweep(piece.mesh, b, side, prof, idxs, false, tile, mats, [](uint) { return 0; }, false, bounds[sec] * ds, group);
+                        drape(piece.mesh);
                         b.pieces.push_back(std::move(piece));
                     }
                 }
@@ -2036,6 +2344,7 @@ namespace TrackGen
                         uint mats[2] = { matCurbRed, matCurbWhite };
                         Sweep(piece.mesh, b, sg, cprof, idxs, false, tile, mats,
                               [&](uint a) { return (uint)((int)(a * ds / stripeLen) % 2); }, true, 0.0f, 0);
+                        drape(piece.mesh);
                         b.pieces.push_back(std::move(piece));
                     }
                     continue;
@@ -2112,6 +2421,8 @@ namespace TrackGen
                 us = place(0.5f * (cum.back() - us.back()));     // centre the row on the run
                 Piece piece;
                 piece.name = std::format("Discs_{:03}", k++);
+                const uint hullSegments = 8;
+                DiscMesh(piece.hull, 0.0f, 0.0f, 0.0f, dr, s.discHeight, hullSegments, 0.5f * s.discTopDiameter, 0);
                 uint placed = 0;
                 for (float u : us)
                 {
@@ -2126,10 +2437,16 @@ namespace TrackGen
                     allDiscs.push_back(q);
                     b.discs.push_back({ q.x, q.y, dr });
                     if (opt.meshes)
+                    {
                         DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, std::max(6, std::min((int)s.discSegments, 64)), 0.5f * s.discTopDiameter, matDisc);
+                        piece.hullAt.push_back({ q.x, z0 + (relief.Flat() ? 0.0f : relief.At(q)), q.y });
+                    }
                 }
                 if (opt.meshes && placed > 0)
+                {
+                    drape(piece.mesh);
                     b.pieces.push_back(std::move(piece));
+                }
             }
         }
 
@@ -2183,7 +2500,6 @@ namespace TrackGen
                 // material, black: Rope), raised 3 mm above the road so it never z-fights with it.
                 int cols = std::max(2, (int)roundf(2.0f * hw / 0.1f));
                 float sq = 2.0f * hw / cols;
-                float z0 = rz - 0.001f, z1 = rz + 0.003f;
                 for (int row = 0; row < 2; row++)
                     for (int col = 0; col < cols; col++)
                     {
@@ -2194,8 +2510,8 @@ namespace TrackGen
                         uint lo[4], hi[4];
                         for (int k = 0; k < 4; k++)
                         {
-                            lo[k] = ms.Add(Ground(c[k], z0));
-                            hi[k] = ms.Add(Ground(c[k], z1));
+                            lo[k] = ms.Add(Ground(c[k], rz - 0.001f));
+                            hi[k] = ms.Add(Ground(c[k], rz + 0.003f));
                         }
                         ms.AddQuad(hi[0], hi[1], hi[2], hi[3], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, up);
                         V3 sideHint[4] = { Flat(-N), Flat(T), Flat(N), Flat(-T) };
@@ -2205,32 +2521,81 @@ namespace TrackGen
                             ms.AddQuad(lo[k], lo[k2], hi[k2], hi[k], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, sideHint[k]);
                         }
                     }
+                drape(ms);
                 b.pieces.push_back(std::move(piece));
             }
         }
 
-        // ---- floor carpet
+        // ---- floor: the ground around the road, in tiles of about 8 m when it has relief. Under the road
+        //      it sinks 1 cm, so the two grids never cross where they do not share vertices.
         if (s.floorCarpet && mn.x < big * 0.5f)
         {
-            float mg = s.floorMargin + border + (cells ? cells->W + 0.5f * border : 0.0f);
             b.hasFloor = true;
-            b.floorMin = { mn.x - mg, mn.y - mg };
-            b.floorMax = { mx.x + mg, mx.y + mg };
+            b.floorMin = groundMin;
+            b.floorMax = groundMax;
             if (opt.meshes)
             {
-                Piece piece;
-                piece.name = "Floor";
-                MeshSet& ms = piece.mesh;
-                V2 c[4] = { b.floorMin, { b.floorMax.x, b.floorMin.y }, b.floorMax, { b.floorMin.x, b.floorMax.y } };
-                uint idx[4];
-                V2 uv[4];
-                for (int i = 0; i < 4; i++)
-                {
-                    idx[i] = ms.Add(Ground(c[i], 0.0f));
-                    uv[i] = c[i] / tile;
-                }
-                ms.AddFace(idx, uv, 4, matFloor, 0, up);
-                b.pieces.push_back(std::move(piece));
+                V2 size = groundMax - groundMin;
+                uint gx = std::max(1u, std::min((uint)ceilf(size.x / res), 4096u)), gy = std::max(1u, std::min((uint)ceilf(size.y / res), 4096u));
+                V2 cell = { size.x / gx, size.y / gy };
+                auto at = [&](uint i, uint j) { return V2{ groundMin.x + cell.x * i, groundMin.y + cell.y * j }; };
+                std::vector<uint8_t> under((gx + 1) * (gy + 1), 0);
+                if (!relief.Flat())
+                    for (uint i = 0; i < nseg; i++)
+                    {
+                        uint i1 = (i + 1) % n;
+                        float h0 = b.hws[i] - res, h1 = b.hws[i1] - res;
+                        if (h0 <= 0.0f || h1 <= 0.0f)
+                            continue;
+                        V2 q[4] = { b.pts[i] + b.nors[i] * h0, b.pts[i] - b.nors[i] * h0, b.pts[i1] - b.nors[i1] * h1, b.pts[i1] + b.nors[i1] * h1 };
+                        V2 lo = q[0], hi = q[0];
+                        for (V2 c : q)
+                        {
+                            lo = { std::min(lo.x, c.x), std::min(lo.y, c.y) };
+                            hi = { std::max(hi.x, c.x), std::max(hi.y, c.y) };
+                        }
+                        uint x0 = (uint)Clamp(ceilf((lo.x - groundMin.x) / cell.x), 0.0f, (float)gx), x1 = (uint)Clamp(floorf((hi.x - groundMin.x) / cell.x), 0.0f, (float)gx);
+                        uint y0 = (uint)Clamp(ceilf((lo.y - groundMin.y) / cell.y), 0.0f, (float)gy), y1 = (uint)Clamp(floorf((hi.y - groundMin.y) / cell.y), 0.0f, (float)gy);
+                        for (uint y = y0; y <= y1; y++)
+                            for (uint x = x0; x <= x1; x++)
+                            {
+                                V2 v = at(x, y);
+                                bool pos = true, neg = true;
+                                for (int k = 0; k < 4; k++)
+                                {
+                                    float c = Cross(q[(k + 1) % 4] - q[k], v - q[k]);
+                                    pos &= c >= 0.0f;
+                                    neg &= c <= 0.0f;
+                                }
+                                if (pos || neg)
+                                    under[y * (gx + 1) + x] = 1;
+                            }
+                    }
+                uint tileCells = relief.Flat() ? 4096u : std::max(1u, (uint)(8.0f / res));
+                for (uint ty = 0; ty * tileCells < gy; ty++)
+                    for (uint tx = 0; tx * tileCells < gx; tx++)
+                    {
+                        uint ax = tx * tileCells, bx = std::min(gx, ax + tileCells), ay = ty * tileCells, by = std::min(gy, ay + tileCells);
+                        Piece piece;
+                        piece.name = relief.Flat() ? std::string("Floor") : std::format("Floor_{:02}_{:02}", tx, ty);
+                        MeshSet& ms = piece.mesh;
+                        for (uint y = ay; y <= by; y++)
+                            for (uint x = ax; x <= bx; x++)
+                            {
+                                V2 v = at(x, y);
+                                ms.Add(Ground(v, under[y * (gx + 1) + x] ? -0.01f : 0.0f));
+                            }
+                        drape(ms);
+                        uint w = bx - ax + 1;
+                        auto uvOf = [&](uint k) { return V2{ ms.pos[k].x / tile, ms.pos[k].z / tile }; };
+                        for (uint y = 0; y < by - ay; y++)
+                            for (uint x = 0; x < bx - ax; x++)
+                            {
+                                uint a = y * w + x, c = a + w;
+                                ms.AddQuad(a, a + 1, c + 1, c, uvOf(a), uvOf(a + 1), uvOf(c + 1), uvOf(c), matFloor, relief.Flat() ? 0 : 1, up);
+                            }
+                        b.pieces.push_back(std::move(piece));
+                    }
             }
         }
 
@@ -2262,7 +2627,13 @@ namespace TrackGen
                 piece.name = std::format("Jump_{:02}", j);
                 piece.mesh.worldUV = true;
                 piece.mesh.tile = tile;
-                JumpMesh(piece.mesh, profiles, w, s.jumpTape[j], std::max(s.jumpTapeWidth[j], 0.005f), c, Tj, Nj);
+                Wear wear;
+                wear.depth = std::max(s.jumpWear, 0.0f);
+                wear.size = std::max(s.jumpWearSize, 0.02f);
+                wear.erode = IsDirt(s);
+                wear.seed = Hash(relief.seed + 0x9E3779B9u * (j + 1));
+                float jumpRes = wear.depth > 0.0f || !relief.Flat() ? fine : big;
+                JumpMesh(piece.mesh, profiles, w, jumpRes, wear, relief, s.jumpTape[j], std::max(s.jumpTapeWidth[j], 0.005f), c, Tj, Nj);
                 b.pieces.push_back(std::move(piece));
             }
         }
@@ -2773,6 +3144,7 @@ namespace Systems
             uint64_t pendingHash = 0;
             std::chrono::steady_clock::time_point pendingSince;
             std::vector<EntityBase> pieces;     // children with a Parent (instances, colliders, gates, lights)
+            std::vector<EntityBase> hulls;      // child colliders below a piece's hull body (SpawnHulls)
             std::vector<EntityBase> meshes;     // their transient Mesh entities
             std::shared_ptr<TrackGen::Build> build;
             bool forceRebuild = false;
@@ -2809,10 +3181,17 @@ namespace Systems
 
         void ReleasePieces(Record& rec)
         {
+            // the slot may have been reused (scene reload): only release what is still ours
+            auto isPiece = [&](uint id) { return std::any_of(rec.pieces.begin(), rec.pieces.end(), [&](EntityBase p) { return p.id == id; }); };
+            for (EntityBase e : rec.hulls)
+            {
+                World::Entity ent = e;
+                if (ent.IsValid() && ent.Has<Components::Parent>() && isPiece(ent.Get<Components::Parent>().entity.id))
+                    ent.Release();
+            }
             for (EntityBase e : rec.pieces)
             {
                 World::Entity ent = e;
-                // the slot may have been reused (scene reload): only release what is still ours
                 if (ent.IsValid() && ent.Has<Components::Parent>() && World::Entity(ent.Get<Components::Parent>().entity) == rec.track)
                     ent.Release();
             }
@@ -2823,6 +3202,7 @@ namespace Systems
                     ent.Release();
             }
             rec.pieces.clear();
+            rec.hulls.clear();
             rec.meshes.clear();
         }
 
@@ -2856,8 +3236,80 @@ namespace Systems
             return e;
         }
 
+        // A mesh asset (Write) and its transient Mesh entity; invalid if the mesh came out empty.
+        World::Entity WriteMesh(Record& rec, MeshLoader::MeshOriginal& original, String name)
+        {
+            MeshData meshData = assetLibrary.meshLoader.Process(original, 0, 0);
+            if (meshData.LODs.empty())
+                return World::Entity();
+            assetID assetId = assetLibrary.meshLoader.Write(meshData, name);
+            // same name, same id as last build: the physics cache would hand back the old shape
+            world.GetSystem<Physics>().ForgetMeshShape(assetId);
+
+            World::Entity meshEnt;
+            meshEnt.Make(Components::Mesh::mask);
+            meshEnt.Get<Components::Mesh>().id = assetId;
+            meshEnt.Get<Components::Mesh>().noRayTracing = false;
+            meshEnt.Get<Components::State>().flags |= Components::State::Flags::transient;
+            rec.meshes.push_back(meshEnt);
+            return meshEnt;
+        }
+
+        static void SetStaticBody(World::Entity e, float friction)
+        {
+            auto& body = e.Get<Components::RigidBody>();
+            body.motionType = 0;    // static
+            body.objectLayer = 0;
+            body.mass = 1.0f;
+            body.friction = friction;
+            body.restitution = 0.0f;
+            body.linearDamping = 0.05f;
+            body.angularDamping = 0.05f;
+            body.gravityFactor = 1.0f;
+            body.allowSleeping = 1;
+            body.isSensor = 0;
+            e.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
+        }
+
+        // shapeType 4 = convex hull, 5 = mesh, 6 = none (the child colliders only)
+        static void SetMeshShape(World::Entity e, uint shapeType, World::Entity meshEnt)
+        {
+            auto& shape = e.Get<Components::CollisionShape>();
+            shape.shapeType = shapeType;
+            shape.mesh = Components::Handle<Components::Mesh>{ meshEnt };
+            shape.halfExtent = float3(0.5f, 0.5f, 0.5f);
+            shape.offset = float3(0.0f, 0.0f, 0.0f);
+            shape.convexRadius = shapeType == 4 ? 0.0f : 0.05f;     // a hull is a few mm tall
+            shape.overrideCenterOfMass = 0;
+            shape.centerOfMass = float3(0.0f, 0.0f, 0.0f);
+        }
+
+        // A piece's hull collider: one static body (shape None) with a child collider per hullAt, all
+        // sharing one hull mesh, so Physics builds the hull once and the body is a compound of copies.
+        void SpawnHulls(World::Entity owner, Record& rec, const TrackGen::Piece& piece, String name, float friction)
+        {
+            MeshLoader::MeshOriginal original;
+            TrackGen::V3 centre;
+            if (!piece.hull.ToMesh(0, original, centre))
+                return;
+            World::Entity meshEnt = WriteMesh(rec, original, name);
+            if (!meshEnt.IsValid())
+                return;
+
+            World::Entity body = MakeChild(owner, Components::RigidBody::mask | Components::CollisionShape::mask, {}, quaternion::identity());
+            SetStaticBody(body, friction);
+            SetMeshShape(body, 6, World::Entity());
+            rec.pieces.push_back(body);
+            for (const TrackGen::V3& p : piece.hullAt)
+            {
+                World::Entity e = MakeChild(body, Components::CollisionShape::mask, p + centre, quaternion::identity());
+                SetMeshShape(e, 4, meshEnt);
+                rec.hulls.push_back(e);
+            }
+        }
+
         // Every piece x material -> a mesh asset (Write), and a child with an Instance and / or a static
-        // mesh collider. Then the lights.
+        // mesh (or hull) collider. Then the lights.
         template<typename MaterialOf>
         uint SpawnPieces(World::Entity owner, Record& rec, const char* prefix, uint id, uint matCount, const char* const* matNames,
                          MaterialOf materialOf, bool colliders, float friction, uint visualOnlyMat = ~0u)
@@ -2873,27 +3325,16 @@ namespace Systems
                     TrackGen::V3 centre;
                     if (!piece.mesh.ToMesh(mat, original, centre))
                         continue;
-                    MeshData meshData = assetLibrary.meshLoader.Process(original, 0, 0);
-                    if (meshData.LODs.empty())
+                    World::Entity meshEnt = WriteMesh(rec, original, std::format("{}{:08X}_{}_{}", prefix, id, piece.name, matNames[mat]));
+                    if (!meshEnt.IsValid())
                         continue;
-                    String name = std::format("{}{:08X}_{}_{}", prefix, id, piece.name, matNames[mat]);
-                    assetID assetId = assetLibrary.meshLoader.Write(meshData, name);
                     written++;
-                    // same name, same id as last build: the physics cache would hand back the old shape
-                    world.GetSystem<Physics>().ForgetMeshShape(assetId);
-
-                    World::Entity meshEnt;
-                    meshEnt.Make(Components::Mesh::mask);
-                    meshEnt.Get<Components::Mesh>().id = assetId;
-                    meshEnt.Get<Components::Mesh>().noRayTracing = false;
-                    meshEnt.Get<Components::State>().flags |= Components::State::Flags::transient;
-                    rec.meshes.push_back(meshEnt);
 
                     Components::Handle<Components::Material> material = materialOf(mat);
                     bool render = material.IsValid() && World::Entity(material).IsValid();
                     // visualOnlyMat (the jump tape): its mm-thin slabs stand proud of the ramp, so a
                     // collider there catches the car's colliders on the edge and launches it
-                    bool collide = colliders && piece.collider && mat != visualOnlyMat;
+                    bool collide = colliders && piece.collider && piece.hullAt.empty() && mat != visualOnlyMat;
                     Components::Mask mask = 0;
                     if (render) mask |= Components::Instance::mask;
                     if (collide) mask |= Components::RigidBody::mask | Components::CollisionShape::mask;
@@ -2911,29 +3352,13 @@ namespace Systems
                     }
                     if (collide)
                     {
-                        auto& body = e.Get<Components::RigidBody>();
-                        body.motionType = 0;    // static
-                        body.objectLayer = 0;
-                        body.mass = 1.0f;
-                        body.friction = friction;
-                        body.restitution = 0.0f;
-                        body.linearDamping = 0.05f;
-                        body.angularDamping = 0.05f;
-                        body.gravityFactor = 1.0f;
-                        body.allowSleeping = 1;
-                        body.isSensor = 0;
-                        auto& shape = e.Get<Components::CollisionShape>();
-                        shape.shapeType = 5;    // mesh
-                        shape.mesh = Components::Handle<Components::Mesh>{ meshEnt };
-                        shape.halfExtent = float3(0.5f, 0.5f, 0.5f);
-                        shape.offset = float3(0.0f, 0.0f, 0.0f);
-                        shape.convexRadius = 0.05f;
-                        shape.overrideCenterOfMass = 0;
-                        shape.centerOfMass = float3(0.0f, 0.0f, 0.0f);
-                        e.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
+                        SetStaticBody(e, friction);
+                        SetMeshShape(e, 5, meshEnt);
                     }
                     rec.pieces.push_back(e);
                 }
+                if (colliders && piece.collider && !piece.hullAt.empty())
+                    SpawnHulls(owner, rec, piece, std::format("{}{:08X}_{}_Hull", prefix, id, piece.name), friction);
             }
 
             for (const TrackGen::LightSpec& l : rec.build->lights)
@@ -3997,6 +4422,8 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
         }
         for (const V3& d : b->discs)
             dl->AddCircle(ToScreen({ d.x, d.y }), d.z * scale, IM_COL32(255, 110, 10, 255), 16, 1.5f);
+        for (const V3& f : b->relief)
+            dl->AddCircle(ToScreen({ f.x, f.y }), fabsf(f.z) * scale, f.z < 0.0f ? IM_COL32(120, 80, 50, 255) : IM_COL32(200, 170, 110, 255), 12, 1.0f);
         if (b->hasStart)
         {
             V2 N = Left(b->startDir);

@@ -146,6 +146,7 @@ EngineState engineState;
 #include "Calibration.h"
 #include "Project.h"
 #include "RCTestBench.h"     // after Project.h (project dir) and Driver.h (autopilot)
+#include "CarPicker.h"     // after RCBuggy.h, Driver.h and Project.h
 #include "GameMenu.h"     // after Track.h and RCBuggy.h: opens their editor windows
 #include "Engine.h"
 #include "Editor.h"

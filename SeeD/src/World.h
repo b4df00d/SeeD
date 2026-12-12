@@ -350,9 +350,10 @@ namespace Components
             follow = 0,      // the camera and its aim both follow the car
             targetOnly = 1,  // the camera stays where it is (WASD still moves it), only its aim follows the car
             cameraOnly = 2,  // the camera follows the car, its aim stays on the point it had when the mode began
+            onboard = 3,     // the camera rides on the car, at the car's mount (OnboardCameraMount); WASD and the mouse move the mount
             count
         };
-        Mode mode = Mode::targetOnly; // follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly)
+        Mode mode = Mode::targetOnly; // follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. onboard: the camera rides on the car's mount; WASD and left drag move the mount, in the car's frame. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly, onboard)
         float distance = 3.0f;      // behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)
         float height = 2.0f;        // above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)
         float lookAtHeight = 0.75f; // where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)
@@ -367,6 +368,10 @@ namespace Components
         float distanceMax = 15.0f;  // camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)
         float fovMin = 90.0f;       // vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
         float fovMax = 30.0f;       // vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
+        // On board: the camera's position is welded to the car; its orientation follows the car's
+        // through a spring, like a gimbal on the mount, and can keep the horizon level.
+        float onboardSmoothTime = 0.08f; // seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)
+        float onboardLevel = 0.5f;       // how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)
     };
     struct Prefab : ComponentBase<Prefab>
     {
@@ -1852,6 +1857,11 @@ struct ChaseCameraTarget
 };
 static ChaseCameraTarget chaseCameraTarget;
 
+// Where the on-board camera sits on a car, in the car's frame: position in metres, angles = pitch,
+// yaw, roll in degrees (pitch + looks down). Both writable: the onboard mode moves the mount.
+// False when the car has none. RCBuggy.h keeps it on RCBuggyGeometry, so it is saved in the .rcsetup.
+bool OnboardCameraMount(World::Entity car, float3*& position, float3*& angles);
+
 namespace Systems
 {
     struct Player : SystemBase
@@ -1909,6 +1919,22 @@ namespace Systems
         // is kept here and put back the frame it stops, so the zoom never sticks to the free camera.
         bool fovDriven = false;
         float fovSaved = 90.0f;
+        // On board: the car's axes as the camera's orientation spring sees them, world space.
+        float3 onboardForward = float3(0, 0, 1);
+        float3 onboardForwardVelocity = float3(0);
+        float3 onboardUp = float3(0, 1, 0);
+        float3 onboardUpVelocity = float3(0);
+
+        // Orbit: while `orbit` is set (the car picker, CarPicker.h) the camera circles the followed
+        // car instead: left drag turns it, the wheel zooms. Angles in radians, distance in chassis
+        // half lengths like FollowCamera's. It starts on the camera's side of the car, at the last
+        // orbit's distance, and the chase takes over again from where it leaves the camera.
+        bool orbit = false;
+        bool orbiting = false;
+        float orbitYaw = 0.0f;
+        float orbitPitch = 0.3f;
+        float orbitDistance = 4.0f;
+        float3 orbitSavedPosition = float3(0);      // targetOnly: the driver's spot, put back afterwards
 
         // Critically damped spring: closes most of the gap in `smoothTime` seconds and never
         // overshoots, so the camera lags into a corner and settles instead of ringing. The rational
@@ -1927,6 +1953,93 @@ namespace Systems
             current = target + (offset + temp) * decay;
         }
 
+        // The car Systems::Driver published, or an invalid entity.
+        static World::Entity FollowedCar(World* world)
+        {
+            uint packed = chaseCameraTarget.entity.load(std::memory_order_relaxed);
+            World::Entity target;
+            target.FromUInt(packed);
+            if (packed == chaseCameraNoTarget || target.id >= (uint)world->entitySlots.size()
+                || !target.IsValid() || !target.Has<Components::Transform>())
+                return World::Entity();
+            return target;
+        }
+
+        // Rows are right / up / forward, the same left-handed basis the free camera rebuilds at the
+        // end of Update, so right = up x forward and up = forward x right. forward is unit length.
+        static quaternion LookRotation(float3 forward)
+        {
+            float3 right = cross(float3(0, 1, 0), forward);
+            float rightLength = (float)length(right);
+            right = rightLength > 1.0e-4f ? right * (1.0f / rightLength) : float3(1, 0, 0);
+            float3 up = cross(forward, right);
+            float4x4 basis = float4x4(
+                (float)right.x, (float)right.y, (float)right.z, 0,
+                (float)up.x, (float)up.y, (float)up.z, 0,
+                (float)forward.x, (float)forward.y, (float)forward.z, 0,
+                0, 0, 0, 1);
+            return MatrixToQuaternion(float3x3(basis));
+        }
+
+        // Circles the followed car (see `orbit`). Returns false when there is no car to circle.
+        bool UpdateOrbitCamera(World* world)
+        {
+            World::Entity target = FollowedCar(world);
+            if (!orbit || !engineState.playing || !target.IsValid())
+            {
+                EndOrbit();
+                return false;
+            }
+
+            auto& trans = camera.Get<Components::Transform>();
+            float scale = chaseCameraTarget.scale.load(std::memory_order_relaxed);
+            float lookAtHeight = camera.Has<Components::FollowCamera>() ? camera.Get<Components::FollowCamera>().lookAtHeight : 0.75f;
+            float3 lookAt = float3(ComputeWorldMatrix(target)[3].xyz) + float3(0, lookAtHeight * scale, 0);
+
+            if (!orbiting)
+            {
+                orbiting = true;
+                orbitSavedPosition = trans.position;
+                float3 offset = trans.position - lookAt;
+                float offsetLength = (float)length(offset);
+                if (offsetLength > 1.0e-4f)
+                {
+                    orbitYaw = atan2f((float)offset.x, (float)offset.z);
+                    orbitPitch = asinf(clamp(float1((float)offset.y / offsetLength), -1.0f, 1.0f));
+                }
+            }
+
+            if (ios.mouse.mouseButtonLeft)
+            {
+                orbitYaw += (float)ios.mouse.mouseDelta.x * sensibilityLook;
+                orbitPitch += (float)ios.mouse.mouseDelta.y * sensibilityLook;
+            }
+            orbitDistance *= expf(-ios.mouse.mouseWheel * 0.001f);
+            orbitPitch = clamp(float1(orbitPitch), -0.2f, 1.5f);
+            orbitDistance = clamp(float1(orbitDistance), 1.5f, 40.0f);
+
+            float3 direction = float3(cosf(orbitPitch) * sinf(orbitYaw), sinf(orbitPitch), cosf(orbitPitch) * cosf(orbitYaw));
+            trans.position = lookAt + direction * (orbitDistance * scale);
+            trans.rotation = LookRotation(-direction);
+            trans.scale = float3(1);
+            return true;
+        }
+
+        // The chase picks up from the orbit's position (follow glides back behind the car); the
+        // targetOnly camera goes back to the driver's spot.
+        void EndOrbit()
+        {
+            if (!orbiting)
+                return;
+            orbiting = false;
+            auto& trans = camera.Get<Components::Transform>();
+            if (camera.Has<Components::FollowCamera>() && camera.Get<Components::FollowCamera>().mode == Components::FollowCamera::Mode::targetOnly)
+                trans.position = orbitSavedPosition;
+            chasePosition = trans.position;
+            chasePositionVelocity = float3(0);
+            chaseLookAtVelocity = float3(0);
+        }
+
         // Drives the camera from its FollowCamera toward the car Systems::Driver published, on the
         // springs above. Returns false when there is nothing to follow (no component, not playing, no
         // car), which is what hands the camera back to the free-fly controls in Update.
@@ -1941,15 +2054,13 @@ namespace Systems
             Components::FollowCamera::Mode mode = (uint)follow.mode < (uint)Components::FollowCamera::Mode::count
                 ? follow.mode : Components::FollowCamera::Mode::follow;
 
-            uint packed = chaseCameraTarget.entity.load(std::memory_order_relaxed);
-            World::Entity target;
-            target.FromUInt(packed);
-            if (packed == chaseCameraNoTarget || target.id >= (uint)world->entitySlots.size()
-                || !target.IsValid() || !target.Has<Components::Transform>())
+            World::Entity target = FollowedCar(world);
+            if (!target.IsValid())
             {
                 chaseEntity = chaseCameraNoTarget;
                 return false;
             }
+            uint packed = target.ToUInt();
 
             auto& trans = camera.Get<Components::Transform>();
 
@@ -1967,6 +2078,27 @@ namespace Systems
             float3 desiredPosition = carPosition - carForward * (follow.distance * scale)
                                                  + float3(0, follow.height * scale, 0);
             float3 desiredLookAt = carPosition + float3(0, follow.lookAtHeight * scale, 0);
+
+            if (mode == Components::FollowCamera::Mode::onboard)
+            {
+                bool cut = chaseEntity != packed;
+                if ((cut && !hasDriverSpot) || (!cut && chaseMode == Components::FollowCamera::Mode::targetOnly))
+                {
+                    driverSpot = trans.position;
+                    hasDriverSpot = true;
+                }
+                if (!UpdateOnboardCamera(target, carMatrix, cut || chaseMode != mode))
+                {
+                    chaseEntity = chaseCameraNoTarget;
+                    return false;
+                }
+                chaseEntity = packed;
+                chaseMode = mode;
+                // leaving the mode is then a move from the car, like any other mode switch
+                chasePosition = trans.position;
+                chaseLookAt = desiredLookAt;
+                return true;
+            }
 
             // A different car (or the first frame of following one) is a cut, not a move: springing
             // across the level from wherever the free camera was left would take seconds.
@@ -2031,18 +2163,87 @@ namespace Systems
             if (toTargetLength < 1.0e-4f)
                 return true;   // sitting on the target; keep last frame's rotation rather than NaN it
 
-            // Rows are right / up / forward, the same left-handed basis the free camera rebuilds at
-            // the end of Update, so right = up x forward and up = forward x right.
-            float3 forward = toTarget * (1.0f / toTargetLength);
-            float3 right = cross(float3(0, 1, 0), forward);
-            float rightLength = (float)length(right);
-            right = rightLength > 1.0e-4f ? right * (1.0f / rightLength) : float3(1, 0, 0);
+            trans.rotation = LookRotation(toTarget * (1.0f / toTargetLength));
+            return true;
+        }
+
+        // A vector given in the frame of the axes right / up / forward, in their space.
+        static float3 InFrame(float3 v, float3 right, float3 up, float3 forward)
+        {
+            return right * (float)v.x + up * (float)v.y + forward * (float)v.z;
+        }
+
+        // The mount's axes in the car's frame, from its pitch / yaw / roll in degrees.
+        static void MountBasis(float3 angles, float3& right, float3& up, float3& forward)
+        {
+            const float toRadians = 3.14159265f / 180.0f;
+            float pitch = (float)angles.x * toRadians, yaw = (float)angles.y * toRadians, roll = (float)angles.z * toRadians;
+            forward = float3(sinf(yaw) * cosf(pitch), -sinf(pitch), cosf(yaw) * cosf(pitch));
+            float3 levelRight = normalize(cross(float3(0, 1, 0), forward));
+            float3 levelUp = cross(forward, levelRight);
+            right = levelRight * cosf(roll) + levelUp * sinf(roll);
+            up = levelUp * cosf(roll) - levelRight * sinf(roll);
+        }
+
+        // On board: the camera rides on the car at its mount. WASD and left drag move the mount
+        // itself, in the car's frame, so the place found is the car's (saved with its setup). The
+        // position is welded to the car; the orientation follows the car's through a spring, with
+        // FollowCamera::onboardLevel of its roll taken out. `snap` restarts the spring on the car.
+        bool UpdateOnboardCamera(World::Entity car, const float4x4& carMatrix, bool snap)
+        {
+            float3* mountPosition = nullptr;
+            float3* mountAngles = nullptr;
+            if (!OnboardCameraMount(car, mountPosition, mountAngles))
+                return false;
+            const Components::FollowCamera& follow = camera.Get<Components::FollowCamera>();
+
+            float3 mountRight, mountUp, mountForward;
+            MountBasis(*mountAngles, mountRight, mountUp, mountForward);
+            float3 move = FreeFlyMove() * chaseCameraTarget.scale.load(std::memory_order_relaxed);
+            *mountPosition = *mountPosition + InFrame(move, mountRight, mountUp, mountForward);
+            if (ios.mouse.mouseButtonLeft)
+            {
+                const float toDegrees = 180.0f / 3.14159265f;
+                float pitch = (float)mountAngles->x + (float)ios.mouse.mouseDelta.y * sensibilityLook * toDegrees;
+                float yaw = (float)mountAngles->y + (float)ios.mouse.mouseDelta.x * sensibilityLook * toDegrees;
+                pitch = pitch < -89.0f ? -89.0f : (pitch > 89.0f ? 89.0f : pitch);
+                *mountAngles = float3(pitch, yaw, (float)mountAngles->z);
+                MountBasis(*mountAngles, mountRight, mountUp, mountForward);
+            }
+
+            float3 carRight = normalize(float3(carMatrix[0].xyz));
+            float3 carUp = normalize(float3(carMatrix[1].xyz));
+            float3 carForward = normalize(float3(carMatrix[2].xyz));
+            float3 levelUp = carUp + (float3(0, 1, 0) - carUp) * (float)follow.onboardLevel;
+            float levelUpLength = (float)length(levelUp);
+            levelUp = levelUpLength > 1.0e-4f ? levelUp * (1.0f / levelUpLength) : carUp;   // half levelled upside down
+            if (snap)
+            {
+                onboardForward = carForward;
+                onboardUp = levelUp;
+                onboardForwardVelocity = float3(0);
+                onboardUpVelocity = float3(0);
+            }
+            else
+            {
+                float dt = engineTime.deltaSeconds;
+                SmoothDamp(onboardForward, onboardForwardVelocity, carForward, follow.onboardSmoothTime, dt);
+                SmoothDamp(onboardUp, onboardUpVelocity, levelUp, follow.onboardSmoothTime, dt);
+            }
+            float3 forward = normalize(onboardForward);
+            float3 right = normalize(cross(onboardUp, forward));
             float3 up = cross(forward, right);
 
+            auto& trans = camera.Get<Components::Transform>();
+            trans.position = float3(carMatrix[3].xyz) + InFrame(*mountPosition, carRight, carUp, carForward);
+            trans.scale = float3(1);
+            float3 cameraRight = InFrame(mountRight, right, up, forward);
+            float3 cameraUp = InFrame(mountUp, right, up, forward);
+            float3 cameraForward = InFrame(mountForward, right, up, forward);
             float4x4 basis = float4x4(
-                (float)right.x, (float)right.y, (float)right.z, 0,
-                (float)up.x, (float)up.y, (float)up.z, 0,
-                (float)forward.x, (float)forward.y, (float)forward.z, 0,
+                (float)cameraRight.x, (float)cameraRight.y, (float)cameraRight.z, 0,
+                (float)cameraUp.x, (float)cameraUp.y, (float)cameraUp.z, 0,
+                (float)cameraForward.x, (float)cameraForward.y, (float)cameraForward.z, 0,
                 0, 0, 0, 1);
             trans.rotation = MatrixToQuaternion(float3x3(basis));
             return true;
@@ -2050,11 +2251,13 @@ namespace Systems
 
         // FollowCamera::fovByDistance: fovMax at distanceMin, fovMin at distanceMax, linear and
         // clamped, from the camera's final position this frame (after the springs) to the car.
+        // On board the Camera's own fovY is used.
         void UpdateChaseFov(bool chasing)
         {
             auto& cam = camera.Get<Components::Camera>();
             bool drive = chasing && camera.Has<Components::FollowCamera>()
-                      && camera.Get<Components::FollowCamera>().fovByDistance;
+                      && camera.Get<Components::FollowCamera>().fovByDistance
+                      && camera.Get<Components::FollowCamera>().mode != Components::FollowCamera::Mode::onboard;
             if (!drive)
             {
                 if (fovDriven)
@@ -2079,28 +2282,29 @@ namespace Systems
             cam.fovY = fov < 1.0f ? 1.0f : (fov > 170.0f ? 170.0f : fov);   // a 0 or 180 fov is a degenerate projection
         }
 
-        // Free-fly translation: WASD (ZQSD) along the camera's own axes, Space / Shift up and down,
-        // mouse wheel scales the speed. Shared by the free camera and the targetOnly chase mode.
-        void MoveFreeFly(Components::Transform& trans)
+        // Free-fly keys as this frame's move along the camera's right / up / forward: WASD (ZQSD),
+        // Space / Shift up and down, the mouse wheel scales the speed. Shared by the free camera,
+        // the targetOnly chase mode and the on-board mount.
+        float3 FreeFlyMove()
         {
-            float4x4 matrix = Matrix(trans.position, trans.rotation, trans.scale);
-
             sensibility += ios.mouse.mouseWheel * .001f * sensibility;
             sensibility = clamp(float1(sensibility), 0.0025f, 1000.0f);
 
             float sensDt = sensibility * engineTime.deltaSeconds;
-            if (ios.keys.down[VK_W] || ios.keys.down[VK_Z])
-                trans.position = trans.position + (float3(matrix[2].xyz) * sensDt);
-            if (ios.keys.down[VK_S])
-                trans.position = trans.position - (float3(matrix[2].xyz) * sensDt);
-            if (ios.keys.down[VK_D])
-                trans.position = trans.position + (float3(matrix[0].xyz) * sensDt);
-            if (ios.keys.down[VK_A] || ios.keys.down[VK_Q])
-                trans.position = trans.position - (float3(matrix[0].xyz) * sensDt);
-            if (ios.keys.down[VK_SPACE])
-                trans.position = trans.position + (float3(matrix[1].xyz) * sensDt);
-            if (ios.keys.down[VK_SHIFT])
-                trans.position = trans.position - (float3(matrix[1].xyz) * sensDt);
+            float right = 0.0f, up = 0.0f, forward = 0.0f;
+            if (ios.keys.down[VK_W] || ios.keys.down[VK_Z]) forward += sensDt;
+            if (ios.keys.down[VK_S]) forward -= sensDt;
+            if (ios.keys.down[VK_D]) right += sensDt;
+            if (ios.keys.down[VK_A] || ios.keys.down[VK_Q]) right -= sensDt;
+            if (ios.keys.down[VK_SPACE]) up += sensDt;
+            if (ios.keys.down[VK_SHIFT]) up -= sensDt;
+            return float3(right, up, forward);
+        }
+
+        void MoveFreeFly(Components::Transform& trans)
+        {
+            float4x4 matrix = Matrix(trans.position, trans.rotation, trans.scale);
+            trans.position = trans.position + InFrame(FreeFlyMove(), matrix[0].xyz, matrix[1].xyz, matrix[2].xyz);
         }
 
         void Update(World* world) override
@@ -2111,10 +2315,11 @@ namespace Systems
             if (!camera.IsValid() || !camera.Has<Components::Transform>())
                 return;
 
-            bool chasing = UpdateChaseCamera(world);
+            bool orbited = UpdateOrbitCamera(world);
+            bool chasing = !orbited && UpdateChaseCamera(world);
             if (camera.Has<Components::Camera>())
                 UpdateChaseFov(chasing);
-            if (chasing)
+            if (orbited || chasing)
                 return;
 
             auto& trans = camera.Get<Components::Transform>();

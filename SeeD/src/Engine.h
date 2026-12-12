@@ -41,6 +41,7 @@ public:
         world.Register(lapTimer);      // after driver: it runsAfter it
         GameWindow::Register(&carHud);
         GameWindow::Register(&gameMenu);
+        GameWindow::Register(&carPicker);
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear

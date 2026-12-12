@@ -107,6 +107,9 @@
     <ClInclude Include="src\CarHud.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\CarPicker.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\GameMenu.h">
       <Filter>Source Files</Filter>
     </ClInclude>

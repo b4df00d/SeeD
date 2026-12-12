@@ -88,6 +88,13 @@ public:
     String SourceDirAbs() { return projectDir + sourceDir + "\\"; } // trailing sep: loaders do format("{}{}.mesh", path, id)
     String CacheDirAbs() { return projectDir + cacheDir + "\\"; }
     String SceneAbs(String rel) { return projectDir + rel; }
+    // abs relative to the project dir, "" when outside it
+    String Relative(String abs)
+    {
+        namespace fs = std::filesystem;
+        fs::path rel = fs::path(abs.c_str()).lexically_normal().lexically_relative(fs::path(projectDir.c_str()).parent_path());
+        return rel.empty() || *rel.begin() == ".." ? String() : String(rel.string().c_str());
+    }
 
     bool WindowOpen(String name, bool def)
     {
@@ -208,7 +215,8 @@ public:
           << " " << followCamera.distance << " " << followCamera.height
           << " " << followCamera.lookAtHeight << " " << followCamera.smoothTime
           << " " << (followCamera.fovByDistance ? 1 : 0) << " " << followCamera.distanceMin << " " << followCamera.distanceMax
-          << " " << followCamera.fovMin << " " << followCamera.fovMax << "\n";
+          << " " << followCamera.fovMin << " " << followCamera.fovMax
+          << " " << followCamera.onboardSmoothTime << " " << followCamera.onboardLevel << "\n";
 
         f << "shaderStatsCsv " << (options.shaderStatsCsv ? 1 : 0) << "\n";
         f << "playerSystem " << (options.playerSystem ? 1 : 0) << "\n";
@@ -395,6 +403,12 @@ private:
                         fc.distanceMax = distanceMax;
                         fc.fovMin = fovMin;
                         fc.fovMax = fovMax;
+                    }
+                    float onboardSmoothTime, onboardLevel;     // later still
+                    if (ss >> onboardSmoothTime >> onboardLevel)
+                    {
+                        fc.onboardSmoothTime = onboardSmoothTime;
+                        fc.onboardLevel = onboardLevel;
                     }
                     fc.mode = mode < (uint)Components::FollowCamera::Mode::count
                         ? (Components::FollowCamera::Mode)mode : Components::FollowCamera::Mode::follow;
