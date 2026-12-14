@@ -289,7 +289,6 @@ namespace RCBuggySim
         // wheels the tire model carries the car and the rigid chassis contacts only add rogue hits.
         std::atomic<bool> autoGate = true;
         std::atomic<float> gateTiltDeg = 50.0f;         // on above this tilt from world up, tires or not
-        std::atomic<float> gateAirTiltDeg = 25.0f;      // on above this tilt when fewer than 2 tires touch
         std::atomic<float> gateHoldTime = 0.25f;        // s, stays on this long after the condition clears
         // shape parameters: need a collider rebuild (button)
         float tireRadiusScale = 0.88f;
@@ -860,8 +859,7 @@ namespace RCBuggySim
 
     // ---- the per-step work ---------------------------------------------------------------------------
     // Tub + skids are rigid Jolt contacts only while the car is flipping: tilted past gateTiltDeg
-    // (on its side / roof), or past gateAirTiltDeg with fewer than 2 tires touching (a nose- or
-    // tail-first landing, a car rolling over). Otherwise the tires carry it -- the tire model and
+    // (on its side / roof), whether its wheels touch or not. Otherwise the tires carry it -- the tire model and
     // the wheel colliders -- and the chassis contacts only ever produced rogue hits (user report
     // 2026-11-25: with them off the car drives clean). Held on for gateHoldTime after the condition
     // clears, so a car rocking back onto its wheels does not flicker.
@@ -874,11 +872,7 @@ namespace RCBuggySim
             float upY = up.GetY();
             upY = upY > 1.0f ? 1.0f : (upY < -1.0f ? -1.0f : upY);
             float tilt = acosf(upY) * 57.2957795f;
-            int touching = 0;
-            for (int i = 0; i < 4; i++)
-                touching += corner[i].contact ? 1 : 0;
-            bool flipping = tilt > d.gateTiltDeg.load(std::memory_order_relaxed)
-                         || (touching < 2 && tilt > d.gateAirTiltDeg.load(std::memory_order_relaxed));
+            bool flipping = tilt > d.gateTiltDeg.load(std::memory_order_relaxed);
             if (flipping)
                 gateTimer = d.gateHoldTime.load(std::memory_order_relaxed);
             else if (gateTimer > 0)
@@ -4379,7 +4373,6 @@ public:
             ImGui::SetItemTooltip("%s", tip);
         };
         slider("tilt", d.gateTiltDeg, 20.0f, 120.0f, "%.0f deg", "Chassis contacts on above this tilt from world up, whatever the tires do (side, roof).");
-        slider("tilt, < 2 tires", d.gateAirTiltDeg, 5.0f, 90.0f, "%.0f deg", "Chassis contacts on above this tilt when fewer than 2 tires touch\n(nose- / tail-first landing, rolling over).");
         slider("hold", d.gateHoldTime, 0.0f, 1.0f, "%.2f s", "Stays on this long after the condition clears.");
         ImGui::EndDisabled();
         if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
