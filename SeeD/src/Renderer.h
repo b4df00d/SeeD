@@ -4130,7 +4130,10 @@ public:
                     auto& cam = queryResult[i].Get<Components::Camera>();
                     auto& mat = queryResult[i].Get<Components::WorldMatrix>();
                     float4x4 previousMat = mat.matrix;
-                    mat.matrix = ComputeWorldMatrix(queryResult[i]);
+                    // a camera sees in metres whatever its parents' scale (a scene imported in inches)
+                    float4x4 world = ComputeWorldMatrix(queryResult[i]);
+                    mat.matrix = float4x4(float4(normalize(world[0].xyz), 0.0f), float4(normalize(world[1].xyz), 0.0f),
+                                          float4(normalize(world[2].xyz), 0.0f), world[3]);
 
                     float4x4 proj = MatrixPerspectiveFovLH(cam.fovY * (3.14159265358979f / 180.0f), float(this->renderResolution.x) / float(this->renderResolution.y), cam.nearClip, cam.farClip, HLSL::reverseZ);
                     float4x4 viewProj = mul(inverse(mat.matrix), proj);

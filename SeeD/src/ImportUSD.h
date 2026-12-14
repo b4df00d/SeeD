@@ -2,7 +2,8 @@
 
 // USD (.usd .usda .usdc .usdz) into an ImportedScene, on LightUSD's core (Third\LightUSD-1.0.0):
 // transforms, meshes (GeomSubsets for per-face materials), materials (MaterialX OpenPBR, else
-// UsdPreviewSurface), sphere / distant lights and cameras. Other prims are skipped.
+// UsdPreviewSurface), sphere / distant lights and cameras. Other prims, and guide / proxy /
+// invisible ones, are skipped.
 // USD is right-handed with V up, like glTF: SeeD's conventions come from the same mirror along Z
 // that assimp's MakeLeftHanded + FlipWindingOrder + FlipUVs apply, plus a root rotation for Z-up.
 namespace ImportUSD
@@ -104,12 +105,21 @@ namespace ImportUSD
         node.rotation = MatrixToQuaternion(float3x3(x / sx, y / sy, z / sz));
     }
 
+    // What a file multiplies each texture slot by (UsdUVTexture scale, MaterialX multiply): the
+    // slot's factor in SeeD, 1 when the file says nothing
+    struct TextureFactors
+    {
+        float3 slot[ImportedScene::textureSlotCount];
+        TextureFactors() { std::fill(slot, slot + ImportedScene::textureSlotCount, float3(1, 1, 1)); }
+    };
+
     class Reader
     {
         const usd::Stage& stage;
         usd::AttributeEval eval;
         ImportedScene& out;
         float metersPerUnit = 1.0f;
+        uint notRendered = 0;                                    // guide, proxy or invisible subtrees skipped
         std::unordered_map<std::string, uint> materialIndex;    // material prim path ("" = none) -> out.materials
 
     public:
@@ -137,8 +147,8 @@ namespace ImportUSD
             for (const usd::UsdPrim& prim : stage.GetRootPrims())
                 ReadPrim(prim, 0);
 
-            IOs::Log("  nodes {}, meshes {}, materials {}, lights {}, cameras {}", (uint)out.nodes.size(),
-                     (uint)out.meshes.size(), (uint)out.materials.size(), (uint)out.lights.size(), (uint)out.cameras.size());
+            IOs::Log("  nodes {}, meshes {}, materials {}, lights {}, cameras {}, {} guide/proxy/invisible prims skipped", (uint)out.nodes.size(),
+                     (uint)out.meshes.size(), (uint)out.materials.size(), (uint)out.lights.size(), (uint)out.cameras.size(), notRendered);
         }
 
     private:
@@ -149,6 +159,11 @@ namespace ImportUSD
             const std::string& type = prim.GetTypeName();
             if (!prim.IsActive() || type == "Material" || type == "Shader" || type == "NodeGraph" || type == "GeomSubset")
                 return false;
+            if (!Rendered(prim))
+            {
+                notRendered++;
+                return false;
+            }
 
             uint index = (uint)out.nodes.size();
             ImportedScene::Node node;
@@ -182,6 +197,15 @@ namespace ImportUSD
             return kept;
         }
 
+        // What a renderer draws: guide (annotations, collision, triggers, volumes) and proxy
+        // (stand-ins for the render geometry) purposes are not, nor invisible prims. Both
+        // inherit, so the prim's whole subtree goes with it.
+        bool Rendered(const usd::UsdPrim& prim)
+        {
+            std::string purpose = eval.EvalToken(prim, "purpose").value_or("default");
+            return purpose != "guide" && purpose != "proxy" && eval.EvalToken(prim, "visibility").value_or("inherited") != "invisible";
+        }
+
         // The material bound to a prim (or inherited from its ancestors), read on first use.
         uint MaterialOf(const usd::UsdPrim& prim)
         {
@@ -192,13 +216,14 @@ namespace ImportUSD
 
             ImportedScene::Material material;
             material.name = path.empty() ? "default" : path.substr(path.find_last_of('/') + 1);
+            TextureFactors factors;
             if (!path.empty())
             {
                 usd::UsdPrim materialPrim = stage.GetPrimAtPath(path);
-                ReadPreviewSurface(materialPrim, material);
-                ReadOpenPBR(materialPrim, material);
+                ReadPreviewSurface(materialPrim, material, factors);
+                ReadOpenPBR(materialPrim, material, factors);
             }
-            TexturesMultiply(material);
+            TexturesMultiply(material, factors);
 
             uint index = (uint)out.materials.size();
             out.materials.push_back(material);
@@ -206,8 +231,9 @@ namespace ImportUSD
             return index;
         }
 
-        // The image file a UsdUVTexture connected to `connection` reads, "" when not connected.
-        String TextureFile(const std::string& connection)
+        // The image file a UsdUVTexture connected to `connection` reads, "" when not connected,
+        // and the scale it multiplies the texture by.
+        String TextureFile(const std::string& connection, float3& factor)
         {
             if (connection.empty())
                 return String("");
@@ -215,11 +241,24 @@ namespace ImportUSD
             usd::UsdPrim shader = stage.GetPrimAtPath(PrimPath(connection));
             if (!usd::IsUVTexture(shader) || !usd::GetUVTextureData(stage, shader, &texture))
                 return String("");
+            factor = float3(texture.scale[0], texture.scale[1], texture.scale[2]);
             return String(texture.file);
         }
 
+        // The scale of the UsdTransform2d a UsdUVTexture connected to `connection` reads its st through
+        void ReadTextureScale(const std::string& connection, Components::Material& m)
+        {
+            if (connection.empty())
+                return;
+            usd::UsdPrim transform = Upstream(stage.GetPrimAtPath(PrimPath(connection)), "inputs:st");
+            float scale[2];
+            if (transform.IsValid() && eval.EvalToken(transform, "info:id").value_or("") == "UsdTransform2d"
+                && eval.EvalFloat2(transform, "inputs:scale", scale))
+                m.textureScale = float2(scale[0], scale[1]);
+        }
+
         // UsdPreviewSurface -> OpenPBR, the same way the glTF path maps metallic-roughness.
-        void ReadPreviewSurface(const usd::UsdPrim& materialPrim, ImportedScene::Material& material)
+        void ReadPreviewSurface(const usd::UsdPrim& materialPrim, ImportedScene::Material& material, TextureFactors& factors)
         {
             usd::UsdPrim shader = stage.GetPrimAtPath(PrimPath(usd::GetSurfaceShader(stage, materialPrim)));
             usd::PreviewSurfaceData s;
@@ -262,11 +301,13 @@ namespace ImportUSD
             material.alphaTested = m.alphaCutoff != 0.0f;
             m.doubleSided = m.alphaCutoff != 0.0f;
 
-            material.textures[ImportedScene::baseColor] = TextureFile(s.diffuse_texture);
-            material.textures[ImportedScene::specularRoughness] = TextureFile(s.roughness_texture);
-            material.textures[ImportedScene::baseMetalness] = TextureFile(s.metallic_texture);
-            material.textures[ImportedScene::normal] = TextureFile(s.normal_texture);
-            material.textures[ImportedScene::emission] = TextureFile(s.emissive_texture);
+            float3 unused;  // a normal map's scale and bias decode it, they are no factor
+            material.textures[ImportedScene::baseColor] = TextureFile(s.diffuse_texture, factors.slot[ImportedScene::baseColor]);
+            material.textures[ImportedScene::specularRoughness] = TextureFile(s.roughness_texture, factors.slot[ImportedScene::specularRoughness]);
+            material.textures[ImportedScene::baseMetalness] = TextureFile(s.metallic_texture, factors.slot[ImportedScene::baseMetalness]);
+            material.textures[ImportedScene::normal] = TextureFile(s.normal_texture, unused);
+            material.textures[ImportedScene::emission] = TextureFile(s.emissive_texture, factors.slot[ImportedScene::emission]);
+            ReadTextureScale(s.diffuse_texture, m);
         }
 
         // The shader a connected input reads from, through NodeGraph outputs; an invalid prim when
@@ -284,26 +325,38 @@ namespace ImportUSD
             return usd::UsdPrim();
         }
 
-        // The image file at the end of an input's MaterialX graph: Blender puts converts, channel
-        // extracts and the normal map between the image and the shader, each reading "in".
-        // "" when the input is not an image (unconnected, or procedural).
-        String ImageFile(const usd::UsdPrim& shader, const std::string& input)
+        // The image node at the end of an input's MaterialX graph: Blender puts converts, channel
+        // extracts and the normal map between the image and the shader, each reading "in". A
+        // multiply reads the image in "in1" and its constant "in2" becomes the factor.
+        // Invalid when the input is not an image (unconnected, or procedural).
+        usd::UsdPrim ImageNode(const usd::UsdPrim& shader, const std::string& input, float3& factor)
         {
             usd::UsdPrim node = Upstream(shader, input);
             for (int depth = 0; depth < 8 && node.IsValid(); depth++)
             {
-                if (eval.EvalToken(node, "info:id").value_or("").rfind("ND_image_", 0) == 0)
-                    return String(eval.EvalAssetPath(node, "inputs:file").value_or("").c_str());
-                node = Upstream(node, "inputs:in");
+                std::string id = eval.EvalToken(node, "info:id").value_or("");
+                if (id.rfind("ND_image_", 0) == 0)
+                    return node;
+                if (id.rfind("ND_multiply_", 0) == 0)
+                {
+                    float v[3];
+                    if (eval.EvalFloat3(node, "inputs:in2", v))
+                        factor *= float3(v[0], v[1], v[2]);
+                    else if (eval.EvalFloat(node, "inputs:in2"))
+                        factor *= *eval.EvalFloat(node, "inputs:in2");
+                    node = Upstream(node, "inputs:in1");
+                }
+                else
+                    node = Upstream(node, "inputs:in");
             }
-            return String("");
+            return usd::UsdPrim();
         }
 
         // The MaterialX OpenPBR shader Blender writes next to the UsdPreviewSurface (outputs:mtlx:surface,
         // its export option "MaterialX"). Its inputs are Components::Material's fields in snake_case,
         // so the reflection table maps them. An input connected to anything but an image (procedural)
         // keeps the UsdPreviewSurface value.
-        void ReadOpenPBR(const usd::UsdPrim& materialPrim, ImportedScene::Material& material)
+        void ReadOpenPBR(const usd::UsdPrim& materialPrim, ImportedScene::Material& material, TextureFactors& factors)
         {
             usd::UsdPrim shader = Upstream(materialPrim, "outputs:mtlx:surface");
             if (!shader.IsValid() || eval.EvalToken(shader, "info:id").value_or("") != "ND_open_pbr_surface_surfaceshader")
@@ -349,9 +402,16 @@ namespace ImportUSD
                 "inputs:coat_roughness", "inputs:fuzz_weight", "inputs:fuzz_color", "inputs:fuzz_roughness" };
             for (uint slot = 0; slot < ImportedScene::textureSlotCount; slot++)
             {
-                String file = ImageFile(shader, slotInputs[slot]);
-                if (file.size() > 0)
-                    material.textures[slot] = file;
+                float3 factor = float3(1, 1, 1);
+                usd::UsdPrim image = ImageNode(shader, slotInputs[slot], factor);
+                if (image.IsValid())
+                {
+                    material.textures[slot] = String(eval.EvalAssetPath(image, "inputs:file").value_or("").c_str());
+                    factors.slot[slot] = factor;
+                    float tiling[2];
+                    if (slot == ImportedScene::baseColor && eval.EvalFloat2(image, "inputs:uvtiling", tiling))
+                        m.textureScale = float2(tiling[0], tiling[1]);
+                }
 #ifdef _DEBUG
                 else if (eval.HasConnection(shader, slotInputs[slot]))
                     IOs::Log("  material '{}': {} is procedural, keeps its UsdPreviewSurface value", material.name.c_str(), slotInputs[slot]);
@@ -362,14 +422,23 @@ namespace ImportUSD
                 m.normalScale = eval.EvalOr(normalMap, "inputs:scale", 1.0f);
         }
 
-        // Textures multiply their factor: a textured input has no factor of its own
-        static void TexturesMultiply(ImportedScene::Material& material)
+        // A textured input's value is ignored (USD and MaterialX): its factor is what the file
+        // multiplies the texture by
+        static void TexturesMultiply(ImportedScene::Material& material, const TextureFactors& factors)
         {
             Components::Material& m = material.values;
-            if (material.textures[ImportedScene::baseColor].size() > 0) m.baseColor = float3(1, 1, 1);
-            if (material.textures[ImportedScene::specularRoughness].size() > 0) m.specularRoughness = 1.0f;
-            if (material.textures[ImportedScene::baseMetalness].size() > 0) m.baseMetalness = 1.0f;
-            if (material.textures[ImportedScene::emission].size() > 0) { m.emissionColor = float3(1, 1, 1); m.emissionLuminance = 683.0f; }
+            auto textured = [&](ImportedScene::TextureSlot slot) { return material.textures[slot].size() > 0; };
+            auto f = [&](ImportedScene::TextureSlot slot) { return factors.slot[slot]; };
+            if (textured(ImportedScene::baseColor)) m.baseColor = f(ImportedScene::baseColor);
+            if (textured(ImportedScene::specularRoughness)) m.specularRoughness = f(ImportedScene::specularRoughness).x;
+            if (textured(ImportedScene::baseMetalness)) m.baseMetalness = f(ImportedScene::baseMetalness).x;
+            if (textured(ImportedScene::emission)) { m.emissionColor = f(ImportedScene::emission); m.emissionLuminance = 683.0f; }
+            if (textured(ImportedScene::coatWeight)) m.coatWeight = f(ImportedScene::coatWeight).x;
+            if (textured(ImportedScene::coatColor)) m.coatColor = f(ImportedScene::coatColor);
+            if (textured(ImportedScene::coatRoughness)) m.coatRoughness = f(ImportedScene::coatRoughness).x;
+            if (textured(ImportedScene::fuzzWeight)) m.fuzzWeight = f(ImportedScene::fuzzWeight).x;
+            if (textured(ImportedScene::fuzzColor)) m.fuzzColor = f(ImportedScene::fuzzColor);
+            if (textured(ImportedScene::fuzzRoughness)) m.fuzzRoughness = f(ImportedScene::fuzzRoughness).x;
         }
 
         // A USD mesh is polygons whose attributes may live per point, face or face corner. It becomes
