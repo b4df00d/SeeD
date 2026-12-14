@@ -482,6 +482,11 @@ public:
                     nodes.push_back(newNode);
             }
 
+            std::unordered_map<uint, uint> nodeOfEntity;     // entity id -> its index in nodes
+            nodeOfEntity.reserve(nodes.size());
+            for (uint i = 0; i < nodes.size(); i++)
+                nodeOfEntity[nodes[i].entity.id] = i;
+
             for (uint i = 0; i < nodes.size(); i++)
             {
                 TreeNode& node = nodes[i];
@@ -504,14 +509,9 @@ public:
                     else
                     {
                         World::Entity parent = { pent.Get() };
-                        for (uint j = 0; j < nodes.size(); j++)
-                        {
-                            TreeNode& nodeParent = nodes[j];
-                            if (nodeParent.entity == parent)
-                            {
-                                node.parent = &nodeParent;
-                            }
-                        }
+                        auto found = nodeOfEntity.find(parent.id);
+                        if (found != nodeOfEntity.end() && nodes[found->second].entity == parent)
+                            node.parent = &nodes[found->second];
                     }
                 }
 
