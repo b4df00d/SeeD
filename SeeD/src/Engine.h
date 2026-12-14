@@ -78,6 +78,7 @@ public:
             shaderStats.Update(assetLibrary.LoadedThisFrame(AssetCatalog::AssetType::shader) > 0);
 
             calibration.Update(renderer);
+            CpuProfile::EndFrame();
 
             if (options.stepMotion)
                 Sleep(100);

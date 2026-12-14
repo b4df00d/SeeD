@@ -34,11 +34,41 @@ public:
     }
 };
 
+// SEED_PROFILE_TASKS=1: every frame task's time, by task name, into CpuProfile (cpuProfile.csv).
+// A worker can run a task inside another (corun), hence a stack per thread.
+class TaskTimes : public tf::ObserverInterface
+{
+public:
+    void set_up(size_t) override {}
+    void on_entry(tf::WorkerView, tf::TaskView) override
+    {
+        LARGE_INTEGER start;
+        QueryPerformanceCounter(&start);
+        Starts().push_back(start);
+    }
+    void on_exit(tf::WorkerView, tf::TaskView task) override
+    {
+        double ms = CpuProfile::Milliseconds(Starts().back());
+        Starts().pop_back();
+        CpuProfile::Add(task.name().empty() ? std::string("task (unnamed)") : "task " + task.name(), ms);
+    }
+private:
+    static std::vector<LARGE_INTEGER>& Starts()
+    {
+        thread_local std::vector<LARGE_INTEGER> starts;
+        return starts;
+    }
+};
+
 inline void NameWorkerThreads()
 {
     tracy::SetThreadNameWithHint("Main", 0);
     executor.make_observer<TracyWorkerNames>("Frame", 1);
     loadingExecutor.make_observer<TracyWorkerNames>("Loading", 2);
+#ifndef SEED_DEPLOY
+    if (getenv("SEED_PROFILE_TASKS"))
+        executor.make_observer<TaskTimes>();
+#endif
 }
 
 // COM for WIC image decoding, once per thread.

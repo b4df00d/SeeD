@@ -4,6 +4,7 @@
 /Assets
 /shaderStats.csv
 /shaderStats.csv.tmp
+/cpuProfile.csv
 /shaderBackups
 
 __pycache__/

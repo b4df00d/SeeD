@@ -127,6 +127,7 @@ EngineState engineState;
 
 #include "Time.h"
 #include "IO.h"
+#include "CpuProfile.h"     // CPU_PROFILE("name"): timings to ..\cpuProfile.csv
 #include "Tasks.h"
 #include "GPU.h"
 

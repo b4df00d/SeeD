@@ -110,6 +110,9 @@
     <ClInclude Include="src\CarPicker.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\CpuProfile.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\GameMenu.h">
       <Filter>Source Files</Filter>
     </ClInclude>
