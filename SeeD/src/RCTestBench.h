@@ -21,6 +21,8 @@
 // Defaults. SEED_RC_BENCH_OUT=<dir> receives summary.txt, the car's setup and one CSV per test;
 // SEED_RC_BENCH_SETUP=<file.rcsetup> and SEED_RC_BENCH_SET="tireGripRear=2,surfaceGrip=0.9"
 // (RCBuggy fields) are applied first, in that order.
+// SEED_RC_BENCH_PICK="<car>;<car>": the Cars window's pick of each car prefab in turn, 60 frames
+// apart, then exits. For timing a spawn with CPU_PROFILE (CpuProfile.h).
 
 namespace RCBench
 {
@@ -828,6 +830,7 @@ class RCTestBenchWindow : public EditorWindow
 public:
     RCTestBenchWindow() : EditorWindow("RC Test Bench") {}
     int batchFrames = 0;
+    int pickFrames = 0;
     std::string fileStatus;
     int plot = 0;
 
@@ -901,9 +904,29 @@ public:
     }
 
     // Batch mode and the bench's clean-up run even with the window closed or the editor hidden.
+    void BatchPick()
+    {
+        const char* spec = getenv("SEED_RC_BENCH_PICK");
+        if (!spec || ++pickFrames % 60)
+            return;
+        std::vector<std::string> names;
+        std::istringstream in(spec);
+        for (std::string name; std::getline(in, name, ';');)
+            if (!name.empty())
+                names.push_back(name);
+        size_t index = pickFrames / 60 - 1;
+        if (index >= names.size())
+        {
+            IOs::Log("RC bench: picks done");
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+        carPicker.Pick(String(names[index].c_str()));
+    }
+
     void Background() override final
     {
         BatchStart();
+        BatchPick();
         if (dumpFrames >= 0 && dumpFrames-- == 0 && getenv("SEED_RC_BENCH_DUMP") && dumpCar.IsValid()) DumpVisual(dumpCar, "after");
         // SEED_RC_BENCH_VISUAL2: a second "Load visual" ~1800 frames in, while the parts move (leftover-mesh check)
         if (visual2Frames >= 0 && visual2Frames-- == 0 && dumpCar.IsValid())

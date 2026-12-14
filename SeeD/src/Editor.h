@@ -3261,6 +3261,16 @@ class MainMenu : public EditorWindow
 public:
     MainMenu() : EditorWindow("MainMenu") { isOpen = true; }
 
+    // Every world save from the editor. It first drops the Mesh / Texture / Shader entities nothing
+    // uses any more: deleting an entity or re-importing a visual releases a hierarchy, not the asset
+    // entities its load created, so without this a scene grows with each edit. Materials are authored
+    // data: only Clean World removes them.
+    static void SaveWorld(String path)
+    {
+        world.CleanUnusedAssets(Components::Mesh::mask | Components::Texture::mask | Components::Shader::mask);
+        world.Save(path);
+    }
+
     // Opens the Save World browser, pointed at the loaded world's folder/name; else the project folder + Save.seed.
     static void OpenSaveWorldBrowser()
     {
@@ -3272,7 +3282,7 @@ public:
             { ".seed" }, [](String path) // non-capturing -> converts to the callback fn ptr
             {
                 if (path.empty()) return; // cancelled / blank name
-                world.Save(path);
+                SaveWorld(path);
                 editorState.currentWorldPath = path; // remember for the next Save World
             });
     }
@@ -3287,7 +3297,7 @@ public:
             if (editorState.currentWorldPath.empty())
                 OpenSaveWorldBrowser();
             else
-                world.Save(editorState.currentWorldPath);
+                SaveWorld(editorState.currentWorldPath);
         }
 
         if (ImGui::BeginMenuBar())
@@ -3352,13 +3362,13 @@ public:
                 {
                     world.Clear();
                 }
-                if (ImGui::MenuItem("Clean World (unused materials/textures)"))
+                if (ImGui::MenuItem("Clean World (unused assets)"))
                 {
                     editorState.selectedObject = {}; // may be one of the released entities
-                    world.CleanUnusedMaterialsAndTextures();
+                    world.CleanUnusedAssets(Components::Material::mask | Components::Mesh::mask | Components::Texture::mask | Components::Shader::mask);
                     editorState.dirtyHierarchy = true;
                 }
-                ImGui::SetItemTooltip("Releases every Material and Texture entity that no other entity references\n(repeated until stable, so textures only used by removed materials go too).\nPermanent entities are kept. Save the world afterwards to make it stick.");
+                ImGui::SetItemTooltip("Releases every Material, Mesh, Texture and Shader entity that no other entity references\n(repeated until stable, so what only removed materials used goes too).\nPermanent entities are kept. Saving does the same for meshes, textures and shaders, not materials.\nSave the world afterwards to make it stick.");
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit"))

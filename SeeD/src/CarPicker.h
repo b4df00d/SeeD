@@ -1,10 +1,13 @@
 #pragma once
 
 // In-game window (a GameWindow, UI.h), opened from the game menu: the cars the player can drive.
-// A car is any .rcsetup in <project>\RCSetups whose header comments name its visual, relative to
-// the project:
+// A car is a prefab (World::SavePrefab) in <project>\RCSetups, <name>.seed. Picking one loads it in
+// place of the driven car (the car this window loaded before goes with everything its load created,
+// World::Unload), dropped from 20 cm, pitched 15-25 and rolled 20-30 degrees to a random side.
+// Outside Deploy, a .rcsetup whose header comments name its visual, relative to the project,
 //   # visual: Source\Lego\LandRover42110_RC.fbx
-// Picking one does RC Setup's "Load setup..." then "Load visual..." (RCBuggy.h) on the driven car.
+// gets a Refresh button: RC Setup's "Load setup..." then "Load visual..." (RCBuggy.h) on the driven
+// car, which is then saved as <name>.seed. Deploy ships no Source, only the prefabs.
 // While it is open the camera orbits the car (Systems::Player::orbit): left drag turns, wheel zooms.
 class CarPicker : public GameWindow
 {
@@ -37,15 +40,27 @@ public:
         if (!car.IsValid())
             ImGui::TextDisabled("No car to drive in this scene.");
         else if (cars.empty())
-            ImGui::TextDisabled("No setup in RCSetups names its visual (# visual: <path>).");
+            ImGui::TextDisabled("No car prefab (.seed) in RCSetups.");
         else
         {
-            auto current = RCBuggyVisual::carVisual.find(car.id);
-            for (const Car& c : cars)
+            for (Car& c : cars)
             {
-                bool selected = current != RCBuggyVisual::carVisual.end() && current->second == c.visual;
+                ImGui::PushID(c.name.c_str());
+                bool selected = picked == car && pickedName == c.name;
+                ImGui::BeginDisabled(c.prefab.empty());
                 if (ImGui::Selectable(c.name.c_str(), selected, 0, ImVec2(360.0f, 0.0f)))
                     Pick(car, c);
+                ImGui::EndDisabled();
+#ifndef SEED_DEPLOY
+                if (!c.setup.empty())
+                {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Refresh"))
+                        Refresh(car, c);
+                    ImGui::SetItemTooltip("Load %s and its visual on this car, then save it as the prefab.", c.setup.c_str());
+                }
+#endif
+                ImGui::PopID();
             }
         }
         if (!status.empty())
@@ -54,28 +69,115 @@ public:
         ImGui::End();
     }
 
+    // Picks the car named `name` for the driven car, as a click in the window does.
+    bool Pick(const String& name)
+    {
+        Scan();
+        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        for (const Car& c : cars)
+            if (c.name == name && car.IsValid() && !c.prefab.empty())
+            {
+                Pick(car, c);
+                return true;
+            }
+        IOs::Log("Car picker: no car prefab named {}", name.c_str());
+        return false;
+    }
+
 private:
-    struct Car { String name, setup, visual; };     // setup and visual: project-relative
+    struct Car { String name, prefab, setup, visual; };     // project-relative; empty when there is none
     std::vector<Car> cars;
+    World::Entity picked;
+    String pickedName;
+    World::LoadResult pickedLoad;   // the last car this window loaded: released with it on the next pick
     String status;
+
+    static constexpr float spawnHeight = 0.2f;     // metres above the old car
+    static constexpr float degrees = 3.14159265f / 180.0f;
+    static constexpr float spawnRoll[2] = { 20.0f * degrees, 30.0f * degrees };    // either side, about the forward axis
+    static constexpr float spawnPitch[2] = { 15.0f * degrees, 25.0f * degrees };   // nose up or down
+    std::mt19937 random{ std::random_device{}() };
+
+    // An angle in [range[0], range[1]], on a random side.
+    float RandomTilt(const float range[2])
+    {
+        float angle = std::uniform_real_distribution<float>(range[0], range[1])(random);
+        return std::bernoulli_distribution(0.5)(random) ? angle : -angle;
+    }
 
     void Scan()
     {
         namespace fs = std::filesystem;
-        cars.clear();
+        std::map<std::string, Car> byName;
         std::error_code ec;
         for (const fs::directory_entry& entry : fs::directory_iterator(fs::path(project.SceneAbs("RCSetups").c_str()), ec))
         {
-            if (entry.path().extension() != ".rcsetup")
-                continue;
-            String visual = RCSetupFile::VisualOf(String(entry.path().string().c_str()));
-            if (!visual.empty())
-                cars.push_back({ String(entry.path().stem().string().c_str()), String(("RCSetups\\" + entry.path().filename().string()).c_str()), visual });
+            std::string name = entry.path().stem().string();
+            String relative = String(("RCSetups\\" + entry.path().filename().string()).c_str());
+            if (entry.path().extension() == ".seed")
+                byName[name].prefab = relative;
+#ifndef SEED_DEPLOY
+            else if (entry.path().extension() == ".rcsetup")
+            {
+                String visual = RCSetupFile::VisualOf(String(entry.path().string().c_str()));
+                if (!visual.empty())
+                {
+                    byName[name].setup = relative;
+                    byName[name].visual = visual;
+                }
+            }
+#endif
         }
-        std::sort(cars.begin(), cars.end(), [](const Car& a, const Car& b) { return a.name < b.name; });
+        cars.clear();
+        for (auto& [name, c] : byName)
+        {
+            c.name = String(name.c_str());
+            cars.push_back(c);
+        }
     }
 
     void Pick(World::Entity car, const Car& c)
+    {
+        World::LoadResult loaded = world.Load(project.SceneAbs(c.prefab));
+        World::Entity next = loaded.root;
+        if (!next.IsValid() || !next.Has<Components::RCBuggy>() || !next.Has<Components::Transform>())
+        {
+            world.Unload(loaded);
+            status = std::format("{} is not a car prefab", c.prefab.c_str());
+            IOs::Log("Car picker: {}", status.c_str());
+            return;
+        }
+
+        // At the old car's place and heading, 20 cm up, pitched and rolled at random in the car's own
+        // frame. Heading only: a car picked while on its roof lands on its wheels.
+        // Row-vector matrices (p' = p * M): tilt in the car's frame first, then the heading.
+        float4x4 from = ComputeWorldMatrix(car);
+        float yaw = atan2f((float)from[2].x, (float)from[2].z);
+        float pitch = RandomTilt(spawnPitch), roll = RandomTilt(spawnRoll);
+        float3x3 pitchM = float3x3(1, 0, 0, 0, cosf(pitch), sinf(pitch), 0, -sinf(pitch), cosf(pitch));
+        float3x3 rollM = float3x3(cosf(roll), sinf(roll), 0, -sinf(roll), cosf(roll), 0, 0, 0, 1);
+        float3x3 yawM = float3x3(cosf(yaw), 0, -sinf(yaw), 0, 1, 0, sinf(yaw), 0, cosf(yaw));
+        Components::Transform& to = next.Get<Components::Transform>();
+        to.position = from[3].xyz + float3(0, spawnHeight, 0);
+        to.rotation = normalize(MatrixToQuaternion(mul(mul(pitchM, rollM), yawM)));
+        to.version++;
+        // The old car: its hierarchy (also what was added under it since), and when this window
+        // loaded it, everything that load created -- its asset entities are not in the hierarchy.
+        for (auto& e : world.CollectHierarchy(car))
+            World::Entity(e).Release();
+        if (World::Entity(pickedLoad.root) == car)
+            world.Unload(pickedLoad);
+        pickedLoad = loaded;
+
+        world.GetSystem<Systems::Driver>().vehicle = next;
+        world.StructureChanged();
+        picked = next;
+        pickedName = c.name;
+        status = "";
+    }
+
+#ifndef SEED_DEPLOY
+    void Refresh(World::Entity car, Car& c)
     {
         String report;
         if (!RCSetupFile::Load(car, project.SceneAbs(c.setup), report) || !RCBuggyVisual::Load(car, project.SceneAbs(c.visual), report))
@@ -84,7 +186,12 @@ private:
             IOs::Log("Car picker: {}", report.c_str());
             return;
         }
-        status = "";
+        c.prefab = String(("RCSetups\\" + std::string(c.name.c_str()) + ".seed").c_str());
+        world.SavePrefab(car, project.SceneAbs(c.prefab));
+        picked = car;
+        pickedName = c.name;
+        status = std::format("Saved {}", c.prefab.c_str());
     }
+#endif
 };
 CarPicker carPicker;

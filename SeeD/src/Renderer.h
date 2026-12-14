@@ -418,6 +418,10 @@ struct ViewWorld
             instances.Remove(World::Entity(entity));
             shaderBucketRegistry.ReleaseInstanceContribution(World::Entity(entity));
         };
+        Components::RemoveCallback[Components::Material::bucketIndex] = [this](EntityBase entity)
+        {
+            materials.Free(World::Entity(entity));
+        };
     }
 
     void Off()
@@ -3782,6 +3786,11 @@ public:
                     Shader* shader = mesh ? assetLibrary.Get<Shader>(shaderCmp.id) : nullptr;
                     if (!shader)
                         continue;
+                    // No slot: the material is not uploaded yet, or is gone (a released instance seen
+                    // before DeferredRelease frees it). Not drawn; the flag stays, so it is retried.
+                    uint materialIndex = viewWorld.materials.GetIndex(World::Entity(instanceCmp.material));
+                    if (materialIndex == UINT_MAX)
+                        continue;
 
                     // Terrain node displacement baking (MeshStorage::CreateMeshOverride): an
                     // instance with a MeshOverride component is redirected to a MeshStorage-owned
@@ -3805,8 +3814,6 @@ public:
                     bool firstLoad = !loaded;
 
                     state.flags |= Components::State::Flags::loaded;
-
-                    uint materialIndex = viewWorld.materials.GetIndex(World::Entity(instanceCmp.material));
 
                     // everything should be loaded to be able to draw the instance
 

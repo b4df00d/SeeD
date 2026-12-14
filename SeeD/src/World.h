@@ -1197,6 +1197,22 @@ public:
         return result;
     }
 
+    // Releases what a Load created and is still alive, asset entities included: Load does not
+    // dedup, so a load owns its Mesh / Material / Texture / Shader entities (the GPU assets stay
+    // with the AssetLibrary, keyed by assetID). Whoever loads a prefab keeps its LoadResult to
+    // remove it this way; releasing only the root's hierarchy would leave the assets behind.
+    void Unload(LoadResult& loaded)
+    {
+        for (EntityBase& eb : loaded.created)
+        {
+            Entity e = eb;
+            if (e.IsValid())
+                e.Release();
+        }
+        loaded = {};
+        StructureChanged();
+    }
+
     void SaveEntities(String name, const std::vector<EntityBase>& entities, EntityBase root = entityInvalid)
     {
         ZoneScoped;
@@ -1284,6 +1300,9 @@ public:
         ZoneScoped;
         InitKnownComponents();
         uint entityBucket = Components::MaskToBucket(Components::Entity::mask);
+        std::unordered_set<uint> releasing;     // released this frame, still in their pools until DeferredRelease
+        for (Entity& e : deferredRelease)
+            releasing.insert(e.id);
         std::vector<EntityBase> all;
         for (uint p = 0; p < components.size(); p++)
         {
@@ -1292,6 +1311,8 @@ public:
             for (uint j = 0; j < pool.count; j++)
             {
                 EntitySlot slot{ 0, 0, p, j };
+                if (releasing.count(slot.Get<Components::Entity>().id))
+                    continue;
                 // skip entities regenerated every frame by a system (e.g. TerrainStreaming's
                 // quadtree instances) -- they carry nothing worth persisting, they're rebuilt from
                 // their owning Terrain component on load.
@@ -1352,7 +1373,10 @@ public:
 
         uint parentBucket = Components::MaskToBucket(Components::Parent::mask);
 
+        // released this frame but still in their pools until DeferredRelease: not part of the prefab
         std::unordered_set<uint> visited;
+        for (Entity& released : deferredRelease)
+            visited.insert(released.id);
         std::vector<EntityBase> order;
         std::vector<EntityBase> stack;
         stack.push_back(root);
@@ -1403,11 +1427,12 @@ public:
         SaveEntities(name, CollectClosure(root), root);
     }
 
-    // Releases every Material / Texture entity no other entity points to through a Handle field.
-    // Iterates to a fixpoint: dropping an unused material can orphan the textures it used.
-    // Permanent entities are kept (engine-owned, like Clear()). Any Handle counts as a use,
-    // Parent included, so a material/texture with children survives. Optionally returns the counts released.
-    void CleanUnusedMaterialsAndTextures(uint* outMaterials = nullptr, uint* outTextures = nullptr)
+    // Releases every entity of the asset types in `types` (Material, Texture, Mesh, Shader) that no
+    // other entity points to through a Handle field. Iterates to a fixpoint: dropping an unused
+    // material can orphan its textures and shader. Permanent entities are kept (engine-owned, like
+    // Clear()). Any Handle counts as a use, Parent included. Returns how many it released.
+    // It scans the whole world: an editor tool, never for the game loop (World::Unload is).
+    uint CleanUnusedAssets(Components::Mask types)
     {
         ZoneScoped;
         InitKnownComponents();
@@ -1416,11 +1441,10 @@ public:
         for (uint i = 0; i < Components::componentMaxCount; i++) bucketToKC[i] = -1;
         for (uint k = 0; k < knownComponents.size(); k++) bucketToKC[Components::MaskToBucket(knownComponents[k].mask)] = (int)k;
 
-        uint materialBucket = Components::MaskToBucket(Components::Material::mask);
-        uint textureBucket = Components::MaskToBucket(Components::Texture::mask);
-
         std::unordered_set<uint> removed; // entity ids released so far (their handles no longer count)
-        uint releasedMat = 0, releasedTex = 0;
+        for (Entity& e : deferredRelease)
+            removed.insert(e.id);
+        uint released = 0;
         while (true)
         {
             // every entity id referenced by a live, not-yet-removed entity (self-references ignored)
@@ -1451,13 +1475,10 @@ public:
             }
 
             std::vector<Entity> toRelease;
-            uint passMat = 0, passTex = 0;
             for (uint p = 0; p < components.size(); p++)
             {
                 Pool& pool = components[p];
-                bool isMat = pool.mask[materialBucket];
-                bool isTex = pool.mask[textureBucket];
-                if (!isMat && !isTex) continue;
+                if ((pool.mask & types).none()) continue;
                 for (uint j = 0; j < pool.count; j++)
                 {
                     EntitySlot slot{ 0, 0, p, j };
@@ -1465,7 +1486,6 @@ public:
                     if (!e.IsValid() || removed.count(e.id) || referenced.count(e.id)) continue;
                     if (entitySlots[e.id].permanent) continue;
                     toRelease.push_back(e);
-                    if (isMat) passMat++; else passTex++;
                 }
             }
             if (toRelease.empty()) break;
@@ -1474,12 +1494,10 @@ public:
                 removed.insert(e.id);
                 e.Release(); // deferred: slot freed in DeferredRelease
             }
-            releasedMat += passMat;
-            releasedTex += passTex;
+            released += (uint)toRelease.size();
         }
-        IOs::Log("Clean world: released {} unused materials, {} unused textures", releasedMat, releasedTex);
-        if (outMaterials) *outMaterials = releasedMat;
-        if (outTextures) *outTextures = releasedTex;
+        IOs::Log("Clean world: released {} unused asset entities", released);
+        return released;
     }
 
     // Bumped by Clear(): the renderer drops what it cached about the old scene (GI history)
@@ -2395,7 +2413,7 @@ namespace Systems
 
     struct PrefabStreaming : SystemBase
     {
-        struct Instance { std::vector<EntityBase> created; bool loaded = false; };
+        struct Instance { World::LoadResult load; bool loaded = false; };
         std::unordered_map<uint, Instance> instances; // key = placeholder entity id
         float3 cameraPos = float3(0);
 
@@ -2419,15 +2437,8 @@ namespace Systems
 
         void Unload(Instance& inst)
         {
-            for (auto& eb : inst.created)
-            {
-                World::Entity e = eb;
-                if (!e.IsValid()) continue;
-                e.Release();
-            }
-            inst.created.clear();
+            world.Unload(inst.load);
             inst.loaded = false;
-            world.StructureChanged();
         }
 
         void UnloadAll()
@@ -2463,9 +2474,8 @@ namespace Systems
                 Instance& inst = instances[e.id];
                 if (!inst.loaded && pf.file[0] != 0 && d < pf.loadDistance)
                 {
-                    World::LoadResult r = world->Load(String(pf.file));
-                    inst.created = std::move(r.created);
-                    World::Entity root = r.root;
+                    inst.load = world->Load(String(pf.file));
+                    World::Entity root = inst.load.root;
                     if (root.IsValid())
                     {
                         ParentUnder(root, e);
@@ -2473,8 +2483,8 @@ namespace Systems
                     else
                     {
                         std::unordered_set<uint> createdIds;
-                        for (auto& ceb : inst.created) createdIds.insert(ceb.id);
-                        for (auto& ceb : inst.created)
+                        for (auto& ceb : inst.load.created) createdIds.insert(ceb.id);
+                        for (auto& ceb : inst.load.created)
                         {
                             World::Entity child = ceb;
                             if (!child.IsValid() || !child.Has<Components::Transform>()) continue;

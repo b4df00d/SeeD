@@ -2412,12 +2412,16 @@ public:
     std::vector<T> cpuData;
     std::vector<uint> dirtyIndices;
     std::unordered_map<K, uint> keyToIndex;
+    std::vector<K> indexToKey;      // the key of each cpuData slot: Remove moves the last slot without a search
+    std::vector<uint> freeSlots;    // left by Free, reused by AddOrUpdate
 
     void Clear()
     {
         cpuData.clear();
         dirtyIndices.clear();
         keyToIndex.clear();
+        indexToKey.clear();
+        freeSlots.clear();
     }
 
     void Reserve(uint size)
@@ -2441,8 +2445,20 @@ public:
             dirtyIndices.push_back(index);
             return index;
         }
-        uint index = (uint)cpuData.size();
-        cpuData.push_back(value);
+        uint index;
+        if (!freeSlots.empty())
+        {
+            index = freeSlots.back();
+            freeSlots.pop_back();
+            cpuData[index] = value;
+            indexToKey[index] = key;
+        }
+        else
+        {
+            index = (uint)cpuData.size();
+            cpuData.push_back(value);
+            indexToKey.push_back(key);
+        }
         keyToIndex[key] = index;
         dirtyIndices.push_back(index);
         return index;
@@ -2452,12 +2468,7 @@ public:
     {
         std::lock_guard<std::mutex> lk(lock);
         auto it = keyToIndex.find(key);
-        if (it != keyToIndex.end())
-        {
-            return it->second;
-        }
-        IOs::Log("Key not found");
-        return UINT_MAX;
+        return it != keyToIndex.end() ? it->second : UINT_MAX;
     }
 
     /*
@@ -2474,6 +2485,20 @@ public:
     }
     */
 
+    // Two ways out, one per buffer, never both. Remove keeps the data packed: the last slot moves
+    // into the hole (instances: the GPU walks [0, Size())). Free leaves every other slot where it
+    // is and the next AddOrUpdate reuses the hole: for data whose index is stored elsewhere
+    // (an instance keeps its material's index).
+    void Free(const K& key)
+    {
+        std::lock_guard<std::mutex> lk(lock);
+        auto it = keyToIndex.find(key);
+        if (it == keyToIndex.end())
+            return;
+        freeSlots.push_back(it->second);
+        keyToIndex.erase(it);
+    }
+
     void Remove(const K& key)
     {
         std::lock_guard<std::mutex> lk(lock);
@@ -2487,19 +2512,12 @@ public:
             if (index != lastIndex)
             {
                 cpuData[index] = cpuData[lastIndex];
+                indexToKey[index] = indexToKey[lastIndex];
+                keyToIndex[indexToKey[index]] = index;
                 dirtyIndices.push_back(index);
-
-                // could we do another map of index to key to avoid this loop ? only if we have a lot of removals tho, otherwise it will be more cache friendly to do this loop
-                for (auto& pair : keyToIndex)
-                {
-                    if (pair.second == lastIndex)
-                    {
-                        pair.second = index;
-                        break;
-                    }
-                }
             }
             cpuData.pop_back();
+            indexToKey.pop_back();
         }
     }
 
