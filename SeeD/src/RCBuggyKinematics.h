@@ -30,6 +30,8 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <numeric>
+#include <execution>
 
 namespace RCKin
 {
@@ -226,28 +228,46 @@ namespace RCKin
         static double Camber(const V3& axleOut) { return -std::asin(std::clamp(axleOut.y, -1.0, 1.0)); }
         static double Toe(const V3& axleOut) { return std::atan2(axleOut.z, std::sqrt(axleOut.x * axleOut.x + axleOut.y * axleOut.y)); }  // positive = toe in (right side)
 
-        // 1-D root of f on [lo, hi]: scan for the sign change closest to `guess`, then bisect.
+        // 1-D root of f on [lo, hi]: the sign change closest to `guess` on a 160-step grid, then bisect.
+        // The grid intervals are visited nearest the guess first (ties: the lower one), so the first
+        // sign change met is that closest one; with a guess next to the root, a few f calls find it.
         template <class F>
         static bool Root(F f, double lo, double hi, double guess, double& out)
         {
             const int steps = 160;
-            double bestA = 0, bestB = 0, bestDist = 1e30;
-            double prevX = lo, prevF = f(lo);
+            auto x = [&](int i) { return lo + (hi - lo) * i / steps; };
+            double fx[steps + 1];
+            bool known[steps + 1] = {};
+            auto fAt = [&](int i)
+            {
+                if (!known[i]) { fx[i] = f(x(i)); known[i] = true; }
+                return fx[i];
+            };
+            int order[steps];
+            double dist[steps + 1];
             for (int i = 1; i <= steps; i++)
             {
-                double x = lo + (hi - lo) * i / steps;
-                double fx = f(x);
-                if (std::isfinite(prevF) && std::isfinite(fx) && ((prevF <= 0 && fx >= 0) || (prevF >= 0 && fx <= 0)))
-                {
-                    double d = std::fabs(0.5 * (prevX + x) - guess);
-                    if (d < bestDist) { bestDist = d; bestA = prevX; bestB = x; }
-                }
-                prevX = x; prevF = fx;
+                order[i - 1] = i;
+                dist[i] = std::fabs(0.5 * (x(i - 1) + x(i)) - guess);
             }
-            if (bestDist >= 1e29)
+            std::sort(order, order + steps, [&](int a, int b) { return dist[a] < dist[b] || (dist[a] == dist[b] && a < b); });
+            double bestA = 0, bestB = 0;
+            bool found = false;
+            for (int k = 0; k < steps && !found; k++)
+            {
+                int i = order[k];
+                double fa = fAt(i - 1), fb = fAt(i);
+                if (std::isfinite(fa) && std::isfinite(fb) && ((fa <= 0 && fb >= 0) || (fa >= 0 && fb <= 0)))
+                {
+                    bestA = x(i - 1);
+                    bestB = x(i);
+                    found = true;
+                }
+            }
+            if (!found)
                 return false;
             double fa = f(bestA);
-            for (int i = 0; i < 60; i++)
+            for (int i = 0; i < 60 && bestB - bestA > 1e-12; i++)
             {
                 double m = 0.5 * (bestA + bestB);
                 double fm = f(m);
@@ -337,6 +357,7 @@ namespace RCKin
             phi = 0; psi = 0;
             for (int it = 0; it < 8; it++)
             {
+                double phiBefore = phi, psiBefore = psi;
                 auto fCamber = [&](double x) { Linkage::Pose q; L.Evaluate(theta, x, psi, 0, q); return Linkage::Camber(q.axleDir) - s.camber; };
                 if (!Linkage::Root(fCamber, -1.2, 1.2, phi, phi))
                     return false;
@@ -346,6 +367,10 @@ namespace RCKin
                     if (!Linkage::Root(fToe, -1.2, 1.2, psi, psi))
                         return false;
                 }
+                // converged: 2.5 mrad is ~0.1 mm at the ~40 mm from the carrier pin to the wheel
+                const double converged = 2.5e-3;
+                if (std::fabs(phi - phiBefore) < converged && std::fabs(psi - psiBefore) < converged)
+                    break;
             }
             L.Evaluate(theta, phi, psi, 0, p);
             return true;
@@ -406,8 +431,10 @@ namespace RCKin
         table.dBeta = table.nBeta > 1 ? 2 * betaMax / (table.nBeta - 1) : 1;
         table.samples.resize((size_t)table.nTheta * table.nBeta);
 
-        int failures = 0;
-        for (int ib = 0; ib < table.nBeta; ib++)
+        // The steering columns are independent (each marches out from the static pose): one per thread.
+        std::vector<int> columns(table.nBeta), columnFailures(table.nBeta, 0);
+        std::iota(columns.begin(), columns.end(), 0);
+        std::for_each(std::execution::par, columns.begin(), columns.end(), [&](int ib)
         {
             double beta = table.beta0 + ib * table.dBeta;
             if (table.nBeta == 1) beta = 0;
@@ -428,7 +455,7 @@ namespace RCKin
                     if (!L.Solve(theta, beta, phi, psi, p))
                     {
                         smp.valid = 0;
-                        failures++;
+                        columnFailures[ib]++;
                         continue;
                     }
                     smp.valid = 1;
@@ -463,7 +490,8 @@ namespace RCKin
                     }
                 }
             }
-        }
+        });
+        int failures = std::accumulate(columnFailures.begin(), columnFailures.end(), 0);
 
         if (L.g.steered)
         {
