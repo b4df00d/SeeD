@@ -1,0 +1,168 @@
+# Caldera material name -> LivePBR sample (cdn.livepbr.com/recipes/<slug>/<slug>_1k_pbr.zip, CC0).
+# colour: the surface's target base colour (sRGB hex); the texture is scaled so its mean matches. Empty = as downloaded.
+# slug "-" = no texture: flat material from colour / roughness / metal. "skip" = not drawn.
+# name	slug	colour	roughness	metal
+# --- plaster / drywall
+plaster_clean_orange_01	terracotta-tuscan-lime-plaster	#c8875a
+plaster_stucco_beige_01	mediterranean-warm-cream-roughcast-stucco
+plaster_stucco_drywall_01_dirty_beige_rvl	mediterranean-warm-cream-roughcast-stucco	#b9a88c
+plaster_stucco_drywall_beige_01_rvl	mediterranean-warm-cream-roughcast-stucco
+plaster_stucco_drywall_beige_04_rvl	mediterranean-warm-cream-roughcast-stucco
+plaster_stucco_drywall_01	mediterranean-warm-cream-roughcast-stucco	#d8d2c4
+plaster_stucco_drywall_blue_01_rvl	mediterranean-warm-cream-roughcast-stucco	#7f9bb0
+plaster_stucco_white_01	mediterranean-warm-cream-roughcast-stucco	#e6e3dc
+plaster_rough_beige_01_rvl	mediterranean-warm-cream-roughcast-stucco
+plaster_tan_cracked_wall_painted_01_rvl	weathered-ochre-peeling-stucco-wall	#bfa580
+plaster_bare_white	ivory-keisodo-troweled-diatom-wall	#e4e1da
+plaster_offwhite_02	ivory-keisodo-troweled-diatom-wall	#dcd7cc
+plaster_corner_outside_01	ivory-keisodo-troweled-diatom-wall
+plaster_edge_bevel_01	ivory-keisodo-troweled-diatom-wall
+plaster_molding_ornate_trims_01	ivory-keisodo-troweled-diatom-wall	#e4e1da
+plaster_ornate_ceiling_02	ivory-keisodo-troweled-diatom-wall	#e4e1da
+wallpaper_plaster_pattern_fn_03	nordic-cream-3d-embossed-wallpaper
+drywall_painted_01_tan_02	ivory-keisodo-troweled-diatom-wall	#c4ad8a
+drywall_painted_01_tan	ivory-keisodo-troweled-diatom-wall	#c4ad8a
+drywall_painted_01_beige	ivory-keisodo-troweled-diatom-wall	#cdbfa5
+drywall_painted_01_white	ivory-keisodo-troweled-diatom-wall	#e4e1da
+# --- wallpaper
+wallpaper_diamond_pattern_red_ch2_02	midnight-navy-gold-art-deco-wallpaper	#7a2a2a
+wallpaper_modern_geo_ch2_01	matte-slate-3d-tumbling-block-wallpaper
+# --- concrete
+concrete_edge_wear_bevel_01	smooth-clean-light-grey-concrete
+concrete_edge_crease_seam_01	smooth-clean-light-grey-concrete
+concrete_edge_crease_seam_02	smooth-clean-light-grey-concrete
+concrete_edge_crease_seam_02_white	smooth-clean-light-grey-concrete	#d6d4cf
+concrete_painted_01_white	smooth-clean-light-grey-concrete	#dedbd5
+concrete_horizontal_striped_01_painted_white	smooth-clean-light-grey-concrete	#dedbd5
+concrete_horizontal_striped_01_tan	smooth-clean-light-grey-concrete	#b8a687
+concrete_brushed_spotty_01	urban-broomed-concrete-sidewalk-slabs
+concrete_brushed_spotty_mid_01_darker_rvl	urban-broomed-concrete-sidewalk-slabs	#7d7a74
+concrete_street_gutter_01	urban-broomed-concrete-sidewalk-slabs
+concrete_rough_ridges_01_tan	weathered-brutalist-stained-concrete-wall	#a8987c
+concrete_panels_03	weathered-brutalist-stained-concrete-wall
+dirt_concrete_dust_01_rev	weathered-exterior-concrete-pavement
+# --- stone / marble / brick
+marble_white_01	bianco-carrara-classic-white-marble
+stone_marble_white_01	bianco-carrara-classic-white-marble
+stone_marble_inlay_trims_01_ssr	bianco-carrara-classic-white-marble
+marble_black_01	nero-marquina-black-veined-marble
+marble_ornate_floor_02_dark_grey	nero-marquina-black-veined-marble	#4a4a4a
+terracotta_marble_01	warm-terracotta-cream-terrazzo-floor
+stone_floor_tiles_02	large-format-beige-travertine-floor-tile
+flagstone_02_light	large-format-beige-travertine-floor-tile
+stone_pavement_01_dirt_rvl	european-old-town-granite-cobblestone
+stone_pavement_01_squared_dirt_rvl	european-old-town-granite-cobblestone
+stone_pavement_01_squared_water_rvl	european-old-town-granite-cobblestone
+stone_pavement_02_squared	european-old-town-granite-cobblestone
+stone_curb_worn_01	weathered-grey-castle-ashlar-stone
+masonry_brick_pavers_01	heritage-red-herringbone-brick-paving
+# --- ceramic tile
+ceramic_floor_tile_11	satin-warm-limestone-hex-tile
+ceramic_floor_tile_11_beige	satin-warm-limestone-hex-tile
+ceramic_floor_tile_11_tan	satin-warm-limestone-hex-tile	#b59c78
+ceramic_floor_tile_11_grungy	satin-warm-limestone-hex-tile	#9c9282
+ceramic_floor_tile_11_dmg_grungy_rvl	satin-warm-limestone-hex-tile	#9c9282
+ceramic_tile_ornate_ch2_01	andalusian-terracotta-turquoise-cement-tile
+ceramic_tile_ornate_03	andalusian-terracotta-turquoise-cement-tile
+ceramic_tile_03	classic-white-glossy-subway-tile
+ceramic_tile_white_ch2_01	classic-white-glossy-subway-tile
+ceramic_floor_tile_01_intct	classic-white-glossy-subway-tile
+linoleum_wood_pattern_02	modern-light-oak-laminate-flooring
+# --- wood
+wood_floor_semigloss_medium_01	natural-honey-oak-hardwood-planks
+wood_floor_01_yellow	natural-honey-oak-hardwood-planks
+wood_laminated_planks	modern-light-oak-laminate-flooring
+wood_floor_semigloss_dark_01	smoked-dark-walnut-hardwood-planks
+wood_parque_floor_01_no_ssr	french-honey-oak-chevron-parquet
+wood_vanished_mosaic_floor	french-honey-oak-chevron-parquet
+wood_vanished_mosaic_floor_02	french-honey-oak-chevron-parquet
+lm_wood_mahogany_01	mahogany-luxury-cabinet-wood-veneer
+wood_polished_ornate_trim_fn_02	mahogany-luxury-cabinet-wood-veneer
+lm_ornament_trim_darkwood_01	mahogany-luxury-cabinet-wood-veneer	#3a2418
+wood_molding_ornate_trim_01	mahogany-luxury-cabinet-wood-veneer
+wood_varnished_01_dark	mahogany-luxury-cabinet-wood-veneer	#3a2418
+macro_wood_old_varnish_01	mahogany-luxury-cabinet-wood-veneer
+ee_doorframe_wood_darkbrown_single_01_world	mahogany-luxury-cabinet-wood-veneer	#3a2418
+ee_doorframe_wood_single_01_world	espresso-dark-smooth-furniture-wood
+ee_doorframe_wood_double_01	espresso-dark-smooth-furniture-wood
+macro_wood_furniture_worn_01	espresso-dark-smooth-furniture-wood
+wood_boards_weathered_02	silvered-weathered-barn-wood-siding
+wood_boards_weathered_03	silvered-weathered-barn-wood-siding
+wood_weathered_01	silvered-weathered-barn-wood-siding
+wood_plank_old_01	silvered-weathered-barn-wood-siding
+rp_wood_wall_01	silvered-weathered-barn-wood-siding
+wood_plank_wall_02_lighter_ch2	silvered-weathered-barn-wood-siding	#a89a86
+ee_manmade_wood_planks_worn	silvered-weathered-barn-wood-siding
+ee_manmade_wood_planks_worn_ends	silvered-weathered-barn-wood-siding
+ee_manmade_wood_structures	silvered-weathered-barn-wood-siding
+wood_boards_weathered_03_orange	red-cedar-weathered-fence-planks
+lm_wood_boards_painted_02	red-cedar-weathered-fence-planks	#c9c3b5
+lm_wood_boards_painted_01_yellow	red-cedar-weathered-fence-planks	#c9a94a
+lm_wood_painted_01	satin-ivory-architectural-cabinet-enamel
+wood_beam_construction_new	pale-birch-rotary-cut-plywood-sheet
+building_support_wood_beam_02	pale-birch-rotary-cut-plywood-sheet	#8a6e4e
+wood_construction_endgrain_01	pale-birch-rotary-cut-plywood-sheet
+plywood_dirty_01	pale-birch-rotary-cut-plywood-sheet	#9a8366
+wall_bamboo_weave_02	handwoven-natural-bamboo-basket-panel
+lm_wood_latice_brown_01	handwoven-natural-bamboo-basket-panel	#6b4a2e
+dirt_ground_wood_mulch_01_rvl	dark-forest-loam-soil-ground
+# --- metal
+metal_painted_03	matte-powder-coated-charcoal-metal	#8a8c8c
+metal_painted_04_scratch_black	matte-powder-coated-charcoal-metal	#1e1e1e
+metal_painted_nova_ship_trims_01_nossr	matte-powder-coated-charcoal-metal
+metal_paint_wear	matte-powder-coated-charcoal-metal	#6e6e6a
+metal_roller_door_painted_02	weathered-painted-box-rib-metal-cladding
+lm_painted_metal_black	matte-powder-coated-charcoal-metal	#1e1e1e
+lm_painted_metal_gray	matte-powder-coated-charcoal-metal	#7a7a7a
+macro_metal_steel_support_beam_raw_metal_01	lightly-oxidized-raw-steel-plate
+metal_bare_cable_01	lightly-oxidized-raw-steel-plate
+metal_bare_cable_02	lightly-oxidized-raw-steel-plate
+metal_bare_cable_03	lightly-oxidized-raw-steel-plate
+metal_grating_underside_03	lightly-oxidized-raw-steel-plate
+metal_riveted_panels_01	raw-mill-scale-riveted-steel-hull
+metal_copper_roof_oxidized_01	verdigris-oxidized-copper-sheet
+uk_siding_metal_corrugated_02_clean	galvanized-corrugated-zinc-metal-sheet
+mtl_structural_bracket_iron_rusted	heavy-flaking-barn-rust-iron
+rubber_roof_tar_01	clean-dark-charcoal-parking-asphalt
+# --- ground
+gravel_medium_01_terracotta	grey-crushed-driveway-gravel-ground	#9a6a4c
+gravel_muddy_01_rvl_terracotta	grey-crushed-driveway-gravel-ground	#8a6248
+gravel_muddy_01_rvl_tint	grey-crushed-driveway-gravel-ground	#8a6248
+dirt_rocky_gray_01	grey-crushed-driveway-gravel-ground
+dirt_dust_01_rvl	dry-cracked-desert-mud-earth
+dirt_dust_mid_01_rvl	dry-cracked-desert-mud-earth
+dirt_sandy_01_rvl	tropical-white-coral-beach-sand
+ee_rock_dirt_muddy_ground_a_01_world	wet-muddy-dirt-track-ground
+cp_town_grass_01_rvl	short-clean-suburban-garden-lawn
+cp_town_grass_03_rvl2	short-clean-suburban-garden-lawn
+# --- carpet / fabric / leather
+carpet_ornate_01	burgundy-heritage-chevron-corridor-carpet
+carpet_ornate_trims_holes_01_rvl	burgundy-heritage-chevron-corridor-carpet
+carpet_red_black_ornate_ch2_01	burgundy-heritage-chevron-corridor-carpet
+carpet_01_striped_red_no_sheen	burgundy-heritage-chevron-corridor-carpet
+leather_fashion	cognac-full-grain-pebbled-leather
+# --- roofing
+ee_roof_tiles_long_01_red	mediterranean-terracotta-barrel-roof-tiles
+me_roof_village_dryleaf_section_01	tropical-palm-frond-tiki-thatch-roof
+mtl_p7_spl_beach_wood_thatched	golden-sun-dried-country-thatch-roof
+# --- glass / water / solid: parameters only
+glass_clear_generic_01	-	#ffffff	0.0
+glass_clear_generic_01_falloff_ch3	-	#ffffff	0.0
+ee_light_fixture_lamp_short_glass	-	#fff4e0	0.0
+lm_light_fixture_wall_mounted_brushed_glass	-	#fff4e0	0.0
+glass_window_facade_1pane_02_yellow_emissive	-	#ffd890	0.05
+glass_window_facade_1pane_03_yellow_emissive	-	#ffd890	0.05
+window_island_residential_emissive_ch3	-	#ffd890	0.05
+window_island_residential_opaque_ch3	-	#3a4048	0.1
+water_swimming_pool_wz_island	-	#2f8fa8	0.02
+water_swimming_pool_wz_island_caustic	-	#2f8fa8	0.02
+water_ocean_wz_island_caustic_rflc_int	-	#1f5f78	0.02
+black_solid_nogloss	-	#050505	1.0
+black_solid	-	#050505	0.6
+# --- not drawn
+caulk	skip
+shadowcaster	skip
+uk_foliage_overgrown_fence_bush_lrg_01_shadowcaster	skip
+foliage_alder_bush_large_01_shadowcaster	skip
+_default3d	skip
+# Every other name (props, decals) gets a flat material from keywords in its name.
