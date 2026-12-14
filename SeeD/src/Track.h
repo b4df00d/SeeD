@@ -22,6 +22,7 @@
 
 #define TRACK_MAX_POINTS 128
 #define TRACK_MAX_JUMPS 16
+#define TRACK_MAX_REMOVED_WALLS 64
 
 namespace Components
 {
@@ -64,7 +65,7 @@ namespace Components
         float discHeight = 0.018f; // @drag(0.001, 0.002, 0.2) @format(%.3f m) @showIf(curbStyle==1)
         float discTopDiameter = 0.025f; // @drag(0.001, 0.002, 0.5) @format(%.3f m) @showIf(curbStyle==1)
         float discGap = 0.0f; // edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping) @drag(0.005, -0.5, 1) @format(%.3f m) @showIf(curbStyle==1)
-        float discOffset = 0.0f; // outer disc edge relative to the inner track limit (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==1)
+        float discOffset = 0.0f; // outer disc edge relative to the road edge (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==1)
         uint discSegments = 16; // @range(6, 64) @showIf(curbStyle==1)
         // ---- floor, start line, physics @group(Floor and physics, closed)
         bool floorCarpet = true;
@@ -108,6 +109,10 @@ namespace Components
         bool jumpReverse[TRACK_MAX_JUMPS] = {}; // @hidden
         bool jumpTape[TRACK_MAX_JUMPS] = {}; // @hidden
         float jumpTapeWidth[TRACK_MAX_JUMPS] = {}; // @hidden
+        // ---- shared cell walls removed by hand (2D editor): each point removes the wall nearest to it
+        uint removedWallCount = 0; // @hidden
+        float removedWallX[TRACK_MAX_REMOVED_WALLS] = {}; // @hidden
+        float removedWallZ[TRACK_MAX_REMOVED_WALLS] = {}; // @hidden
         // ---- materials @group(Materials, closed)
         Handle<Material> roadMaterial;
         Handle<Material> floorMaterial;
@@ -707,6 +712,7 @@ namespace TrackGen
         float minRadius = 0.0f;
         // editor preview
         std::vector<Polyline> walls;        // shared cell walls (centerlines of the wall)
+        std::vector<bool> wallRemoved;      // per wall: removed by hand, no mesh
         std::vector<Polyline> curbLines;    // stripe curbs, along their outer edge
         std::vector<V3> discs;              // marker discs: x, y, radius
         std::vector<V3> relief;             // potholes and bumps: x, y, radius (negative = pothole)
@@ -726,6 +732,7 @@ namespace TrackGen
     {
         bool meshes = true;     // false: preview only (the editor)
         bool walls = true;      // false: skip the shared cell flood fill (the slow part) while dragging
+        bool preview = false;   // true: no surface relief, coarser walls and discs (the 3D track while the editor is open)
     };
 
     // ---------------------------------------------------------------------------------------------
@@ -1441,7 +1448,7 @@ namespace TrackGen
             return i >= 0 && i < ny && j >= 0 && j < nx;
         }
 
-        void Init(const Build& b, const Components::Track& s, float border)
+        void Init(const Build& b, const Components::Track& s, float border, float resolution)
         {
             cyclic = b.cyclic;
             uint n = (uint)b.pts.size();
@@ -1471,7 +1478,7 @@ namespace TrackGen
             W = s.wallDistance + 0.5f * border;     // wall centerline, from the road edge
             cosSplit = cosf(s.wallAngle * pi / 180.0f);
             T = 2.0f * pi * (maxHw + W);
-            h = std::max(s.wallResolution, 0.005f);
+            h = std::max(resolution, 0.005f);
             float R = maxHw + W + 3 * h;
             x0 = mn.x - R; y0 = mn.y - R;
             float x1 = mx.x + R, y1 = mx.y + R;
@@ -2115,6 +2122,57 @@ namespace TrackGen
     // ---------------------------------------------------------------------------------------------
     //  The whole track
     // ---------------------------------------------------------------------------------------------
+    static float PolylineDistance(const Polyline& l, V2 p, V2* nearest = nullptr)
+    {
+        float best = big;
+        uint n = (uint)l.pts.size();
+        uint segs = l.closed ? n : n - 1;
+        for (uint i = 0; i < segs; i++)
+        {
+            V2 a = l.pts[i], d = l.pts[(i + 1) % n] - a;
+            float L2 = Dot(d, d);
+            V2 q = L2 < 1e-12f ? a : a + d * Clamp(Dot(p - a, d) / L2, 0.0f, 1.0f);
+            float dist = Length(q - p);
+            if (dist < best)
+            {
+                best = dist;
+                if (nearest) *nearest = q;
+            }
+        }
+        return best;
+    }
+
+    // The wall nearest to p, if closer than reach, else -1.
+    static int NearestWall(const std::vector<Polyline>& walls, V2 p, float reach)
+    {
+        int found = -1;
+        for (uint k = 0; k < (uint)walls.size(); k++)
+        {
+            float d = PolylineDistance(walls[k], p);
+            if (d < reach)
+            {
+                reach = d;
+                found = (int)k;
+            }
+        }
+        return found;
+    }
+
+    // A removal point keeps hold of its wall while the track is edited, within this distance.
+    static const float removedWallReach = 0.5f;
+
+    static std::vector<bool> RemovedWalls(const Components::Track& s, const std::vector<Polyline>& walls)
+    {
+        std::vector<bool> removed(walls.size(), false);
+        for (uint j = 0; j < std::min(s.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); j++)
+        {
+            int k = NearestWall(walls, { s.removedWallX[j], s.removedWallZ[j] }, removedWallReach);
+            if (k >= 0)
+                removed[k] = true;
+        }
+        return removed;
+    }
+
     static std::shared_ptr<Build> Generate(const Components::Track& s, Options opt)
     {
         ZoneScopedN("TrackGenerate");
@@ -2158,7 +2216,7 @@ namespace TrackGen
         {
             ZoneScopedN("TrackCellWalls");
             cells = std::make_unique<CellWalls>();
-            cells->Init(b, s, border);
+            cells->Init(b, s, border, s.wallResolution * (opt.preview ? 2.0f : 1.0f));
         }
 
         // ---- the ground: the road's bounds plus the floor margin (and the cell walls' reach)
@@ -2179,9 +2237,9 @@ namespace TrackGen
         float fine = std::max(s.surfaceResolution, 0.005f);
         Relief relief;
         relief.seed = Hash(s.surfaceSeed);
-        relief.waviness = std::max(s.waviness, 0.0f);
+        relief.waviness = opt.preview ? 0.0f : std::max(s.waviness, 0.0f);
         relief.wavinessLength = std::max(s.wavinessLength, 0.05f);
-        if (IsDirt(s) && s.crackDepth > 0.0f)
+        if (!opt.preview && IsDirt(s) && s.crackDepth > 0.0f)
         {
             relief.cracks = Clamp(s.cracks, 0.0f, 1.0f);
             relief.crackDepth = s.crackDepth;
@@ -2191,7 +2249,7 @@ namespace TrackGen
         float groundArea = (groundMax.x - groundMin.x) * (groundMax.y - groundMin.y);
         auto scatter = [&](float per10m, float size, float h, uint stream)
         {
-            if (!IsDirt(s) || per10m <= 0.0f || h == 0.0f || roadArea <= 0.0f)
+            if (opt.preview || !IsDirt(s) || per10m <= 0.0f || h == 0.0f || roadArea <= 0.0f)
                 return;
             uint count = (uint)std::min(roundf(per10m * b.total / 10.0f * groundArea / roadArea), 50000.0f);
             for (uint k = 0; k < count; k++)
@@ -2276,9 +2334,12 @@ namespace TrackGen
             if (cells)
             {
                 cells->Extract((int)s.wallSmooth, s.clearance, b.walls, issues);
+                b.wallRemoved = RemovedWalls(s, b.walls);
                 if (opt.meshes)
                     for (uint k = 0; k < (uint)b.walls.size(); k++)
                     {
+                        if (b.wallRemoved[k])
+                            continue;
                         Piece piece;
                         piece.name = std::format("Wall_{:03}", k);
                         SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, prof, 0.5f * border, tile, true, true, 0.0f, mat, group);
@@ -2350,35 +2411,10 @@ namespace TrackGen
                     continue;
                 }
                 // Path of the disc centres, on the inside of the corner: the outer disc edge sits on the
-                // inner limit of the track (+ overhang). With cell walls that is the inner wall face minus
-                // clearance (smoothed: the field is a grid); otherwise the road edge, where the batten starts.
-                std::vector<float> lim;
-                for (int i : idxs)
-                {
-                    if (cells)
-                    {
-                        float e = cells->Extent(b.pts[i], b.nors[i] * (float)sg, b.hws[i] + cells->W);
-                        e -= 0.5f * border + s.clearance;
-                        lim.push_back(std::min(std::max(e, b.hws[i]), b.hws[i] + s.wallDistance));
-                    }
-                    else
-                        lim.push_back(b.hws[i]);
-                }
-                if (cells)
-                {
-                    std::vector<float> sm(lim.size());
-                    for (int a = 0; a < (int)lim.size(); a++)
-                    {
-                        int lo = std::max(0, a - 3), hi = std::min((int)lim.size() - 1, a + 3);
-                        float sum = 0.0f;
-                        for (int q = lo; q <= hi; q++) sum += lim[q];
-                        sm[a] = sum / (hi - lo + 1);
-                    }
-                    lim = sm;
-                }
+                // road edge (+ overhang), whatever the walls do.
                 std::vector<V2> path;
-                for (uint a = 0; a < (uint)idxs.size(); a++)
-                    path.push_back(b.pts[idxs[a]] + b.nors[idxs[a]] * (sg * (lim[a] - dr + s.discOffset)));
+                for (int i : idxs)
+                    path.push_back(b.pts[i] + b.nors[i] * (sg * (b.hws[i] - dr + s.discOffset)));
                 std::vector<float> cum = { 0.0f };
                 for (uint a = 1; a < (uint)path.size(); a++)
                     cum.push_back(cum.back() + Length(path[a] - path[a - 1]));
@@ -2438,7 +2474,7 @@ namespace TrackGen
                     b.discs.push_back({ q.x, q.y, dr });
                     if (opt.meshes)
                     {
-                        DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, std::max(6, std::min((int)s.discSegments, 64)), 0.5f * s.discTopDiameter, matDisc);
+                        DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, opt.preview ? 6 : std::max(6, std::min((int)s.discSegments, 64)), 0.5f * s.discTopDiameter, matDisc);
                         piece.hullAt.push_back({ q.x, z0 + (relief.Flat() ? 0.0f : relief.At(q)), q.y });
                     }
                 }
@@ -2628,7 +2664,7 @@ namespace TrackGen
                 piece.mesh.worldUV = true;
                 piece.mesh.tile = tile;
                 Wear wear;
-                wear.depth = std::max(s.jumpWear, 0.0f);
+                wear.depth = opt.preview ? 0.0f : std::max(s.jumpWear, 0.0f);
                 wear.size = std::max(s.jumpWearSize, 0.02f);
                 wear.erode = IsDirt(s);
                 wear.seed = Hash(relief.seed + 0x9E3779B9u * (j + 1));
@@ -3148,6 +3184,8 @@ namespace Systems
             std::vector<EntityBase> meshes;     // their transient Mesh entities
             std::shared_ptr<TrackGen::Build> build;
             bool forceRebuild = false;
+            bool builtPreview = false;
+            bool fullRequested = false;     // the editor's Build button: full resolution until the track changes
         };
         std::unordered_map<uint64_t, Record> records;   // by RecordKey(owner, kind), the rev is checked
 
@@ -3155,6 +3193,10 @@ namespace Systems
         // the editors show the clicked points / their own 2D preview.
         bool interacting = false;       // 2D track editor
         bool interacting3D = false;     // 3D point gizmo (TrackGizmo3D)
+        // Set every frame by the 2D track editor while it is open: tracks rebuild in preview (TrackGen::Options).
+        // Closing the editor rebuilds them at full resolution.
+        bool previewRequested = false;
+        bool preview = false;
         static constexpr double debounceSeconds = 0.25;
         std::mt19937 rng{ std::random_device{}() };
 
@@ -3177,6 +3219,14 @@ namespace Systems
         {
             if (Record* rec = Find(owner, gym))
                 rec->forceRebuild = true;
+        }
+        void RequestFullBuild(World::Entity owner)
+        {
+            if (Record* rec = Find(owner))
+            {
+                rec->forceRebuild = true;
+                rec->fullRequested = true;
+            }
         }
 
         void ReleasePieces(Record& rec)
@@ -3393,7 +3443,10 @@ namespace Systems
             }
 
             Components::Track t = owner.Get<Components::Track>();
-            rec.build = TrackGen::Generate(t, TrackGen::Options{});
+            TrackGen::Options opt;
+            opt.preview = preview && !rec.fullRequested;
+            rec.builtPreview = opt.preview;
+            rec.build = TrackGen::Generate(t, opt);
             if (!rec.build->ok)
                 return;
             uint written = SpawnPieces(owner, rec, "Track", t.trackId, TrackGen::matCount, TrackGen::materialNames,
@@ -3424,8 +3477,8 @@ namespace Systems
                 rec.pieces.push_back(gate);
             }
 
-            IOs::Log("Track {:08X}: {} ({} meshes, {} checkpoints, generated in {:.1f} ms)", t.trackId, b.message.c_str(), written,
-                     b.checkpoints.size(), b.milliseconds);
+            IOs::Log("Track {:08X}: {} ({} meshes, {} checkpoints, generated in {:.1f} ms{})", t.trackId, b.message.c_str(), written,
+                     b.checkpoints.size(), b.milliseconds, opt.preview ? ", preview" : "");
         }
 
         // Debounced rebuild of one owner whose component hashes to `hash`.
@@ -3445,7 +3498,10 @@ namespace Systems
                 rec.meshes.clear();
                 rec.builtHash = 0;
             }
-            if (hash == rec.builtHash && !rec.forceRebuild)
+            if (hash != rec.builtHash && !rec.forceRebuild)
+                rec.fullRequested = false;
+            bool needsFull = !gym && rec.builtPreview && !preview;
+            if (hash == rec.builtHash && !rec.forceRebuild && !needsFull)
                 return;
             if (hash != rec.pendingHash)
             {
@@ -3475,6 +3531,8 @@ namespace Systems
         {
             ZoneScoped;
             auto now = std::chrono::steady_clock::now();
+            preview = previewRequested;
+            previewRequested = false;
 
             World::EntityList tracks = world->Query(Components::Track::mask | Components::Transform::mask);
             World::EntityList gyms = world->Query(Components::Gym::mask | Components::Transform::mask);
@@ -3723,7 +3781,7 @@ class TrackEditorWindow : public EditorWindow
 public:
     TrackEditorWindow() : EditorWindow("Track Editor") {}
 
-    enum class Mode { edit, draw, jumps, image, ruler };
+    enum class Mode { edit, draw, jumps, walls, image, ruler };
     Mode mode = Mode::edit;
 
     // ruler: a measuring segment in track local XZ, editor-only (not saved)
@@ -3739,6 +3797,7 @@ public:
 
     int hoverPoint = -1, dragPoint = -1;
     int hoverJump = -1, dragJump = -1;
+    int hoverWall = -1;
     float dragJumpOffset = 0.0f;    // jump distance minus the mouse's arc when the drag started
     bool dragJumpMoved = false;     // false until the mouse passes the drag threshold
     int hoverSegment = -1;
@@ -3840,6 +3899,9 @@ public:
         t.jumpCount = u.jumpCount;
         memcpy(t.jumpDistance, u.jumpDistance, sizeof(t.jumpDistance));
         memcpy(t.jumpOffset, u.jumpOffset, sizeof(t.jumpOffset));
+        t.removedWallCount = u.removedWallCount;
+        memcpy(t.removedWallX, u.removedWallX, sizeof(t.removedWallX));
+        memcpy(t.removedWallZ, u.removedWallZ, sizeof(t.removedWallZ));
         undo.pop_back();
     }
 
@@ -4019,6 +4081,22 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
     ImGui::PopID();
 }
 
+// Brings a wall back: drops every removal point that holds it.
+static void TrackRestoreWall(Components::Track& t, const std::vector<TrackGen::Polyline>& walls, uint wall)
+{
+    uint kept = 0;
+    for (uint j = 0; j < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); j++)
+    {
+        TrackGen::V2 p = { t.removedWallX[j], t.removedWallZ[j] };
+        if (TrackGen::NearestWall(walls, p, TrackGen::removedWallReach) == (int)wall)
+            continue;
+        t.removedWallX[kept] = p.x;
+        t.removedWallZ[kept] = p.y;
+        kept++;
+    }
+    t.removedWallCount = kept;
+}
+
 // The jump fields live in parallel arrays: removing one shifts them all.
 static void TrackDeleteJump(Components::Track& t, uint index)
 {
@@ -4138,6 +4216,8 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     ImGui::SameLine();
     modeButton("Jumps##mode", Mode::jumps);   // "Jumps" alone clashes with the Jumps collapsing header
     ImGui::SameLine();
+    modeButton("Walls", Mode::walls);
+    ImGui::SameLine();
     modeButton("Image", Mode::image);
     ImGui::SameLine();
     modeButton("Ruler", Mode::ruler);
@@ -4171,8 +4251,9 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     if (ImGui::Button("Frame"))
         frameRequested = true;
     ImGui::SameLine();
-    if (ImGui::Button("Rebuild now"))
-        world.GetSystem<Systems::TrackBuilder>().RequestRebuild(trackEnt);
+    if (ImGui::Button("Build"))
+        world.GetSystem<Systems::TrackBuilder>().RequestFullBuild(trackEnt);
+    ImGui::SetItemTooltip("Builds the 3D track at full resolution, with its surface relief. While this window is open, edits rebuild a lighter preview.");
     ImGui::SameLine();
     ImGui::BeginDisabled(undo.empty());
     if (ImGui::Button("Undo"))
@@ -4192,8 +4273,8 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         ImGui::TextDisabled("%s", preview->message.c_str());
     Systems::TrackBuilder::Record* rec = world.GetSystem<Systems::TrackBuilder>().Find(trackEnt);
     if (rec && rec->build && rec->build->ok)
-        ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s", rec->pieces.size(), rec->build->milliseconds,
-                            rec->builtHash == TrackHash(t) ? "" : " (pending)");
+        ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s%s", rec->pieces.size(), rec->build->milliseconds,
+                            rec->builtPreview ? ", preview" : "", rec->builtHash == TrackHash(t) ? "" : " (pending)");
 
     ImGui::Separator();
     switch (mode)
@@ -4209,6 +4290,19 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         break;
     case Mode::jumps:
         ImGui::TextWrapped("LMB on the track adds a jump, drag it along the track, RMB deletes.");
+        break;
+    case Mode::walls:
+        if (t.wallMode != TrackGen::wallCells)
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Only shared cell walls can be removed.");
+        ImGui::TextWrapped("LMB on a wall removes it, LMB on a removed (dim) wall brings it back.");
+        ImGui::TextDisabled("%u / %u removed", t.removedWallCount, TRACK_MAX_REMOVED_WALLS);
+        ImGui::BeginDisabled(t.removedWallCount == 0);
+        if (ImGui::Button("Restore all walls"))
+        {
+            PushUndo(t);
+            t.removedWallCount = 0;
+        }
+        ImGui::EndDisabled();
         break;
     case Mode::image:
         ImGui::TextWrapped("Place the reference image: LMB drag moves it, Shift+wheel scales it around the mouse, Ctrl+wheel rotates (Alt: finer).");
@@ -4408,11 +4502,16 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             dl->AddLine(ToScreen(b->pts[i]), ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
 
         float wallPx = std::max(1.5f, t.borderWidth * scale);
-        for (const TrackGen::Polyline& w : b->walls)
+        for (uint k = 0; k < (uint)b->walls.size(); k++)
         {
+            const TrackGen::Polyline& w = b->walls[k];
+            bool removed = k < (uint)b->wallRemoved.size() && b->wallRemoved[k];
+            if (removed && mode != Mode::walls)
+                continue;
+            ImU32 col = (int)k == hoverWall ? IM_COL32(255, 230, 80, 255) : removed ? IM_COL32(235, 235, 225, 60) : IM_COL32(235, 235, 225, 255);
             std::vector<ImVec2> sp;
             for (V2 p : w.pts) sp.push_back(ToScreen(p));
-            dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(235, 235, 225, 255), w.closed ? ImDrawFlags_Closed : 0, wallPx);
+            dl->AddPolyline(sp.data(), (int)sp.size(), col, w.closed ? ImDrawFlags_Closed : 0, wallPx);
         }
         for (const TrackGen::Polyline& c : b->curbLines)
         {
@@ -4465,8 +4564,11 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     hoverPoint = -1;
     hoverSegment = -1;
     hoverJump = -1;
+    hoverWall = -1;
     if (hovered && !panning)
     {
+        if (mode == Mode::walls && b)
+            hoverWall = TrackGen::NearestWall(b->walls, mouse, 8.0f / scale);
         float bestD = 81.0f;
         for (uint i = 0; i < count; i++)
         {
@@ -4695,6 +4797,23 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
         }
         break;
 
+    case Mode::walls:
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hoverWall >= 0)
+        {
+            PushUndo(t);
+            if (b->wallRemoved[hoverWall])
+                TrackRestoreWall(t, b->walls, (uint)hoverWall);
+            else if (t.removedWallCount < TRACK_MAX_REMOVED_WALLS)
+            {
+                V2 q;
+                TrackGen::PolylineDistance(b->walls[hoverWall], mouse, &q);
+                t.removedWallX[t.removedWallCount] = q.x;
+                t.removedWallZ[t.removedWallCount] = q.y;
+                t.removedWallCount++;
+            }
+        }
+        break;
+
     case Mode::image:
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
@@ -4773,6 +4892,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
         PopUndo(t);
 
     world.GetSystem<Systems::TrackBuilder>().interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+    world.GetSystem<Systems::TrackBuilder>().previewRequested = true;
 
     dl->PopClipRect();
 }

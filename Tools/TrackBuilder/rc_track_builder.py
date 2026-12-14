@@ -1396,22 +1396,10 @@ def build_track(scene):
                 continue
             if discs:
                 # Path of the disc centres, on the inside of the corner: the outer disc edge
-                # sits on the inner limit of the track (+ overhang). With cell walls that is
-                # the inner wall face minus clearance (smoothed: the field is a grid);
-                # otherwise the road edge, where the batten starts.
+                # sits on the road edge (+ overhang), whatever the walls do.
                 # The path is much shorter than the centerline in tight corners, so discs
                 # are spaced by their real centre-to-centre distance on it.
-                if cells is not None:
-                    lim = []
-                    for i in idxs:
-                        e = cells.extent(pts[i], nors[i] * sg, hws[i] + cells.W)
-                        e -= 0.5 * border + s.clearance
-                        lim.append(min(max(e, hws[i]), hws[i] + s.wall_distance))
-                    w = 3
-                    lim = [sum(lim[max(0, a - w):a + w + 1]) / len(lim[max(0, a - w):a + w + 1])
-                           for a in range(len(lim))]
-                else:
-                    lim = [hws[i] for i in idxs]
+                lim = [hws[i] for i in idxs]
                 path = [pts[i] + nors[i] * (sg * (e - dr + s.disc_offset)) for i, e in zip(idxs, lim)]
                 cum = [0.0]
                 for a in range(1, len(path)):
