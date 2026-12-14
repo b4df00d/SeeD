@@ -1304,6 +1304,44 @@ public:
         SaveEntities(name, all);
     }
 
+    // Root plus every descendant at any depth (root first). There is no children list, so the hierarchy is
+    // rebuilt from one Parent query. Returns handles, not slots: callers that Add/Remove components move
+    // entities between pools, which would invalidate the query's slots.
+    std::vector<EntityBase> CollectHierarchy(Entity root)
+    {
+        std::vector<EntityBase> order;
+        if (!root.IsValid())
+            return order;
+
+        EntityList result = Query(Components::Parent::mask, 0, false);
+        std::vector<std::pair<uint, EntityBase>> parentToChild; // (parent id, child)
+        parentToChild.reserve(result.size());
+        for (uint i = 0; i < result.size(); i++)
+        {
+            uint parentId = result[i].Get<Components::Parent>().entity.id;
+            if (parentId != entityInvalid.id)
+                parentToChild.push_back({ parentId, result[i].Get<Components::Entity>() });
+        }
+        // grouped by parent, each parent's children in query order
+        std::stable_sort(parentToChild.begin(), parentToChild.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        std::unordered_set<uint> visited;
+        std::vector<EntityBase> stack;
+        stack.push_back(root.Get<Components::Entity>());
+        while (!stack.empty())
+        {
+            EntityBase e = stack.back(); stack.pop_back();
+            if (!visited.insert(e.id).second)
+                continue;
+            order.push_back(e);
+            auto children = std::equal_range(parentToChild.begin(), parentToChild.end(), std::pair<uint, EntityBase>{ e.id, {} },
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto child = children.first; child != children.second; ++child)
+                stack.push_back(child->second);
+        }
+        return order;
+    }
+
     std::vector<EntityBase> CollectClosure(Entity root)
     {
         InitKnownComponents();

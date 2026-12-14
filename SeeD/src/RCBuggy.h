@@ -2273,7 +2273,7 @@ String RCBuggyPartName(uint corner, uint part)
 //     left, +Z up, origin on the ground of the design pose (the RCBuggyGeometry hardpoints),
 //     exported with Blender's default FBX axes. No re-pivoting needed;
 //   * a mesh under no recognised node is attached to the chassis and listed in the report.
-// Defined in Editor.h (needs the importer and the file browser).
+// Defined in RCEditor.h (needs the importer and the file browser).
 namespace RCBuggyVisual
 {
     bool Load(World::Entity car, String path, String& report);
@@ -2743,7 +2743,7 @@ namespace RCSetupFile
         IOs::Log("RC setup: loaded {}", report.c_str());
     }
 
-    // The file dialog lives in Editor.h (included after this file); it calls back with the chosen path.
+    // The file dialog lives in RCEditor.h (included after Editor.h); it calls back with the chosen path.
     void Dialog(bool save, void (*result)(String));
     inline World::Entity pendingCar;
     inline String status;

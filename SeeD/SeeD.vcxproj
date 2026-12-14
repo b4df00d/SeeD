@@ -242,6 +242,8 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\RCTestBench.h" />
     <ClInclude Include="src\RCBuggyKinematics.h" />
     <ClInclude Include="src\CpuProfile.h" />
+    <ClInclude Include="src\RCEditor.h" />
+    <ClInclude Include="src\TrackEditor.h" />
     <ClInclude Include="src\Project.h" />
     <ClInclude Include="src\Renderer.h" />
     <ClInclude Include="src\Shaders\HashGridCommon.h">

@@ -3763,7 +3763,7 @@ namespace TrackFile
         return ok;
     }
 
-    // The file dialog lives in Editor.h (included after this file); <project>\Tracks or \Gyms.
+    // The file dialog lives in TrackEditor.h (included after Editor.h); <project>\Tracks or \Gyms.
     void Dialog(bool gym, bool save, const String& proposedFile, void (*result)(String));
     inline World::Entity pending[2];    // [gym] the entity the open dialog saves / loads
     inline String status[2];

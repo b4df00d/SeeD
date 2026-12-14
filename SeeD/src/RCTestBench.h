@@ -22,8 +22,6 @@
 // SEED_RC_BENCH_SETUP=<file.rcsetup> and SEED_RC_BENCH_SET="tireGripRear=2,surfaceGrip=0.9"
 // (RCBuggy fields) are applied first, in that order.
 
-std::vector<EntityBase> CollectHierarchy(World::Entity root);   // Editor.h (included after this file)
-
 namespace RCBench
 {
     enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, count };
@@ -848,7 +846,7 @@ public:
                 World::Entity e = all[i].Get<Components::Entity>();
                 if (World::Entity(e.Get<Components::Parent>().entity) != car) continue;
                 uint inst = 0;
-                for (auto& d : CollectHierarchy(e)) inst += World::Entity(d).Has<Components::Instance>();
+                for (auto& d : world.CollectHierarchy(e)) inst += World::Entity(d).Has<Components::Instance>();
                 std::string nm = e.Has<Components::Name>() ? e.Get<Components::Name>().name : "";
                 dump << (std::format("VISDUMP {} child {} '{}' part {} instances {}\n", when, (uint)e.id, nm, e.Has<Components::RCBuggyPart>(), inst));
             }

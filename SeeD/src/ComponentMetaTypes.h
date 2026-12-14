@@ -259,7 +259,7 @@ std::vector<ComponentInfo> knownComponents;
 void InitKnownComponents();
 
 // The property window draws a component with DefaultPropertyDraw (Editor.h), from the members' tags
-// (MemberUI above), unless it has a custom "<Name>PropertyDraw(char*)" -- those live in Editor.h too,
+// (MemberUI above), unless it has a custom "<Name>PropertyDraw(char*)" -- those live in Editor.h (RCEditor.h, TrackEditor.h for theirs),
 // after every system, and usually call DefaultPropertyDraw for the fields around their own buttons.
 
 // ============================================================================

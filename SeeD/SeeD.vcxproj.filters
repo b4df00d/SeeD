@@ -113,6 +113,12 @@
     <ClInclude Include="src\CpuProfile.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\RCEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\TrackEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\GameMenu.h">
       <Filter>Source Files</Filter>
     </ClInclude>
