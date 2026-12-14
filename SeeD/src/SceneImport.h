@@ -5,7 +5,8 @@
 // SceneBuilder turns it into entities, cached meshes and textures.
 struct ImportedScene
 {
-    enum TextureSlot { baseColor, specularRoughness, baseMetalness, normal, emission, textureSlotCount };
+    enum TextureSlot { baseColor, specularRoughness, baseMetalness, normal, emission,
+                       coatWeight, coatColor, coatRoughness, fuzzWeight, fuzzColor, fuzzRoughness, textureSlotCount };
 
     struct Node
     {
@@ -174,8 +175,8 @@ private:
     void BakeOMM(const ImportedScene::Material& material, MeshData& mesh, assetID meshId)
     {
         ZoneScoped;
-        if (!material.alphaTested)
-            return;
+        if (!material.alphaTested || material.values.textureScale.x != 1.0f || material.values.textureScale.y != 1.0f)
+            return; // micromaps are baked over the mesh uvs, unscaled
 
         String texName;
         DirectX::ScratchImage image;
@@ -265,6 +266,12 @@ private:
             material.baseMetalnessTexture = CreateOrLoadTexture(source.name, "metalness", source.textures[ImportedScene::baseMetalness], priority);
             material.normalTexture = CreateOrLoadTexture(source.name, "normal", source.textures[ImportedScene::normal], priority);
             material.emissionTexture = CreateOrLoadTexture(source.name, "emission", source.textures[ImportedScene::emission], priority);
+            material.coatWeightTexture = CreateOrLoadTexture(source.name, "coat weight", source.textures[ImportedScene::coatWeight], priority);
+            material.coatColorTexture = CreateOrLoadTexture(source.name, "coat color", source.textures[ImportedScene::coatColor], priority);
+            material.coatRoughnessTexture = CreateOrLoadTexture(source.name, "coat roughness", source.textures[ImportedScene::coatRoughness], priority);
+            material.fuzzWeightTexture = CreateOrLoadTexture(source.name, "fuzz weight", source.textures[ImportedScene::fuzzWeight], priority);
+            material.fuzzColorTexture = CreateOrLoadTexture(source.name, "fuzz color", source.textures[ImportedScene::fuzzColor], priority);
+            material.fuzzRoughnessTexture = CreateOrLoadTexture(source.name, "fuzz roughness", source.textures[ImportedScene::fuzzRoughness], priority);
             material.shader = Components::Handle<Components::Shader>{ material.alphaCutoff != 0.0f ? shaderCutout : shader };
 
             entities.push_back(ent);

@@ -345,7 +345,8 @@ namespace ImportUSD
             m.doubleSided = m.alphaCutoff != 0.0f;
 
             const char* slotInputs[ImportedScene::textureSlotCount] = { "inputs:base_color", "inputs:specular_roughness",
-                                                                         "inputs:base_metalness", "inputs:geometry_normal", "inputs:emission_color" };
+                "inputs:base_metalness", "inputs:geometry_normal", "inputs:emission_color", "inputs:coat_weight", "inputs:coat_color",
+                "inputs:coat_roughness", "inputs:fuzz_weight", "inputs:fuzz_color", "inputs:fuzz_roughness" };
             for (uint slot = 0; slot < ImportedScene::textureSlotCount; slot++)
             {
                 String file = ImageFile(shader, slotInputs[slot]);

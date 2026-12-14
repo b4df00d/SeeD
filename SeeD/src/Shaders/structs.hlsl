@@ -386,7 +386,17 @@ namespace HLSL
         uint baseMetalnessTexture;       // r base_metalness
         uint normalTexture;              // tangent-space normal map
         uint emissionTexture;            // rgb emission_color (sRGB-encoded)
+        uint coatWeightTexture;          // r coat_weight
+        uint coatColorTexture;           // rgb coat_color (sRGB-encoded)
+        uint coatRoughnessTexture;       // r coat_roughness
+
+        uint fuzzWeightTexture;          // r fuzz_weight
+        uint fuzzColorTexture;           // rgb fuzz_color (sRGB-encoded)
+        uint fuzzRoughnessTexture;       // r fuzz_roughness
         uint _pad0;
+
+        float textureScaleU;             // every slot reads uv * textureScale
+        float textureScaleV;
         uint _pad1;
         uint _pad2;
     };

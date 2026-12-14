@@ -1540,6 +1540,11 @@ public:
             IOs::Log("bake OMM: the material has no albedo texture");
             return;
         }
+        if (materialCmp.textureScale.x != 1.0f || materialCmp.textureScale.y != 1.0f)
+        {
+            IOs::Log("bake OMM: the material scales its textures, which micromaps do not follow");
+            return;
+        }
         assetID meshId = instanceCmp.mesh.Get().id;
         if (catalog.Find(meshId) == nullptr)
         {

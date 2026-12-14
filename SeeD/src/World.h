@@ -187,6 +187,13 @@ namespace Components
         Handle<Texture> baseMetalnessTexture;     // r
         Handle<Texture> normalTexture;            // tangent space
         Handle<Texture> emissionTexture;          // rgb emission_color (sRGB)
+        Handle<Texture> coatWeightTexture;        // r
+        Handle<Texture> coatColorTexture;         // rgb coat_color (sRGB)
+        Handle<Texture> coatRoughnessTexture;     // r
+        Handle<Texture> fuzzWeightTexture;        // r
+        Handle<Texture> fuzzColorTexture;         // rgb fuzz_color (sRGB)
+        Handle<Texture> fuzzRoughnessTexture;     // r
+        float2 textureScale = float2(1.0f, 1.0f); // every slot reads uv * textureScale. Opacity micromaps are not baked when it is not 1
         // @group(Base)
         float baseWeight = 1.0f; // @range(0, 1)
         float3 baseColor = float3(0.8f, 0.8f, 0.8f); // @color

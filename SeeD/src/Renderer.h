@@ -3966,6 +3966,14 @@ public:
                         material.baseMetalnessTexture = textureIndex(materialCmp.baseMetalnessTexture);
                         material.normalTexture = textureIndex(materialCmp.normalTexture);
                         material.emissionTexture = textureIndex(materialCmp.emissionTexture);
+                        material.coatWeightTexture = textureIndex(materialCmp.coatWeightTexture);
+                        material.coatColorTexture = textureIndex(materialCmp.coatColorTexture);
+                        material.coatRoughnessTexture = textureIndex(materialCmp.coatRoughnessTexture);
+                        material.fuzzWeightTexture = textureIndex(materialCmp.fuzzWeightTexture);
+                        material.fuzzColorTexture = textureIndex(materialCmp.fuzzColorTexture);
+                        material.fuzzRoughnessTexture = textureIndex(materialCmp.fuzzRoughnessTexture);
+                        material.textureScaleU = materialCmp.textureScale.x;
+                        material.textureScaleV = materialCmp.textureScale.y;
                     }
                     frameWorld.materials.AddOrUpdate(World::Entity(queryResult[i + subQuery].Get<Components::Entity>()), material);
                 }

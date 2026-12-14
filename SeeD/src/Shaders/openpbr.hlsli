@@ -117,13 +117,15 @@ OpenPBRTexCoord OpenPBRTexCoordRay(float2 uv)
     return t;
 }
 
-// rayLod: the mip a ray hit reads; a footprint reads one mip sharper than it (DLSS upscales from it)
-float4 OpenPBRSampleTexture(uint textureIndex, OpenPBRTexCoord t, float rayLod)
+// A texture slot of m at uv * textureScale. rayLod: the mip a ray hit reads; a footprint reads one
+// mip sharper than it (DLSS upscales from it)
+float4 OpenPBRSampleTexture(HLSL::Material m, uint textureIndex, OpenPBRTexCoord t, float rayLod)
 {
     Texture2D<float4> texture = ResourceDescriptorHeap[textureIndex];
+    float2 scale = float2(m.textureScaleU, m.textureScaleV);
     if (t.fixedLod)
-        return texture.SampleLevel(samplerLinear, t.uv, rayLod);
-    return texture.SampleGrad(samplerLinear, t.uv, t.ddx * 0.5f, t.ddy * 0.5f);
+        return texture.SampleLevel(samplerLinear, t.uv * scale, rayLod);
+    return texture.SampleGrad(samplerLinear, t.uv * scale, t.ddx * scale * 0.5f, t.ddy * scale * 0.5f);
 }
 
 // normal / tangent / bitangent: interpolated world-space vertex frame (tangent and bitangent may be
@@ -133,7 +135,7 @@ float3 OpenPBREmission(HLSL::Material m, OpenPBRTexCoord uv)
 {
     float3 emissionColor = m.emissionColorLuminance.rgb;
     if (m.emissionTexture != HLSL::invalidUINT)
-        emissionColor *= SRGBToLinear(OpenPBRSampleTexture(m.emissionTexture, uv, 1).rgb);
+        emissionColor *= SRGBToLinear(OpenPBRSampleTexture(m, m.emissionTexture, uv, 1).rgb);
     return emissionColor * (m.emissionColorLuminance.a * OpenPBRNitsToRadiance);
 }
 
@@ -179,14 +181,26 @@ OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 norma
 
     if (m.baseColorTexture != HLSL::invalidUINT)
     {
-        float4 t = OpenPBRSampleTexture(m.baseColorTexture, uv, 1);
+        float4 t = OpenPBRSampleTexture(m, m.baseColorTexture, uv, 1);
         s.base_color *= SRGBToLinear(t.rgb);
         s.geometry_opacity *= t.a; // alpha is linear coverage
     }
     if (m.specularRoughnessTexture != HLSL::invalidUINT)
-        s.specular_roughness *= OpenPBRSampleTexture(m.specularRoughnessTexture, uv, 3).r;
+        s.specular_roughness *= OpenPBRSampleTexture(m, m.specularRoughnessTexture, uv, 3).r;
     if (m.baseMetalnessTexture != HLSL::invalidUINT)
-        s.base_metalness *= OpenPBRSampleTexture(m.baseMetalnessTexture, uv, 3).r;
+        s.base_metalness *= OpenPBRSampleTexture(m, m.baseMetalnessTexture, uv, 3).r;
+    if (m.coatWeightTexture != HLSL::invalidUINT)
+        s.coat_weight *= OpenPBRSampleTexture(m, m.coatWeightTexture, uv, 3).r;
+    if (m.coatColorTexture != HLSL::invalidUINT)
+        s.coat_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.coatColorTexture, uv, 3).rgb);
+    if (m.coatRoughnessTexture != HLSL::invalidUINT)
+        s.coat_roughness *= OpenPBRSampleTexture(m, m.coatRoughnessTexture, uv, 3).r;
+    if (m.fuzzWeightTexture != HLSL::invalidUINT)
+        s.fuzz_weight *= OpenPBRSampleTexture(m, m.fuzzWeightTexture, uv, 3).r;
+    if (m.fuzzColorTexture != HLSL::invalidUINT)
+        s.fuzz_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.fuzzColorTexture, uv, 3).rgb);
+    if (m.fuzzRoughnessTexture != HLSL::invalidUINT)
+        s.fuzz_roughness *= OpenPBRSampleTexture(m, m.fuzzRoughnessTexture, uv, 3).r;
 
     s.emission = OpenPBREmission(m, uv);
 
@@ -196,7 +210,7 @@ OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 norma
     s.bitangent = bitangent;
     if (m.normalTexture != HLSL::invalidUINT && dot(tangent, tangent) > 0.0f) // ray hits build no tangent frame yet
     {
-        float3 nrm = OpenPBRSampleTexture(m.normalTexture, uv, 3).xyz;
+        float3 nrm = OpenPBRSampleTexture(m, m.normalTexture, uv, 3).xyz;
         float3x3 tbn = float3x3(normalize(tangent), normalize(bitangent), s.geometricNormal);
         s.normal = WorldNormal(nrm, tbn, m.base.w);
     }
@@ -209,7 +223,7 @@ float OpenPBROpacity(HLSL::Material m, OpenPBRTexCoord uv)
 {
     float opacity = m.base.z;
     if (m.baseColorTexture != HLSL::invalidUINT)
-        opacity *= OpenPBRSampleTexture(m.baseColorTexture, uv, 1).a;
+        opacity *= OpenPBRSampleTexture(m, m.baseColorTexture, uv, 1).a;
     return opacity;
 }
 
