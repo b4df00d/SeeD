@@ -5,7 +5,7 @@
 // A value with spaces is quoted: "-rcBenchPick=Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD".
 //   -noRT, -noDLSS              the fallbacks of GPUs without raytracing / DLSS (GPU.h)
 //   -profileTasks               time every task of the frame graph (Tasks.h, profile_cpu skill)
-//   -allocTrace=first,count     call sites of the allocations in those frames (AllocTrace.h)
+//   -allocTrace=count           call sites of the allocations in <count> frames, once assets settle (AllocTrace.h)
 //   -openAllWindows             editor shown with every window open (UI.h)
 //   -rcBench*                   the RC test bench's scripted runs (RCTestBench.h)
 struct CommandLine

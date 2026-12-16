@@ -1,8 +1,10 @@
 #pragma once
 
 // Every heap allocation through operator new goes to Tracy (its memory view), and can be traced:
-// -allocTrace=<first frame>,<frame count> (e.g. -allocTrace=300,60) records the call stack of every
-// allocation made in those frames, then writes ..\allocTrace.csv (the repo root, from the working
+// -allocTrace=<frame count> (e.g. -allocTrace=200) waits as calibration does before a capture: the
+// asset library idle for idleFramesRequired frames in a row, then warmupFrames more for the rendering
+// to converge. It then records the call stack of every allocation made in the next <frame count>
+// frames, and writes ..\allocTrace.csv (the repo root, from the working
 // dir SeeD\), one line per call site, most frequent first:
 //   allocsPerFrame,bytesPerFrame,site,stack
 // site is the first two frames of the stack in SeeD's own sources (a helper such as StringFormat,
@@ -32,16 +34,12 @@ namespace AllocTrace
     inline SRWLOCK lock = SRWLOCK_INIT;
     inline std::atomic<bool> recording = false;
     inline thread_local bool inside = false;
-    inline uint frame = 0;
-    inline uint firstFrame = 0;
+    constexpr uint idleFramesRequired = 30;    // Calibration::idleFramesRequired
+    constexpr uint warmupFrames = 120;         // Calibration's default warmupFrames
     inline uint frameCount = 0;
-
-    inline void Start()
-    {
-        const char* spec = commandLine.Get("allocTrace");
-        if (!spec || sscanf(spec, "%u,%u", &firstFrame, &frameCount) != 2 || frameCount == 0)
-            firstFrame = UINT_MAX;
-    }
+    inline uint idleFrames = 0;
+    inline uint warmedFrames = 0;
+    inline uint recordedFrames = 0;
 
     inline void Record(size_t size)
     {
@@ -176,16 +174,26 @@ namespace AllocTrace
         SymCleanup(process);
     }
 
-    inline void EndFrame()
+    inline void EndFrame(bool assetsIdle)
     {
-        if (frame == 0)
-            Start();
-        frame++;
-        if (frame == firstFrame)
-            recording = true;
-        else if (frame == firstFrame + frameCount)
+        static const char* spec = commandLine.Get("allocTrace");
+        if (!spec || recordedFrames > frameCount)
+            return;
+        if (idleFrames < idleFramesRequired)
+        {
+            idleFrames = assetsIdle ? idleFrames + 1 : 0;
+            return;
+        }
+        if (!recording)
+        {
+            frameCount = (uint)atoi(spec);
+            recording = ++warmedFrames == warmupFrames && frameCount > 0;
+            return;
+        }
+        if (++recordedFrames == frameCount)
         {
             recording = false;
+            recordedFrames++;
             inside = true;
             Write();
             inside = false;

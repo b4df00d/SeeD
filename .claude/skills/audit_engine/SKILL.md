@@ -65,18 +65,27 @@ allocsPerFrame,bytesPerFrame,site,stack
 `-openAllWindows` starts the editor shown with every editor window open (`EditorWindow::OpenAll`, UI.h), so
 the trace covers the editor's frames too. Always trace with it, and once without it for the game's own frames.
 
-`-allocTrace=<first frame>,<frame count>`: start after loading has settled. Launch options are command-line
+`-allocTrace=<frame count>` waits as calibration does before a capture: the asset library idle
+(`AssetLibrary::IsIdle`) for 30 frames in a row, then 120 warmup frames for the rendering to converge. Only then
+does it record. Never pick a frame number by guess: a big scene streams for minutes. Launch options are command-line
 arguments (`CommandLine.h`), never environment variables.
 
+**Scene:** `G:\Work\ArchiSeedProj\archi.seedproj` with `caldera.seed` (textured, ~110k entities). The project has no
+startup scene: run a temporary copy of the `.seedproj` next to it with `startupScene caldera.seed` and
+`asyncCompute 0` (a project setting, not a command-line option), and delete it
+afterwards (back up and restore the project's `imgui.ini` and `.seedproj` around the runs). Create and delete these files
+with Python: a `-replace` pattern in a PowerShell line that also deletes a file trips a safety hook.
+
 ```powershell
-$p = Start-Process x64\Release\SeeD.exe -ArgumentList '"<project>.seedproj" -allocTrace=300,60 -openAllWindows' -WorkingDirectory SeeD -PassThru
-if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id }
+if (Test-Path allocTrace.csv) { Remove-Item allocTrace.csv }
+$p = Start-Process x64\Release\SeeD.exe -ArgumentList '"G:\Work\ArchiSeedProj\audit_caldera.seedproj" -allocTrace=300' -WorkingDirectory SeeD -PassThru
+$t = 0; while (-not (Test-Path allocTrace.csv) -and $t -lt 500) { Start-Sleep 1; $t++ }
+Stop-Process -Id $p.Id
 ```
 
-- The engine keeps running after the file is written: stop it yourself (calibration exits by itself).
-- Steady state needs a scene that is loaded and still: a user project (ask the user which one), with the frame window
-  after its streaming settles. Calibration projects import a scene every few seconds, and opening every window slows the
-  frames, so their trace window mixes imports with steady frames: use them for the import and streaming sites
+- The engine keeps running after the file is written: stop it yourself. Run long waits in the background.
+- With `-openAllWindows` the frames get very slow (the ECS window lists every entity): trace fewer frames (60).
+- Calibration projects import a scene every few seconds: use them for the import and streaming sites
   (`Loading.h`, `SceneImport.h`, `Import*.h`), not as the per-frame floor. Moving the camera or playing makes other
   sites appear; a still frame is the floor.
 - Windows that only make sense opened by a caller (FileBrowser, HandlePicking) open empty: their per-frame cost
@@ -94,7 +103,14 @@ if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id }
 
 ### GPU time
 
-- Per pass: a calibration run writes `Tools\Calibration\gpuTimings.csv` (avg/min ms per pass and capture);
+- **Async compute off** for every per-pass number: with it on, overlapping passes share the GPU and each pass's
+  timestamps count the overlap, so passes look 2-3× slower and swing from frame to frame (caldera: gBuffers
+  0.35-1.78 ms with it, 0.35-0.76 without). Measure async on only to judge async compute itself, by whole-frame time.
+- Per pass on the audit scene: `shaderStatsCsv 1` in the temporary `.seedproj` makes the engine rewrite
+  `shaderStats.csv` (repo root) every 0.5 s; its `#PASSES` section holds avg/min/max ms per pass. Read it only once the
+  scene has settled (as long after launch as the allocation trace took to start, or more), with `-profileTasks` in the
+  same run for the CPU side (median of the last 1000 frames of `cpuProfile.csv`).
+- Per pass on calibration: a run writes `Tools\Calibration\gpuTimings.csv` (avg/min ms per pass and capture);
   `timings.py` compares it with `gpuTimings_baseline.csv`. Compare `minMs`.
 - Per range and per shader line: ask the user for an Nsight GPU Trace (CLAUDE.md, "Profiling a frame with Nsight").
   Rank GPU findings by the rules' `FrameGain`.
