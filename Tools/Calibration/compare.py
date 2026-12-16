@@ -28,11 +28,14 @@ out/<name>_display.exr (SeeD's tonemapped frame) both exist, the display images
 are compared too, in 8-bit sRGB code values. That section is report-only: it
 never fails the run.
 
-Stdlib only; uses numpy if it happens to be installed, but does not need it.
+Needs numpy: images are compared as whole arrays, in float64.
 """
 import math
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import exrio
@@ -106,60 +109,57 @@ def read_objects(path):
     return objects
 
 
+def read_rgb(path):
+    """(width, height, R, G, B) as float64, so the math matches Python floats."""
+    w, h, r, g, b = exrio.rgb(path)
+    return (w, h) + tuple(np.asarray(c, dtype=np.float64) for c in (r, g, b))
+
+
 # --------------------------------------------------------------------------
 # masks
 
+def rounded_ids(ids):
+    return np.floor(np.asarray(ids, dtype=np.float64) + 0.5).astype(np.int64)
+
+
+def eroded(ids, keep, axis):
+    """keep, where the ERODE pixels on both sides along `axis` have the same id
+    and are kept too (beyond the image counts as another id)."""
+    n = ids.shape[axis]
+    if n <= 2 * ERODE:
+        return np.zeros_like(keep)
+    out = keep.copy()
+    for d in range(1, ERODE + 1):
+        for near, far in ((slice(d, n), slice(0, n - d)), (slice(0, n - d), slice(d, n))):
+            here = (near, slice(None)) if axis == 0 else (slice(None), near)
+            there = (far, slice(None)) if axis == 0 else (slice(None), far)
+            out[here] &= (ids[here] == ids[there]) & keep[there]
+        edge = (slice(0, d), slice(n - d, n))
+        for e in edge:
+            out[(e, slice(None)) if axis == 0 else (slice(None), e)] = False
+    return out
+
+
 def object_masks(ids, width, height, indices):
-    """Eroded pixel lists per object index.
+    """Eroded pixel indices per object index.
 
     Erosion matters more than it looks: the silhouette pixels are where the two
     renderers disagree most (different sampling, and DLSS bleeds the background
     inward), and they would dominate a mean that is supposed to describe the
-    surface.
+    surface. A pixel survives only if it is ERODE px from any pixel of another
+    id, horizontally then vertically. One pass over the id image for all objects.
     """
-    rounded = [int(v + 0.5) for v in ids]
+    rounded = rounded_ids(ids).reshape(height, width)
+    keep = eroded(rounded, np.ones(rounded.shape, dtype=bool), 1)
+    keep = eroded(rounded, keep, 0)
+    pixels = np.flatnonzero(keep)
+    owners = rounded.ravel()[pixels]
+    order = np.argsort(owners, kind="stable")
+    pixels, owners = pixels[order], owners[order]
     masks = {}
     for idx in indices:
-        xs = [i % width for i in range(width * height) if rounded[i] == idx]
-        if not xs:
-            masks[idx] = []
-            continue
-        ys = [i // width for i in range(width * height) if rounded[i] == idx]
-        x0, x1 = max(min(xs) - 1, 0), min(max(xs) + 2, width)
-        y0, y1 = max(min(ys) - 1, 0), min(max(ys) + 2, height)
-
-        # Horizontal run lengths inside the bounding box, then vertical, so a
-        # pixel survives only if it is ERODE px from any pixel of another id.
-        bw, bh = x1 - x0, y1 - y0
-        inside = [rounded[(y0 + y) * width + x0 + x] == idx
-                  for y in range(bh) for x in range(bw)]
-
-        keep_h = [False] * (bw * bh)
-        for y in range(bh):
-            row = y * bw
-            run = 0
-            left = [0] * bw
-            for x in range(bw):
-                run = run + 1 if inside[row + x] else 0
-                left[x] = run
-            run = 0
-            for x in range(bw - 1, -1, -1):
-                run = run + 1 if inside[row + x] else 0
-                keep_h[row + x] = inside[row + x] and left[x] > ERODE and run > ERODE
-
-        pixels = []
-        for x in range(bw):
-            run = 0
-            up = [0] * bh
-            for y in range(bh):
-                run = run + 1 if keep_h[y * bw + x] else 0
-                up[y] = run
-            run = 0
-            for y in range(bh - 1, -1, -1):
-                run = run + 1 if keep_h[y * bw + x] else 0
-                if keep_h[y * bw + x] and up[y] > ERODE and run > ERODE:
-                    pixels.append((y0 + y) * width + x0 + x)
-        masks[idx] = pixels
+        lo, hi = np.searchsorted(owners, [idx, idx + 1])
+        masks[idx] = pixels[lo:hi]
     return masks
 
 
@@ -170,50 +170,38 @@ def mean_rgb(r, g, b, pixels):
     n = len(pixels)
     if n == 0:
         return (0.0, 0.0, 0.0)
-    sr = sg = sb = 0.0
-    for i in pixels:
-        sr += r[i]
-        sg += g[i]
-        sb += b[i]
-    return (sr / n, sg / n, sb / n)
+    return (r[pixels].sum() / n, g[pixels].sum() / n, b[pixels].sum() / n)
 
 
-def luminance(r, g, b, i):
-    return 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]
+def luminance(r, g, b):
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def log2(x):
+    return np.log(x) / math.log(2.0)
 
 
 def score(seed, blender, pixels, scale=1.0):
     """Mean |log2(seed / (blender*scale))| over the pixels, in stops."""
-    sr, sg, sb = seed
-    br, bg, bb = blender
-    total = 0.0
-    n = 0
-    for i in pixels:
-        b_lum = luminance(br, bg, bb, i) * scale
-        s_lum = luminance(sr, sg, sb, i)
-        if b_lum <= 1e-6 or s_lum <= 1e-6:
-            continue
-        total += abs(math.log(s_lum / b_lum, 2.0))
-        n += 1
-    return (total / n) if n else float("nan")
+    b_lum = luminance(*(c[pixels] for c in blender)) * scale
+    s_lum = luminance(*(c[pixels] for c in seed))
+    valid = (b_lum > 1e-6) & (s_lum > 1e-6)
+    if not valid.any():
+        return float("nan")
+    return float(np.abs(log2(s_lum[valid] / b_lum[valid])).sum() / valid.sum())
 
 
 def fitted_scale(seed, blender, pixels):
     """Median seed/blender luminance ratio -- the single gain that best explains
     the difference. Median rather than mean so a few bright outliers (a specular
     highlight landing a pixel apart) cannot drag it."""
-    sr, sg, sb = seed
-    br, bg, bb = blender
-    ratios = []
-    for i in pixels:
-        b_lum = luminance(br, bg, bb, i)
-        s_lum = luminance(sr, sg, sb, i)
-        if b_lum > 1e-6 and s_lum > 1e-6:
-            ratios.append(s_lum / b_lum)
-    if not ratios:
+    b_lum = luminance(*(c[pixels] for c in blender))
+    s_lum = luminance(*(c[pixels] for c in seed))
+    valid = (b_lum > 1e-6) & (s_lum > 1e-6)
+    if not valid.any():
         return float("nan")
-    ratios.sort()
-    return ratios[len(ratios) // 2]
+    ratios = np.sort(s_lum[valid] / b_lum[valid])
+    return float(ratios[len(ratios) // 2])
 
 
 # --------------------------------------------------------------------------
@@ -229,75 +217,48 @@ def comparison_image(out_path, width, height, seed, blender, ids, scale, pixels_
     the scenes span ~1000x in absolute level (sunlit ground ~6, a bulb-lit room
     ~0.01), and a flat 1.0 clips one or crushes the other.
     """
-    sr, sg, sb = seed
-    br, bg, bb = blender
-    panel = width * 3
-    pixels = bytearray(panel * height * 3)
     inv = 1.0 / scale if scale and scale == scale and scale > 0 else 1.0
-    rounded = [int(v + 0.5) for v in ids]
-    lums = sorted(luminance(br, bg, bb, i) for i in pixels_in_scene)
-    median = lums[len(lums) // 2] if lums else 0.0
+    lums = np.sort(luminance(*(c[pixels_in_scene] for c in blender)))
+    median = lums[len(lums) // 2] if len(lums) else 0.0
     exposure = 0.18 / median if median > 1e-9 else 1.0
     inv *= exposure
 
-    for y in range(height):
-        row = y * panel * 3
-        for x in range(width):
-            i = y * width + x
+    b_lum = luminance(*blender) * scale
+    s_lum = luminance(*seed)
+    scene = (rounded_ids(ids) != 0) & (b_lum > 1e-6) & (s_lum > 1e-6)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        stops = log2(s_lum / b_lum)
+    panels = [np.stack([pngio.encode_srgb_array(c * exposure) for c in blender], axis=-1),
+              np.stack([pngio.encode_srgb_array(c * inv) for c in seed], axis=-1),
+              false_colour(stops / RATIO_RANGE, scene)]
+    write_panels(out_path, width, height, panels)
 
-            j = row + x * 3
-            pixels[j] = pngio.encode_srgb(br[i] * exposure)
-            pixels[j + 1] = pngio.encode_srgb(bg[i] * exposure)
-            pixels[j + 2] = pngio.encode_srgb(bb[i] * exposure)
 
-            j = row + (width + x) * 3
-            pixels[j] = pngio.encode_srgb(sr[i] * inv)
-            pixels[j + 1] = pngio.encode_srgb(sg[i] * inv)
-            pixels[j + 2] = pngio.encode_srgb(sb[i] * inv)
+def false_colour(t, valid):
+    """t in [-1, 1]: red when SeeD is brighter, blue when darker; grey 24 where not valid."""
+    t = np.where(np.isnan(t), 1.0, np.clip(t, -1.0, 1.0))
+    fade = np.where(t >= 0, 255 * (1.0 - t), 255 * (1.0 + t)).astype(np.uint8)
+    full = np.full_like(fade, 255)
+    rgb = np.stack([np.where(t >= 0, full, fade), fade, np.where(t >= 0, fade, full)], axis=-1)
+    rgb[~valid] = 24
+    return rgb
 
-            j = row + (2 * width + x) * 3
-            b_lum = luminance(br, bg, bb, i) * scale
-            s_lum = luminance(sr, sg, sb, i)
-            if rounded[i] == 0 or b_lum <= 1e-6 or s_lum <= 1e-6:
-                pixels[j] = pixels[j + 1] = pixels[j + 2] = 24  # outside the scene
-                continue
-            stops = math.log(s_lum / b_lum, 2.0)
-            t = max(-1.0, min(1.0, stops / RATIO_RANGE))
-            if t >= 0:   # SeeD brighter -> red
-                pixels[j] = 255
-                pixels[j + 1] = pixels[j + 2] = int(255 * (1.0 - t))
-            else:        # SeeD darker -> blue
-                pixels[j + 2] = 255
-                pixels[j] = pixels[j + 1] = int(255 * (1.0 + t))
-    pngio.write_rgb(out_path, panel, height, pixels)
+
+def write_panels(out_path, width, height, panels):
+    """Three width x height panels side by side."""
+    image = np.concatenate([p.reshape(height, width, 3) for p in panels], axis=1)
+    pngio.write_rgb(out_path, width * 3, height, image.astype(np.uint8).tobytes())
 
 
 def display_comparison_image(out_path, width, height, seed, blender, ids):
     """Blender AgX | SeeD AgX | display difference (red = SeeD brighter), both
     already display-encoded, so shown as they are."""
-    sr, sg, sb = seed
-    br, bg, bb = blender
-    panel = width * 3
-    pixels = bytearray(panel * height * 3)
-    code = lambda v: 0 if v <= 0.0 else 255 if v >= 1.0 else int(v * 255.0 + 0.5)
-    for y in range(height):
-        row = y * panel * 3
-        for x in range(width):
-            i = y * width + x
-            j = row + x * 3
-            pixels[j], pixels[j + 1], pixels[j + 2] = code(br[i]), code(bg[i]), code(bb[i])
-            j = row + (width + x) * 3
-            pixels[j], pixels[j + 1], pixels[j + 2] = code(sr[i]), code(sg[i]), code(sb[i])
-            j = row + (2 * width + x) * 3
-            d = (luminance(sr, sg, sb, i) - luminance(br, bg, bb, i)) * 255.0
-            t = max(-1.0, min(1.0, d / AGX_RANGE))
-            if t >= 0:
-                pixels[j] = 255
-                pixels[j + 1] = pixels[j + 2] = int(255 * (1.0 - t))
-            else:
-                pixels[j + 2] = 255
-                pixels[j] = pixels[j + 1] = int(255 * (1.0 + t))
-    pngio.write_rgb(out_path, panel, height, pixels)
+    code = lambda v: np.where(v <= 0.0, 0, np.where(v >= 1.0, 255, (v * 255.0 + 0.5).astype(np.int64)))
+    d = (luminance(*seed) - luminance(*blender)) * 255.0
+    panels = [np.stack([code(c) for c in blender], axis=-1),
+              np.stack([code(c) for c in seed], axis=-1),
+              false_colour(d / AGX_RANGE, np.ones(len(d), dtype=bool))]
+    write_panels(out_path, width, height, panels)
 
 
 def compare_display(project_dir, entry, objects, ids, width, height, masks):
@@ -309,27 +270,28 @@ def compare_display(project_dir, entry, objects, ids, width, height, masks):
     ref_path = os.path.join(reference_dir(project_dir, entry), "full_agx.exr")
     if entry["directOnly"] or not (os.path.exists(seed_path) and os.path.exists(ref_path)):
         return None
-    sw, sh, sr, sg, sb = exrio.rgb(seed_path)
-    rw, rh, br, bg, bb = exrio.rgb(ref_path)
+    sw, sh, sr, sg, sb = read_rgb(seed_path)
+    rw, rh, br, bg, bb = read_rgb(ref_path)
     if (sw, sh) != (width, height) or (rw, rh) != (width, height):
         log("  %s display: size mismatch (%dx%d vs %dx%d)" % (name, sw, sh, rw, rh))
         return None
 
     rows = []
     diffs = []
+    s_lum, b_lum = luminance(sr, sg, sb), luminance(br, bg, bb)
     for idx in sorted(masks):
         pixels = masks[idx]
-        if not pixels:
+        if len(pixels) == 0:
             continue
         obj_name = objects[idx][0] if idx in objects else "Sky"
         s_mean = tuple(v * 255.0 for v in mean_rgb(sr, sg, sb, pixels))
         b_mean = tuple(v * 255.0 for v in mean_rgb(br, bg, bb, pixels))
         rows.append({"object": obj_name, "pixels": len(pixels), "seed": s_mean, "blender": b_mean,
                      "delta": tuple(s_mean[c] - b_mean[c] for c in range(3))})
-        diffs += [abs(luminance(sr, sg, sb, i) - luminance(br, bg, bb, i)) * 255.0 for i in pixels]
-    diffs.sort()
-    mean_abs = sum(diffs) / len(diffs) if diffs else float("nan")
-    p99 = diffs[min(len(diffs) - 1, int(len(diffs) * 0.99))] if diffs else float("nan")
+        diffs.append(np.abs(s_lum[pixels] - b_lum[pixels]) * 255.0)
+    diffs = np.sort(np.concatenate(diffs)) if diffs else np.empty(0)
+    mean_abs = float(diffs.sum() / len(diffs)) if len(diffs) else float("nan")
+    p99 = float(diffs[min(len(diffs) - 1, int(len(diffs) * 0.99))]) if len(diffs) else float("nan")
 
     out_dir = os.path.dirname(seed_path)
     display_comparison_image(os.path.join(out_dir, name + "_agx_compare.png"),
@@ -359,10 +321,10 @@ def compare_entry(project_dir, entry):
             log("  %s: missing %s" % (name, p))
             return None
     objects = read_objects(objects_path)
-    width, height, ids, _, _ = exrio.rgb(ids_path)
+    width, height, ids, _, _ = read_rgb(ids_path)
 
-    sw, sh, sr, sg, sb = exrio.rgb(seed_path)
-    rw, rh, br, bg, bb = exrio.rgb(ref_path)
+    sw, sh, sr, sg, sb = read_rgb(seed_path)
+    rw, rh, br, bg, bb = read_rgb(ref_path)
     if (sw, sh) != (rw, rh):
         log("  %s: SeeD is %dx%d but the reference is %dx%d -- keep windowWidth/Height "
             "in step with the .blend" % (name, sw, sh, rw, rh))
@@ -372,7 +334,7 @@ def compare_entry(project_dir, entry):
         return None
 
     masks = object_masks(ids, width, height, [i for i in objects if i != 0])
-    all_pixels = [i for idx in masks for i in masks[idx]]
+    all_pixels = np.concatenate([masks[idx] for idx in masks]) if masks else np.empty(0, dtype=np.int64)
     seed_img, ref_img = (sr, sg, sb), (br, bg, bb)
 
     scale = fitted_scale(seed_img, ref_img, all_pixels)
@@ -383,7 +345,7 @@ def compare_entry(project_dir, entry):
     worst = 0.0
     for idx in sorted(masks):
         pixels = masks[idx]
-        if not pixels:
+        if len(pixels) == 0:
             continue
         obj_name, albedo = objects[idx]
         s_mean = mean_rgb(sr, sg, sb, pixels)
@@ -466,7 +428,9 @@ def main():
     if not entries:
         raise SystemExit("no [calibration] capture entries in %s" % sys.argv[1])
 
-    results = [r for r in (compare_entry(project_dir, e) for e in entries) if r]
+    # one process per entry: they share nothing, and the report keeps the project's order
+    with ProcessPoolExecutor() as pool:
+        results = [r for r in pool.map(compare_entry, [project_dir] * len(entries), entries) if r]
     if not results:
         raise SystemExit("nothing could be compared")
 
@@ -491,4 +455,5 @@ def main():
     return 1 if failed else 0
 
 
-sys.exit(main())
+if __name__ == "__main__":  # the pool's workers import this file
+    sys.exit(main())
