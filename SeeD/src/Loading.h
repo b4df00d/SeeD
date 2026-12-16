@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // What is known about every asset: its cache file, where it was imported from, its type, and where
 // it lives once loaded (storageIndex). The loaders work with this half only; AssetLibrary, defined
@@ -18,14 +18,16 @@ struct AssetCatalog
         String originalFilePath;
         AssetType type;
         uint storageIndex = ~0u;        // where the loaded object lives in its store; ~0u = not loaded
-        uint lastGetFrame = 0;          // gpu.frameNumber of its last Get
+        std::atomic<uint> holders = 0;      // (holder, slot) pairs holding it: AssetLibrary::Get / Release
+        std::atomic<uint> releaseFrame = 0; // gpu.frameNumber its last holder let it go
         std::atomic<bool> queued = false;   // waiting in AssetLibrary::queue, or being loaded
         bool Resident() const { return storageIndex != ~0u; }
 
         Asset() = default;
         Asset(const Asset& other)
             : path(other.path), originalFilePath(other.originalFilePath), type(other.type),
-              storageIndex(other.storageIndex), lastGetFrame(other.lastGetFrame), queued(other.queued.load()) {}
+              storageIndex(other.storageIndex), holders(other.holders.load()),
+              releaseFrame(other.releaseFrame.load()), queued(other.queued.load()) {}
     };
     // Every frame thread looks assets up for every instance still streaming in: one lock for all of
     // them would make the threads wait on each other, so the assets are split by id into shards.
@@ -105,7 +107,6 @@ struct AssetCatalog
             return;
         seedAssert(asset->type == AssetType::mesh);
         asset->storageIndex = ~0u;
-        asset->lastGetFrame = gpu.frameNumber;
         std::lock_guard<std::mutex> guard(aliveLock);
         assetsAlive.erase(std::remove(assetsAlive.begin(), assetsAlive.end(), id), assetsAlive.end());
     }
@@ -312,9 +313,10 @@ public:
 
     void* Loaded(uint storageIndex) override { return store.Find(storageIndex); }
 
+    // ~Resource releases it deferred: frames in flight may still sample it
     bool Evict(uint storageIndex) override
     {
-        store.Release(storageIndex);
+        store.items.erase(storageIndex);
         return true;
     }
 
@@ -3122,9 +3124,21 @@ public:
     uint commitChunk = 8;
     float commitBudgetMs = 2.0f;                // per frame; also bounds the copies and BLAS builds the GPU runs before the next frame
     uint maxInFlight = 512;
-    uint unloadFrameThreshold = 600;
-    float lifetimeCheckSeconds = 0.5f;
-    std::chrono::steady_clock::time_point lastLifetimeCheck;
+    uint keepUnheldFrames = 600;                // a let-go asset stays loaded this long, in case it is taken again
+    float reloadCheckSeconds = 0.5f;
+    std::chrono::steady_clock::time_point lastReloadCheck;
+
+    // Who holds what: every Get names a holder entity and one of its slots. A new id in a slot lets
+    // the old one go; the holder's release lets all its slots go.
+    struct HolderShard
+    {
+        std::mutex lock;
+        std::unordered_map<uint, std::vector<assetID>> slots; // holder entity -> asset id per slot
+    };
+    HolderShard holderShards[shardCount];
+    std::mutex releasedLock;
+    std::vector<assetID> released;              // let go by their last holder: evicted keepUnheldFrames later
+
     std::atomic<int> loadedThisFrame[(uint)AssetType::count] = {};
 
     PerFrame<CommandBuffer> commandBuffer;          // immediate loads during the frame
@@ -3170,9 +3184,11 @@ public:
         textureLoader.On();
         shaderLoader.On();
         ommBaker.On();
-        lastLifetimeCheck = std::chrono::steady_clock::now();
+        lastReloadCheck = std::chrono::steady_clock::now();
 
         world.afterLoad = [](const World::LoadResult& r) { assetLibrary.RestoreMissingTextures(r); };
+        // every entity has this component: any holder lets its assets go when it is released
+        Components::RemoveCallback[Components::Entity::bucketIndex] = [](EntityBase entity) { assetLibrary.Release(entity); };
     }
 
     // A loaded scene / prefab can reference textures whose Cache\<id>.tex is gone (fresh or wiped
@@ -3241,15 +3257,14 @@ public:
         commandBuffer->Execute(name);
     }
 
-    // The loaded object, or nullptr while it streams in. `immediate` loads it now, on this thread.
-    // `priority` orders it in the streaming queue (Components::AssetPriority).
+    // `holder`'s `slot` now holds `id` (Invalid: holds nothing). Returns the loaded object, or nullptr
+    // while it streams in. `immediate` loads it now, on this thread. `priority` orders it in the
+    // streaming queue (Components::AssetPriority).
     template<typename T>
-    T* Get(assetID id, bool immediate = false, int priority = 0)
+    T* Get(EntityBase holder, uint slot, assetID id, bool immediate = false, int priority = 0)
     {
-        if (id == assetID::Invalid)
-            return nullptr;
-
-        Asset* asset = FindOrProbeCache(id);
+        Asset* asset = id == assetID::Invalid ? nullptr : FindOrProbeCache(id);
+        Hold(holder, slot, asset != nullptr ? id : assetID::Invalid);
         if (asset == nullptr)
             return nullptr;
         if (!asset->Resident())
@@ -3263,9 +3278,31 @@ public:
             if (!asset->Resident())
                 return nullptr;
         }
-        if (asset->lastGetFrame != gpu.frameNumber) // shared by many instances: write it once a frame
-            asset->lastGetFrame = gpu.frameNumber;
         return (T*)loaders[(uint)asset->type]->Loaded(asset->storageIndex);
+    }
+
+    // The loaded object or nullptr, without holding or loading it: for an asset another holder holds.
+    template<typename T>
+    T* Loaded(assetID id)
+    {
+        Asset* asset = Find(id);
+        if (asset == nullptr || !asset->Resident())
+            return nullptr;
+        return (T*)loaders[(uint)asset->type]->Loaded(asset->storageIndex);
+    }
+
+    // Lets go of everything `holder` holds. Idempotent: the remove callbacks run twice.
+    void Release(EntityBase holder)
+    {
+        uint key = holder.ToUInt();
+        HolderShard& shard = holderShards[key % shardCount];
+        std::lock_guard<std::mutex> guard(shard.lock);
+        auto it = shard.slots.find(key);
+        if (it == shard.slots.end())
+            return;
+        for (assetID id : it->second)
+            LetGo(id);
+        shard.slots.erase(it);
     }
 
     // Loads a scene from any file: a .seed is a world snapshot (World::Load), anything else
@@ -3295,10 +3332,86 @@ public:
         Dispatch();
         for (AssetLoader* loader : loaders)
             loader->EndFrame();
-        CheckLifetimes();
+        EvictReleased();
+        CheckReloads();
     }
 
 private:
+    void Hold(EntityBase holder, uint slot, assetID id)
+    {
+        uint key = holder.ToUInt();
+        HolderShard& shard = holderShards[key % shardCount];
+        std::lock_guard<std::mutex> guard(shard.lock);
+        std::vector<assetID>& held = shard.slots[key];
+        if (held.size() <= slot)
+            held.resize(slot + 1, assetID::Invalid);
+        if (held[slot] == id)
+            return;
+        LetGo(held[slot]);
+        held[slot] = id;
+        Take(id);
+    }
+
+    void Take(assetID id)
+    {
+        if (id == assetID::Invalid)
+            return;
+        if (Asset* asset = Find(id))
+            asset->holders++;
+    }
+
+    void LetGo(assetID id)
+    {
+        if (id == assetID::Invalid)
+            return;
+        Asset* asset = Find(id);
+        if (asset == nullptr)
+            return;
+        seedAssert(asset->holders > 0);
+        if (--asset->holders == 0)
+            WaitForEviction(id, *asset);
+    }
+
+    void WaitForEviction(assetID id, Asset& asset)
+    {
+#ifdef _DEBUG
+        IOs::Log("AssetLibrary: unheld {}", asset.path.c_str());
+#endif
+        asset.releaseFrame = gpu.frameNumber;
+        std::lock_guard<std::mutex> guard(releasedLock);
+        released.push_back(id);
+    }
+
+    // Evicts what nobody took back for keepUnheldFrames (when its type can be evicted).
+    void EvictReleased()
+    {
+        ZoneScoped;
+        std::lock_guard<std::mutex> guard(releasedLock);
+        for (uint i = 0; i < released.size(); i++)
+        {
+            assetID id = released[i];
+            Asset& asset = *Find(id);
+            bool unheld = asset.holders == 0;
+            if (unheld && gpu.frameNumber - asset.releaseFrame <= keepUnheldFrames)
+                continue;
+            if (unheld && asset.Resident() && loaders[(uint)asset.type]->Evict(asset.storageIndex))
+                Forget(id, asset);
+            released[i] = released.back();
+            released.pop_back();
+            i--;
+        }
+    }
+
+    void Forget(assetID id, Asset& asset)
+    {
+#ifdef _DEBUG
+        IOs::Log("AssetLibrary: evicted {}", asset.path.c_str());
+#endif
+        asset.storageIndex = ~0u;
+        std::lock_guard<std::mutex> guard(aliveLock);
+        assetsAlive.erase(std::remove(assetsAlive.begin(), assetsAlive.end(), id), assetsAlive.end());
+    }
+
     // Once per asset until it is loaded: every frame thread calls this for every asset still streaming in.
     void Queue(Asset& asset, assetID id, int priority)
     {
@@ -3332,7 +3445,8 @@ private:
             assetsAlive.push_back(id);
         }
         asset.storageIndex = index;
-        asset.lastGetFrame = gpu.frameNumber;
+        if (asset.holders == 0) // let go while it was loading
+            WaitForEviction(id, asset);
     }
 
     // The three steps inline. A copy of the asset is committed only if nobody committed it meanwhile.
@@ -3464,31 +3578,22 @@ private:
         return true;
     }
 
-    // Every lifetimeCheckSeconds: assets unused for unloadFrameThreshold frames are evicted (when
-    // their type can), assets whose source changed are queued again (shader hot reload).
-    void CheckLifetimes()
+    // Every reloadCheckSeconds: assets whose source file changed are queued again (shader hot reload).
+    void CheckReloads()
     {
         auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration<float>(now - lastLifetimeCheck).count() < lifetimeCheckSeconds)
+        if (std::chrono::duration<float>(now - lastReloadCheck).count() < reloadCheckSeconds)
             return;
-        lastLifetimeCheck = now;
+        lastReloadCheck = now;
         ZoneScoped;
         std::vector<assetID> changed;
         {
             std::lock_guard<std::mutex> guard(aliveLock);
-            for (uint i = 0; i < assetsAlive.size(); i++)
+            for (assetID id : assetsAlive)
             {
-                Asset& asset = *Find(assetsAlive[i]);
-                AssetLoader& loader = *loaders[(uint)asset.type];
-                if (loader.NeedReload(asset.storageIndex))
-                    changed.push_back(assetsAlive[i]);
-                else if (gpu.frameNumber - asset.lastGetFrame > unloadFrameThreshold && loader.Evict(asset.storageIndex))
-                {
-                    asset.storageIndex = ~0u;
-                    assetsAlive[i] = assetsAlive.back();
-                    assetsAlive.pop_back();
-                    i--;
-                }
+                Asset& asset = *Find(id);
+                if (loaders[(uint)asset.type]->NeedReload(asset.storageIndex))
+                    changed.push_back(id);
             }
         }
         for (assetID id : changed)

@@ -1430,14 +1430,14 @@ public:
         auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&rt.rtParameters);
 
         {
-            Shader& count = *assetLibrary.Get<Shader>(countShader.Get().id, true);
+            Shader& count = *assetLibrary.Get<Shader>(countShader, 0, countShader.Get().id, true);
             commandBuffer->SetCompute(count, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(count.DispatchX(instanceCount), 1, 1);
         }
         rt.emissiveInstances.GetResource().Barrier(commandBuffer.Get());
 
         {
-            Shader& prefix = *assetLibrary.Get<Shader>(prefixShader.Get().id, true);
+            Shader& prefix = *assetLibrary.Get<Shader>(prefixShader, 0, prefixShader.Get().id, true);
             commandBuffer->SetCompute(prefix, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
@@ -1446,21 +1446,21 @@ public:
         rt.emissiveArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 
         {
-            Shader& triangles = *assetLibrary.Get<Shader>(trianglesShader.Get().id, true);
+            Shader& triangles = *assetLibrary.Get<Shader>(trianglesShader, 0, trianglesShader.Get().id, true);
             commandBuffer->SetCompute(triangles, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->ExecuteIndirect(triangles.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
         }
         rt.emissiveTriangles.GetResource().Barrier(commandBuffer.Get());
 
         {
-            Shader& cdf = *assetLibrary.Get<Shader>(cdfShader.Get().id, true);
+            Shader& cdf = *assetLibrary.Get<Shader>(cdfShader, 0, cdfShader.Get().id, true);
             commandBuffer->SetCompute(cdf, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
         rt.emissiveCdf.GetResource().Barrier(commandBuffer.Get());
 
         {
-            Shader& guide = *assetLibrary.Get<Shader>(guideShader.Get().id, true);
+            Shader& guide = *assetLibrary.Get<Shader>(guideShader, 0, guideShader.Get().id, true);
             commandBuffer->SetCompute(guide, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->ExecuteIndirect(guide.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
         }
@@ -1602,7 +1602,7 @@ public:
         auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters);
 
         { GPUMarker marker(commandBuffer.Get(), "cullingReset");
-            Shader& reset = *assetLibrary.Get<Shader>(cullingResetShader.Get().id, true);
+            Shader& reset = *assetLibrary.Get<Shader>(cullingResetShader, 0, cullingResetShader.Get().id, true);
             commandBuffer->SetCompute(reset, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
@@ -1610,7 +1610,7 @@ public:
         view->viewContext.instancesCounter.GetResource().Barrier(commandBuffer.Get());
 
         { GPUMarker marker(commandBuffer.Get(), "cullingInstances");
-            Shader& cullingInstances = *assetLibrary.Get<Shader>(cullingInstancesShader.Get().id, true);
+            Shader& cullingInstances = *assetLibrary.Get<Shader>(cullingInstancesShader, 0, cullingInstancesShader.Get().id, true);
             commandBuffer->SetCompute(cullingInstances, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(cullingInstances.DispatchX(view->viewWorld.commonResourcesIndices.instanceCount), 1, 1);
         }
@@ -1619,7 +1619,7 @@ public:
 
         // per-instance meshlet counts -> exclusive prefix (read by CullingMeshlets) + total in counter[1]
         { GPUMarker marker(commandBuffer.Get(), "instancePrefix");
-            Shader& instancePrefix = *assetLibrary.Get<Shader>(instancePrefixShader.Get().id, true);
+            Shader& instancePrefix = *assetLibrary.Get<Shader>(instancePrefixShader, 0, instancePrefixShader.Get().id, true);
             commandBuffer->SetCompute(instancePrefix, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
@@ -1630,7 +1630,7 @@ public:
         view->viewContext.instancesCounter.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 
         { GPUMarker marker(commandBuffer.Get(), "cullingCount");
-            Shader& cullingCountMeshletsDispatch = *assetLibrary.Get<Shader>(cullingCountMeshletsDispatchShader.Get().id, true);
+            Shader& cullingCountMeshletsDispatch = *assetLibrary.Get<Shader>(cullingCountMeshletsDispatchShader, 0, cullingCountMeshletsDispatchShader.Get().id, true);
             commandBuffer->SetCompute(cullingCountMeshletsDispatch, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
@@ -1638,7 +1638,7 @@ public:
         view->viewContext.instancesCulledArgs.GetResource().Barrier(commandBuffer.Get());
 
         { GPUMarker marker(commandBuffer.Get(), "cullingMeshlets");
-            Shader& cullingMeshlets = *assetLibrary.Get<Shader>(cullingMeshletsShader.Get().id, true);
+            Shader& cullingMeshlets = *assetLibrary.Get<Shader>(cullingMeshletsShader, 0, cullingMeshletsShader.Get().id, true);
             commandBuffer->SetCompute(cullingMeshlets, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->ExecuteIndirect(cullingMeshlets.commandSignature, view->viewWorld.commonResourcesIndices.instanceCount, view->viewContext.instancesCulledArgs.GetResourcePtr(), 0, view->viewContext.instancesCounter.GetResourcePtr(), 0);
         }
@@ -1653,7 +1653,7 @@ public:
             uint sortElements = view->viewContext.meshletsCulledArgs.Size();
 
             { GPUMarker marker(commandBuffer.Get(), "sortPrefix");
-                Shader& sortPrefix = *assetLibrary.Get<Shader>(sortPrefixShader.Get().id, true);
+                Shader& sortPrefix = *assetLibrary.Get<Shader>(sortPrefixShader, 0, sortPrefixShader.Get().id, true);
                 commandBuffer->SetCompute(sortPrefix, commonResourcesIndicesAddress, viewContextAddress);
                 commandBuffer->cmd->Dispatch(1, 1, 1);
             }
@@ -1661,7 +1661,7 @@ public:
             view->viewContext.sortHistogram.GetResource().Barrier(commandBuffer.Get());
 
             { GPUMarker marker(commandBuffer.Get(), "sortScatter");
-                Shader& sortScatter = *assetLibrary.Get<Shader>(sortScatterShader.Get().id, true);
+                Shader& sortScatter = *assetLibrary.Get<Shader>(sortScatterShader, 0, sortScatterShader.Get().id, true);
                 commandBuffer->SetCompute(sortScatter, commonResourcesIndicesAddress, viewContextAddress);
                 commandBuffer->cmd->Dispatch(sortScatter.DispatchX(sortElements), 1, 1);
             }
@@ -1671,7 +1671,7 @@ public:
         view->viewContext.meshletsCounter.GetResource().Barrier(commandBuffer.Get());
 
         { GPUMarker marker(commandBuffer.Get(), "buildMeshDispatch");
-            Shader& buildMeshDispatch = *assetLibrary.Get<Shader>(buildMeshDispatchShader.Get().id, true);
+            Shader& buildMeshDispatch = *assetLibrary.Get<Shader>(buildMeshDispatchShader, 0, buildMeshDispatchShader.Get().id, true);
             commandBuffer->SetCompute(buildMeshDispatch, commonResourcesIndicesAddress, viewContextAddress);
             commandBuffer->cmd->Dispatch(buildMeshDispatch.DispatchX((uint)view->viewWorld.shaderBuckets.size()), 1, 1);
         }
@@ -1870,7 +1870,7 @@ public:
         // Haze maps: new maps are uninitialized, clear them first; then the splats go UAV for the draws
         auto bindHaze = [&](Components::Handle<Components::Shader>& shaderHandle)
         {
-            Shader& shader = *assetLibrary.Get<Shader>(shaderHandle.Get().id, true);
+            Shader& shader = *assetLibrary.Get<Shader>(shaderHandle, 0, shaderHandle.Get().id, true);
             commandBuffer->SetCompute(shader, commonResourcesIndicesAddress, viewContextAddress);
         };
         for (uint i = 1; i < HLSL::HazeLayerCount; i++)
@@ -1902,7 +1902,7 @@ public:
             if (bucket.meshletCount == 0)
                 continue;
 
-            Shader* shader = assetLibrary.Get<Shader>(bucket.shaderAssetId, true);
+            Shader* shader = assetLibrary.Loaded<Shader>(bucket.shaderAssetId); // held by the bucket's materials
             if (!shader)
                 continue;
 
@@ -2008,7 +2008,7 @@ public:
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         // Trace rays with updatte defined (very low resolution, only for SHARC update)
-        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader.Get().id, true);
+        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader, 0, rayDispatchShader.Get().id, true);
         // global root sig for ray tracing is the same as compute shaders
         commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
 
@@ -2029,7 +2029,7 @@ public:
         profiler.EndProfile(commandBuffer.Get());
         profiler.StartProfile(commandBuffer.Get(), "sharcResolve");
 
-        Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
+        Shader& resolve = *assetLibrary.Get<Shader>(resolveShader, 0, resolveShader.Get().id, true);
         commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
 
         {
@@ -2089,7 +2089,7 @@ public:
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         // Path trace: direct + indirect light into lighted
-        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader.Get().id, true);
+        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader, 0, rayDispatchShader.Get().id, true);
         // global root sig for ray tracing is the same as compute shaders
         commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
         D3D12_DISPATCH_RAYS_DESC drd = rayDispatch.GetRTDesc();
@@ -2107,7 +2107,7 @@ public:
         // DLSS-RR responsivity mask: dilate the raw shadow flags, add the reprojected decayed history
         {
             GPUMarker marker(commandBuffer.Get(), "responsivity");
-            Shader& responsivity = *assetLibrary.Get<Shader>(responsivityShader.Get().id, true);
+            Shader& responsivity = *assetLibrary.Get<Shader>(responsivityShader, 0, responsivityShader.Get().id, true);
             commandBuffer->SetCompute(responsivity, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(responsivity.DispatchX(view->renderResolution.x), responsivity.DispatchY(view->renderResolution.y), 1);
         }
@@ -2141,7 +2141,7 @@ public:
         auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
         auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
 
-        Shader& debugInit = *assetLibrary.Get<Shader>(indirectDebugInitShader.Get().id, true);
+        Shader& debugInit = *assetLibrary.Get<Shader>(indirectDebugInitShader, 0, indirectDebugInitShader.Get().id, true);
         commandBuffer->SetCompute(debugInit, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
         commandBuffer->cmd->Dispatch(1, 1, 1);
 
@@ -2180,7 +2180,7 @@ public:
         auto rtParametersAddress = constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters);
 
 
-        Shader& selection = *assetLibrary.Get<Shader>(selectionShader.Get().id, true);
+        Shader& selection = *assetLibrary.Get<Shader>(selectionShader, 0, selectionShader.Get().id, true);
         commandBuffer->SetCompute(selection, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, rtParametersAddress);
 
         commandBuffer->cmd->Dispatch(1, 1, 1);
@@ -2208,7 +2208,7 @@ public:
             if (overdrawDebug)
                 overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-            Shader& debugBuffers = *assetLibrary.Get<Shader>(debugBuffersShader.Get().id, true);
+            Shader& debugBuffers = *assetLibrary.Get<Shader>(debugBuffersShader, 0, debugBuffersShader.Get().id, true);
             commandBuffer->SetCompute(debugBuffers, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, rtParametersAddress);
             commandBuffer->cmd->Dispatch(debugBuffers.DispatchX(view->renderResolution.x), debugBuffers.DispatchY(view->renderResolution.y), 1);
 
@@ -2223,7 +2223,7 @@ public:
 
                 lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-                Shader& indirectDebug = *assetLibrary.Get<Shader>(indirectDebugShader.Get().id, true);
+                Shader& indirectDebug = *assetLibrary.Get<Shader>(indirectDebugShader, 0, indirectDebugShader.Get().id, true);
                 commandBuffer->SetGraphic(indirectDebug, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
 
                 uint maxDraw = 2;
@@ -2240,7 +2240,7 @@ public:
 
             lighted.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-            Shader& cpuDebug = *assetLibrary.Get<Shader>(cpuDebugShader.Get().id, true);
+            Shader& cpuDebug = *assetLibrary.Get<Shader>(cpuDebugShader, 0, cpuDebugShader.Get().id, true);
             commandBuffer->SetGraphic(cpuDebug, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
             commandBuffer->cmd->DrawInstanced(cpuDebugVertexCount, 1, 0, 0);
 
@@ -2286,7 +2286,7 @@ public:
         // GetVisibilityHit reads depth as an SRV; ends in DEPTH_WRITE like Lighting (next zPrepass)
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        Shader& fallback = *assetLibrary.Get<Shader>(albedoFallbackShader.Get().id, true);
+        Shader& fallback = *assetLibrary.Get<Shader>(albedoFallbackShader, 0, albedoFallbackShader.Get().id, true);
         commandBuffer->SetCompute(fallback,
             constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices),
             constantBuffer.PushConstantBuffer(&view->viewContext.viewContext),
@@ -2410,6 +2410,8 @@ public:
             // generated perlin-noise map (terrainErosion.hlsl's TerrainNoiseMain), regenerated only
             // when its params change so steady state costs nothing.
             uint baseHeightmapSRV = HLSL::invalidUINT;
+            bool importedHeightmap = !terrainCmp.useProceduralHeightmap && terrainCmp.heightmap.IsValid();
+            Resource* raw = assetLibrary.Get<Resource>(e, 0, importedHeightmap ? terrainCmp.heightmap.Get().id : assetID::Invalid);
             if (terrainCmp.useProceduralHeightmap)
             {
                 aliveProcedural.push_back(e.id);
@@ -2428,7 +2430,7 @@ public:
                     if (map.GetResource() == nullptr)
                         map.CreateTexture(uint2(ErodedResolution, ErodedResolution), DXGI_FORMAT_R16_UNORM, false, "terrainNoise_" + std::to_string(e.id));
 
-                    Shader* noise = assetLibrary.Get<Shader>(noiseShader.Get().id, true);
+                    Shader* noise = assetLibrary.Get<Shader>(noiseShader, 0, noiseShader.Get().id, true);
                     HLSL::TerrainErosionParameters params = {};
                     params.outputResolution = ErodedResolution;
                     params.octaves = terrainCmp.noiseOctaves;
@@ -2449,12 +2451,8 @@ public:
                 if (map.GetResource() != nullptr)
                     baseHeightmapSRV = map.srv.offset;
             }
-            else if (terrainCmp.heightmap.IsValid())
-            {
-                Resource* raw = assetLibrary.Get<Resource>(terrainCmp.heightmap.Get().id);
-                if (raw != nullptr)
-                    baseHeightmapSRV = raw->srv.offset;
-            }
+            else if (raw != nullptr)
+                baseHeightmapSRV = raw->srv.offset;
 
             // erosionEnabled: 0 = off, 1 = bake once, 2 = bake continuously (see World.h)
             bool eroding = terrainCmp.erosionEnabled != 0 && baseHeightmapSRV != HLSL::invalidUINT;
@@ -2471,7 +2469,7 @@ public:
 
                 if (!(terrainCmp.erosionEnabled == 1 && !inputIdentityChanged))
                 {
-                    Shader* erosion = assetLibrary.Get<Shader>(erosionShader.Get().id, true);
+                    Shader* erosion = assetLibrary.Get<Shader>(erosionShader, 0, erosionShader.Get().id, true);
 
                     if (maps.height.GetResource() == nullptr)
                         maps.height.CreateTexture(uint2(ErodedResolution, ErodedResolution), DXGI_FORMAT_R16_UNORM, false, "terrainEroded_" + std::to_string(e.id));
@@ -2582,7 +2580,7 @@ public:
 
                 auto& instCmp = ent.Get<Components::Instance>();
                 Components::Mesh& sourceMeshCmp = instCmp.mesh.Get();
-                Mesh* sourceMesh = assetLibrary.Get<Mesh>(sourceMeshCmp.id);
+                Mesh* sourceMesh = assetLibrary.Get<Mesh>(ent, 0, sourceMeshCmp.id); // the instance's own mesh slot (UpdateInstances)
                 if (sourceMesh == nullptr)
                     continue;
                 auto overrideIt = assetLibrary.meshLoader.storage.allMeshes.find(overrideCmp.overrideMeshIndex);
@@ -2594,7 +2592,7 @@ public:
                 auto& tr = ent.Get<Components::Transform>();
 
                 if (bake == nullptr)
-                    bake = assetLibrary.Get<Shader>(bakeShader.Get().id, true);
+                    bake = assetLibrary.Get<Shader>(bakeShader, 0, bakeShader.Get().id, true);
 
                 HLSL::TerrainBakeParameters params;
                 params.verticesUAVIndex = assetLibrary.meshLoader.storage.vertices.uav.offset;
@@ -2715,27 +2713,27 @@ public:
 
         // Each LUT: COMMON -> UAV for its write, then -> SRV for the next LUT's reads. All end in
         // COMMON: the later passes only sample them, which implicit promotion from COMMON allows.
-        Shader& transmittance = *assetLibrary.Get<Shader>(transmittanceShader.Get().id, true);
+        Shader& transmittance = *assetLibrary.Get<Shader>(transmittanceShader, 0, transmittanceShader.Get().id, true);
         bind(transmittance);
         transmittanceLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         commandBuffer->cmd->Dispatch(transmittance.DispatchX(256), transmittance.DispatchY(64), 1);
         transmittanceLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         // one group per texel ([numthreads(1, 1, 64)], one thread per sphere direction)
-        Shader& multiScattering = *assetLibrary.Get<Shader>(multiScatteringShader.Get().id, true);
+        Shader& multiScattering = *assetLibrary.Get<Shader>(multiScatteringShader, 0, multiScatteringShader.Get().id, true);
         bind(multiScattering);
         multiScatteringLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         commandBuffer->cmd->Dispatch(32, 32, 1);
         multiScatteringLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        Shader& skyView = *assetLibrary.Get<Shader>(skyViewShader.Get().id, true);
+        Shader& skyView = *assetLibrary.Get<Shader>(skyViewShader, 0, skyViewShader.Get().id, true);
         bind(skyView);
         skyViewLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         commandBuffer->cmd->Dispatch(skyView.DispatchX(192), skyView.DispatchY(108), 1);
         skyViewLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
         // [numthreads(4, 4, 4)] over 32^3
-        Shader& aerialPerspective = *assetLibrary.Get<Shader>(aerialPerspectiveShader.Get().id, true);
+        Shader& aerialPerspective = *assetLibrary.Get<Shader>(aerialPerspectiveShader, 0, aerialPerspectiveShader.Get().id, true);
         bind(aerialPerspective);
         aerialPerspectiveLUT.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         commandBuffer->cmd->Dispatch(8, 8, 8);
@@ -2798,7 +2796,7 @@ public:
         Open();
 
         // Trace atmospheric scattering froxels
-        Shader& atmosphericScattering = *assetLibrary.Get<Shader>(atmosphericScatteringShader.Get().id, true);
+        Shader& atmosphericScattering = *assetLibrary.Get<Shader>(atmosphericScatteringShader, 0, atmosphericScatteringShader.Get().id, true);
 
         auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
         auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
@@ -2834,7 +2832,7 @@ public:
 
 
         // Reproject atmospheric scattering froxels
-        Shader& atmosphericScatteringReprojection = *assetLibrary.Get<Shader>(atmosphericScatteringReprojectionShader.Get().id, true);
+        Shader& atmosphericScatteringReprojection = *assetLibrary.Get<Shader>(atmosphericScatteringReprojectionShader, 0, atmosphericScatteringReprojectionShader.Get().id, true);
         commandBuffer->SetCompute(atmosphericScatteringReprojection);
         commandBuffer->cmd->Dispatch(
             atmosphericScatteringReprojection.DispatchX((uint)atmosphericScatteringFroxels.Get().GetResource()->GetDesc().Width),
@@ -2851,7 +2849,7 @@ public:
 
 
         // Accumulate atmospheric scattering froxels
-        Shader& atmosphericScatteringAccumulation = *assetLibrary.Get<Shader>(atmosphericScatteringAccumulationShader.Get().id, true);
+        Shader& atmosphericScatteringAccumulation = *assetLibrary.Get<Shader>(atmosphericScatteringAccumulationShader, 0, atmosphericScatteringAccumulationShader.Get().id, true);
         commandBuffer->SetCompute(atmosphericScatteringAccumulation);
         commandBuffer->cmd->Dispatch(
             atmosphericScatteringAccumulation.DispatchX((uint)atmosphericScatteringFroxels.Get().GetResource()->GetDesc().Width),
@@ -2911,7 +2909,7 @@ public:
         pphrparams.lightedIndex = lighted.Get().uav.offset;
         pphrparams.transparencyLayerIndex = transparencyLayer.Get().uav.offset;
 
-        Shader& postProcessHalfRes = *assetLibrary.Get<Shader>(postProcessHalfResShader.Get().id, true);
+        Shader& postProcessHalfRes = *assetLibrary.Get<Shader>(postProcessHalfResShader, 0, postProcessHalfResShader.Get().id, true);
         commandBuffer->SetCompute(postProcessHalfRes, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&pphrparams), constantBuffer.PushConstantBuffer(&asparams));
 
         // AtmosphericScattering::Render leaves this in COMMON (see its own end-of-frame transition);
@@ -2991,7 +2989,7 @@ public:
             // mid-command-list implicit-promotion decay timing.
             history.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-            Shader& TAA = *assetLibrary.Get<Shader>(TAAShader.Get().id, true);
+            Shader& TAA = *assetLibrary.Get<Shader>(TAAShader, 0, TAAShader.Get().id, true);
             commandBuffer->SetCompute(TAA, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&taaparams));
             commandBuffer->cmd->Dispatch(TAA.DispatchX(view->renderResolution.x), TAA.DispatchY(view->renderResolution.y), 1);
 
@@ -3018,7 +3016,7 @@ public:
         ppparams.backBufferIndex = gpu.backBuffer.Get().uav.offset;
         ppparams.albedoOnly = view->albedoFallback ? 1 : 0;
 
-        Shader& postProcess = *assetLibrary.Get<Shader>(postProcessShader.Get().id, true);
+        Shader& postProcess = *assetLibrary.Get<Shader>(postProcessShader, 0, postProcessShader.Get().id, true);
         commandBuffer->SetCompute(postProcess, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&ppparams));
         commandBuffer->cmd->Dispatch(postProcess.DispatchX(view->displayResolution.x), postProcess.DispatchY(view->displayResolution.y), 1);
 
@@ -3259,7 +3257,7 @@ public:
                 auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
                 auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
                 auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
-                Shader& resolve = *assetLibrary.Get<Shader>(resolveShader.Get().id, true);
+                Shader& resolve = *assetLibrary.Get<Shader>(resolveShader, 0, resolveShader.Get().id, true);
                 uint targets[512 / sizeof(uint)] = { albedo.Get().uav.offset, specularAlbedo.Get().uav.offset, normal.Get().uav.offset }; // PushConstantBuffer copies a full 512-byte stride
                 commandBuffer->SetCompute(resolve, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(targets));
                 commandBuffer->cmd->Dispatch(resolve.DispatchX(view->renderResolution.x), resolve.DispatchY(view->renderResolution.y), 1);
@@ -3782,8 +3780,8 @@ public:
 
                     World::Entity meshEnt = instanceCmp.mesh;
                     int meshPriority = meshEnt.Has<Components::AssetPriority>() ? meshEnt.Get<Components::AssetPriority>().value : 0;
-                    Mesh* mesh = assetLibrary.Get<Mesh>(meshCmp.id, false, meshPriority);
-                    Shader* shader = mesh ? assetLibrary.Get<Shader>(shaderCmp.id) : nullptr;
+                    Mesh* mesh = assetLibrary.Get<Mesh>(ent, 0, meshCmp.id, false, meshPriority);
+                    Shader* shader = mesh ? assetLibrary.Get<Shader>(ent, 1, shaderCmp.id) : nullptr;
                     if (!shader)
                         continue;
                     // No slot: the material is not uploaded yet, or is gone (a released instance seen
@@ -3916,6 +3914,7 @@ public:
                     memset(&material, 0, sizeof(material)); // DirtyTrackingStructuredBuffer compares bytes: no garbage in the padding
                     {
                         Components::Material& materialCmp = queryResult[i + subQuery].Get<Components::Material>();
+                        World::Entity materialEnt = World::Entity(queryResult[i + subQuery].Get<Components::Entity>());
 
                         // Stable per-shader-bucket index (generic multi-shader GBuffer draw
                         // indirect): culling.hlsl routes this material's meshlets by this index
@@ -3933,9 +3932,11 @@ public:
                             Components::Shader& shaderCmp = materialCmp.shader.Get();
                             if (shaderCmp.path[0] != 0)
                                 assetLibrary.AddIfMissing(shaderCmp.path, shaderCmp.id);
-                            assetLibrary.Get<Shader>(shaderCmp.id); // streams it in with the meshes, not after them (UpdateInstances asks only once a mesh is in)
+                            assetLibrary.Get<Shader>(materialEnt, 0, shaderCmp.id); // streams it in with the meshes, not after them (UpdateInstances asks only once a mesh is in)
                             material.shaderIndex = frameWorld.shaderBucketRegistry.GetOrRegister(shaderCmp.id, materialCmp.doubleSided);
                         }
+                        else
+                            assetLibrary.Get<Shader>(materialEnt, 0, assetID::Invalid);
                         // OpenPBR (one field per spec parameter) -> the GPU packing of structs.hlsl, unpacked by openpbr.hlsli's ResolveOpenPBR
                         material.baseColorWeight = float4(materialCmp.baseColor, materialCmp.baseWeight);
                         material.specularColorWeight = float4(materialCmp.specularColor, materialCmp.specularWeight);
@@ -3958,27 +3959,32 @@ public:
                                 | (materialCmp.geometryThinWalled ? HLSL::MaterialFlagThinWalled : 0u);
                         material.hazeLayer = materialCmp.hazeLayer;
 
-                        // bindless SRV index of a texture slot; ~0 when unset or not streamed in yet
-                        auto textureIndex = [](Components::Handle<Components::Texture> handle) -> uint
+                        // bindless SRV index of a texture slot; ~0 when unset or not streamed in yet.
+                        // The material holds its texture of slot s in its holder slot s (0 is the shader).
+                        auto textureIndex = [materialEnt](Components::Handle<Components::Texture> handle, uint slot) -> uint
                         {
-                            if (!handle.IsValid())
-                                return ~0u;
-                            World::Entity ent = handle;
-                            int priority = ent.Has<Components::AssetPriority>() ? ent.Get<Components::AssetPriority>().value : 0;
-                            Resource* texture = assetLibrary.Get<Resource>(handle.Get().id, false, priority);
+                            assetID id = assetID::Invalid;
+                            int priority = 0;
+                            if (handle.IsValid())
+                            {
+                                World::Entity ent = handle;
+                                id = handle.Get().id;
+                                priority = ent.Has<Components::AssetPriority>() ? ent.Get<Components::AssetPriority>().value : 0;
+                            }
+                            Resource* texture = assetLibrary.Get<Resource>(materialEnt, slot, id, false, priority);
                             return texture ? texture->srv.offset : ~0u;
                         };
-                        material.baseColorTexture = textureIndex(materialCmp.baseColorTexture);
-                        material.specularRoughnessTexture = textureIndex(materialCmp.specularRoughnessTexture);
-                        material.baseMetalnessTexture = textureIndex(materialCmp.baseMetalnessTexture);
-                        material.normalTexture = textureIndex(materialCmp.normalTexture);
-                        material.emissionTexture = textureIndex(materialCmp.emissionTexture);
-                        material.coatWeightTexture = textureIndex(materialCmp.coatWeightTexture);
-                        material.coatColorTexture = textureIndex(materialCmp.coatColorTexture);
-                        material.coatRoughnessTexture = textureIndex(materialCmp.coatRoughnessTexture);
-                        material.fuzzWeightTexture = textureIndex(materialCmp.fuzzWeightTexture);
-                        material.fuzzColorTexture = textureIndex(materialCmp.fuzzColorTexture);
-                        material.fuzzRoughnessTexture = textureIndex(materialCmp.fuzzRoughnessTexture);
+                        material.baseColorTexture = textureIndex(materialCmp.baseColorTexture, 1);
+                        material.specularRoughnessTexture = textureIndex(materialCmp.specularRoughnessTexture, 2);
+                        material.baseMetalnessTexture = textureIndex(materialCmp.baseMetalnessTexture, 3);
+                        material.normalTexture = textureIndex(materialCmp.normalTexture, 4);
+                        material.emissionTexture = textureIndex(materialCmp.emissionTexture, 5);
+                        material.coatWeightTexture = textureIndex(materialCmp.coatWeightTexture, 6);
+                        material.coatColorTexture = textureIndex(materialCmp.coatColorTexture, 7);
+                        material.coatRoughnessTexture = textureIndex(materialCmp.coatRoughnessTexture, 8);
+                        material.fuzzWeightTexture = textureIndex(materialCmp.fuzzWeightTexture, 9);
+                        material.fuzzColorTexture = textureIndex(materialCmp.fuzzColorTexture, 10);
+                        material.fuzzRoughnessTexture = textureIndex(materialCmp.fuzzRoughnessTexture, 11);
                         material.textureScaleU = materialCmp.textureScale.x;
                         material.textureScaleV = materialCmp.textureScale.y;
                     }

@@ -376,7 +376,7 @@ namespace Systems
         void TryAttachOverride(World::Entity terrainEntity, Components::Terrain& terrain, Components::MeshOverride& ov, Components::TerrainBaking& baking, float scaleXZ)
         {
             Components::Mesh& gridMeshCmp = terrain.gridMesh.Get();
-            Mesh* sourceMesh = assetLibrary.Get<Mesh>(gridMeshCmp.id);
+            Mesh* sourceMesh = assetLibrary.Get<Mesh>(terrainEntity, 1, gridMeshCmp.id); // slot 0: the heightmap (Renderer)
             if (sourceMesh == nullptr)
                 return;
 

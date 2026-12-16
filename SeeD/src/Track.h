@@ -3816,7 +3816,7 @@ public:
         World::Entity texEnt = t.referenceImage;
         if (!texEnt.IsValid() || !texEnt.Has<Components::Texture>())
             return false;
-        Resource* res = assetLibrary.Get<Resource>(texEnt.Get<Components::Texture>().id);
+        Resource* res = assetLibrary.Get<Resource>(texEnt, 0, texEnt.Get<Components::Texture>().id);
         if (res == nullptr || res->GetResource() == nullptr)
             return false;
         ID3D12Resource* r = res->GetResource();
