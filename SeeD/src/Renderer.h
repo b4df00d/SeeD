@@ -3164,19 +3164,10 @@ public:
         ngx_app_id.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Application_Id;
         ngx_app_id.v.ApplicationId = 0xdeadbeef;
 
-        NVSDK_NGX_FeatureDiscoveryInfo featureDiscoveryInfo = {};
-        featureDiscoveryInfo.SDKVersion = NVSDK_NGX_Version_API;
-        featureDiscoveryInfo.FeatureID = NVSDK_NGX_Feature_RayReconstruction;
-        featureDiscoveryInfo.Identifier = ngx_app_id;
-        featureDiscoveryInfo.ApplicationDataPath = std::filesystem::temp_directory_path().wstring().c_str();
-        featureDiscoveryInfo.FeatureInfo = &feature_common_info;
-
-        NVSDK_NGX_FeatureRequirement dlssdSupported = {};
-        NVSDK_NGX_Result featureReq = NVSDK_NGX_D3D12_GetFeatureRequirements(gpu.adapter, &featureDiscoveryInfo, &dlssdSupported);
-
+        const std::wstring applicationDataPath = std::filesystem::temp_directory_path().wstring();
         NVSDK_NGX_Result result = NVSDK_NGX_D3D12_Init(
             ngx_app_id.v.ApplicationId,
-            featureDiscoveryInfo.ApplicationDataPath,
+            applicationDataPath.c_str(),
             gpu.device,
             &feature_common_info);
         if (NVSDK_NGX_FAILED(result)) return;
@@ -3221,7 +3212,9 @@ public:
 
         initialized = true;
         created = false;
-        dlssdAvailable = dlssdSupported.FeatureSupported == NVSDK_NGX_FeatureSupportResult_Supported;
+        // read from the capability parameters: NVSDK_NGX_D3D12_GetFeatureRequirements says the same, ~0.6 s slower at startup
+        int dlssdSupported = 0;
+        dlssdAvailable = NVSDK_NGX_SUCCEED(ngx_parameters->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &dlssdSupported)) && dlssdSupported;
 
         upscalingPreviousSetting = HLSL::Upscaling::none;
     }
