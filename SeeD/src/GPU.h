@@ -2997,8 +2997,9 @@ struct Meshlet : HLSL::Meshlet
 };
 // must match the HLSL StructuredBuffer<HLSL::Meshlet> stride (4 uints + boundingSphere + cone)
 static_assert(sizeof(HLSL::Meshlet) == 48, "HLSL::Meshlet layout differs between C++ and HLSL");
-// same for StructuredBuffer<HLSL::Mesh>: 2 float4 + 4 uints + 4 LODs (16 B each) + rtHighLod/pads
-static_assert(sizeof(HLSL::Mesh) == 128, "HLSL::Mesh layout differs between C++ and HLSL");
+// same for StructuredBuffer<HLSL::Mesh>: 2 float4 + 4 uints + 4 LODs (16 B each) + rtHighLod/pads + 2 BLAS addresses
+static_assert(sizeof(HLSL::Mesh) == 144, "HLSL::Mesh layout differs between C++ and HLSL");
+static_assert(sizeof(HLSL::Instance) == 160, "HLSL::Instance layout differs between C++ and HLSL");
 
 struct OMMData
 {
@@ -3618,7 +3619,7 @@ struct MeshStorage
         for (uint i = 0; i < batch.size(); i++)
             RecordCopies(*batch[i], *placed[i], commandBuffer);
 
-        Resource* copied[] = { &meshes, &meshTransforms, &vertices, &meshlets, &meshletVertices, &meshletTriangles, &indices };
+        Resource* copied[] = { &meshTransforms, &vertices, &meshlets, &meshletVertices, &meshletTriangles, &indices };
         for (Resource* resource : copied)
             resource->Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
@@ -3630,6 +3631,16 @@ struct MeshStorage
                 LoadBLAS(*placed[i], commandBuffer, batch[i]->hasOMM ? &batch[i]->omm : nullptr, scratchOffset);
             EndBLASBuilds(commandBuffer);
         }
+
+        // the entries last: they carry the BLAS addresses
+        for (uint i = 0; i < batch.size(); i++)
+        {
+            Mesh& mesh = *placed[i];
+            SetBLASAddresses(mesh);
+            memcpy(batch[i]->staging.mapped + stagingMeshOffset, (HLSL::Mesh*)&mesh, sizeof(HLSL::Mesh));
+            commandBuffer.cmd->CopyBufferRegion(meshes.GetResource(), (UINT64)mesh.storageIndex * sizeof(HLSL::Mesh), batch[i]->staging.Get(), stagingMeshOffset, sizeof(HLSL::Mesh));
+        }
+        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
         for (Mesh* mesh : placed)
             storageIndices.push_back(mesh->storageIndex);
@@ -3708,7 +3719,6 @@ struct MeshStorage
         xf.m[0] = hx;  xf.m[3]  = (float)data.aabbMin.x + hx;
         xf.m[5] = hy;  xf.m[7]  = (float)data.aabbMin.y + hy;
         xf.m[10] = hz; xf.m[11] = (float)data.aabbMin.z + hz;
-        memcpy(mapped + stagingMeshOffset, (HLSL::Mesh*)&mesh, sizeof(HLSL::Mesh));
         memcpy(mapped + stagingTransformOffset, &xf, sizeof(xf));
 
         auto copy = [&](Resource& pool, uint64_t elementIndex, uint64_t elementSize, uint stagingOffset, uint64_t bytes)
@@ -3716,7 +3726,6 @@ struct MeshStorage
             if (bytes > 0)
                 commandBuffer.cmd->CopyBufferRegion(pool.GetResource(), elementIndex * elementSize, source, stagingOffset, bytes);
         };
-        copy(meshes, mesh.storageIndex, sizeof(HLSL::Mesh), stagingMeshOffset, sizeof(HLSL::Mesh));
         copy(meshTransforms, mesh.storageIndex, sizeof(BLASTransform), stagingTransformOffset, sizeof(BLASTransform));
         copy(vertices, mesh.vertexOffset, sizeof(VertexPacked), stagingVerticesOffset, data.vertices.size() * sizeof(VertexPacked));
 
@@ -3774,6 +3783,13 @@ struct MeshStorage
         UINT64 at = scratchOffset;
         scratchOffset += bytes;
         return at;
+    }
+
+    // The entry's copy of where its BLAS live; a single-LOD mesh has no low BLAS and uses the high one.
+    static void SetBLASAddresses(Mesh& mesh)
+    {
+        mesh.rayTracingBLAS = mesh.BLAS.address;
+        mesh.rayTracingBLASLow = mesh.BLASLow.address != 0 ? mesh.BLASLow.address : mesh.BLAS.address;
     }
 
     // A mesh's OMM array (if any), BLAS and BLASLow, inside a BeginBLASBuilds / EndBLASBuilds batch.
@@ -3996,15 +4012,12 @@ struct MeshStorage
         ov.aabbExtent.z = std::max((float)aabbExtent.z, 1e-4f);
         ov.aabbMin.w = 1.0f;
 
-        meshes.UploadElements(&(HLSL::Mesh&)ov, 1, overrideIndex, commandBuffer);
-
         float hx = ov.aabbExtent.x * 0.5f, hy = ov.aabbExtent.y * 0.5f, hz = ov.aabbExtent.z * 0.5f;
         BLASTransform xf = {};
         xf.m[0] = hx;  xf.m[3]  = ov.aabbMin.x + hx;
         xf.m[5] = hy;  xf.m[7]  = ov.aabbMin.y + hy;
         xf.m[10] = hz; xf.m[11] = ov.aabbMin.z + hz;
         meshTransforms.UploadElements(&xf, 1, overrideIndex, commandBuffer);
-        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         meshTransforms.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
         if (!recycled && gpu.features.raytracing)
@@ -4014,6 +4027,11 @@ struct MeshStorage
             LoadBLAS(ov, commandBuffer, nullptr, scratchOffset);
             EndBLASBuilds(commandBuffer);
         }
+
+        // the entry last: it carries the BLAS addresses (the source's were copied in above)
+        SetBLASAddresses(ov);
+        meshes.UploadElements(&(HLSL::Mesh&)ov, 1, overrideIndex, commandBuffer);
+        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
         lock.unlock();
         return overrideIndex;

@@ -337,6 +337,11 @@ namespace HLSL
         // fetches hit triangles from this LOD. The pads keep the struct a 16-byte multiple.
         uint rtHighLod;
         uint rtPad0;
+        // The BLAS built from rtHighLod, and the one from the last LOD (the same BLAS for a single
+        // LOD); 0 on a non-RT GPU. Read by culling.hlsl for the TLAS: a BLAS can move or be rebuilt
+        // without touching the instances.
+        D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLAS;
+        D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLASLow;
         uint rtPad1;
         uint rtPad2;
 
@@ -485,8 +490,6 @@ namespace HLSL
         uint materialIndex;
         uint objectID; // map to entityBase
         uint rtFlags;
-        D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLAS;
-        D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLASLow;
         // World-space bounding-sphere override for CPU-computed culling volumes the generic
         // mesh-AABB-derived sphere can't express (currently: terrain quadtree nodes, see World.h
         // Systems::TerrainStreaming::CreateNodeInstance). w <= 0 means "no override, use

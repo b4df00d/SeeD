@@ -122,7 +122,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
             instanceDesc.Transform[2][1] = worldMatrix[2][1];
             instanceDesc.Transform[2][2] = worldMatrix[2][2];
             instanceDesc.Transform[2][3] = worldMatrix[2][3];
-            instanceDesc.AccelerationStructure = lowLod ? instance.rayTracingBLASLow : instance.rayTracingBLAS;
+            instanceDesc.AccelerationStructure = lowLod ? mesh.rayTracingBLASLow : mesh.rayTracingBLAS;
         }
         
         // Reserve one slot per active lane with a single wave-aggregated atomic:

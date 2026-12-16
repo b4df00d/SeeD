@@ -3839,9 +3839,6 @@ public:
                         instance.rtFlags |= HLSL::RTInstanceFlagDisableOMMs;
                     if (meshCmp.noRayTracing)
                         instance.rtFlags |= HLSL::RTInstanceFlagNoRayTracing;
-                    instance.rayTracingBLAS = effectiveMesh->BLAS.address; // no BLAS on a non-RT GPU
-                    // single-LOD meshes have no low BLAS: alias the high one so culling.hlsl can select blindly
-                    instance.rayTracingBLASLow = effectiveMesh->BLASLow.address != 0 ? effectiveMesh->BLASLow.address : instance.rayTracingBLAS;
 
                     viewWorld.instances.AddOrUpdate(ent, instance);
                     localMeshletCount += effectiveMesh->LODs[0].meshletCount;
@@ -4701,7 +4698,7 @@ public:
             ImGui::TableSetupColumn("meshIndex");
             ImGui::TableSetupColumn("materialIndex");
             ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rayTracingBLAS");
+            ImGui::TableSetupColumn("rtFlags");
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
@@ -4716,7 +4713,7 @@ public:
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%u", item.objectID);
                 ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rayTracingBLAS);
+                ImGui::Text("%u", item.rtFlags);
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
                 ImGui::TableSetColumnIndex(col++);
@@ -4731,7 +4728,7 @@ public:
             ImGui::TableSetupColumn("meshIndex");
             ImGui::TableSetupColumn("materialIndex");
             ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rayTracingBLAS");
+            ImGui::TableSetupColumn("rtFlags");
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
@@ -4746,7 +4743,7 @@ public:
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%u", item.objectID);
                 ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rayTracingBLAS);
+                ImGui::Text("%u", item.rtFlags);
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
                 ImGui::TableSetColumnIndex(col++);
