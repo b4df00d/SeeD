@@ -5,6 +5,8 @@
 /shaderStats.csv
 /shaderStats.csv.tmp
 /cpuProfile.csv
+/allocTrace.csv
+/audit.md
 /shaderBackups
 
 __pycache__/

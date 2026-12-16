@@ -79,6 +79,7 @@ public:
 
             calibration.Update(renderer);
             CpuProfile::EndFrame();
+            AllocTrace::EndFrame();
 
             if (options.stepMotion)
                 Sleep(100);

@@ -113,6 +113,12 @@
     <ClInclude Include="src\CpuProfile.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\AllocTrace.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\CommandLine.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\RCEditor.h">
       <Filter>Source Files</Filter>
     </ClInclude>

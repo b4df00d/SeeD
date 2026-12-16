@@ -30,7 +30,7 @@ Put one at the top of each block you want timed:
 
 ### Without markers: every frame task
 
-`SEED_PROFILE_TASKS=1` times every task of the frame graph by its Taskflow name (`task <name>` lines, Tasks.h).
+`-profileTasks` on the command line times every task of the frame graph by its Taskflow name (`task <name>` lines, Tasks.h).
 Start there to see which task holds a spike, then mark inside it. Read it with care:
 - tasks nest (`task Editor` contains every editor window), so their times overlap;
 - `task (unnamed)` sums every unnamed task of the frame, parallel chunks included: it can exceed the frame time.
@@ -50,22 +50,20 @@ Release only: Debug timings mean nothing. In Deploy a marker is only the Tracy z
 Check `Get-Process SeeD` first: one instance at a time. Launch with `Start-Process -PassThru` and the working directory `SeeD\`,
 wait with `WaitForExit(<ms>)`, and stop it yourself on timeout. Never pipe the launch through `Select-Object -First`.
 
-Scripted scenarios (environment variables read by [RCTestBench.h](../../../SeeD/src/RCTestBench.h)):
+Scripted scenarios (command-line options, `CommandLine.h`, read by [RCTestBench.h](../../../SeeD/src/RCTestBench.h)):
 
-| Scenario | Variables | Project |
+| Scenario | Options | Project |
 |---|---|---|
-| Car spawns (Cars window picks) | `SEED_RC_BENCH_PICK="Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD"`, one pick every 60 frames, then exit | `G:\Work\RCProj\RC.seedproj` |
-| Driving tests | `SEED_RC_BENCH="launch;lateral 25 1 4"` (+ `_SETUP`, `_SET`, `_OUT`) | same |
+| Car spawns (Cars window picks) | `"-rcBenchPick=Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD"`, one pick every 60 frames, then exit | `G:\Work\RCProj\RC.seedproj` |
+| Driving tests | `"-rcBench=launch;lateral 25 1 4"` (+ `-rcBenchSetup=`, `-rcBenchSet=`, `-rcBenchOut=`) | same |
 | Import, streaming, RT render | `Tools\Calibration\run.ps1 Tools\Calibration\calibration.seedproj` | calibration |
 
 ```powershell
-$env:SEED_RC_BENCH_PICK='Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD'
-$p = Start-Process x64\Release\SeeD.exe -ArgumentList '"G:\Work\RCProj\RC.seedproj"' -WorkingDirectory SeeD -PassThru
+$p = Start-Process x64\Release\SeeD.exe -ArgumentList '"G:\Work\RCProj\RC.seedproj" "-rcBenchPick=Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD"' -WorkingDirectory SeeD -PassThru
 if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id }
-Remove-Item Env:SEED_RC_BENCH_PICK
 ```
 
-When the code path has no scripted trigger, add one the same way (an environment variable read in
+When the code path has no scripted trigger, add one the same way (a command-line option, `commandLine.Get("name")`, read in
 `RCTestBenchWindow::Background`, acting after the scene is up, then `TerminateProcess`), rather than
 clicking through the UI. If that is not reasonable, ask the user to trigger it in a running engine and read the CSV afterwards.
 

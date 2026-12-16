@@ -34,7 +34,7 @@ public:
     }
 };
 
-// SEED_PROFILE_TASKS=1: every frame task's time, by task name, into CpuProfile (cpuProfile.csv).
+// -profileTasks on the command line: every frame task's time, by task name, into CpuProfile (cpuProfile.csv).
 // A worker can run a task inside another (corun), hence a stack per thread.
 class TaskTimes : public tf::ObserverInterface
 {
@@ -66,7 +66,7 @@ inline void NameWorkerThreads()
     executor.make_observer<TracyWorkerNames>("Frame", 1);
     loadingExecutor.make_observer<TracyWorkerNames>("Loading", 2);
 #ifndef SEED_DEPLOY
-    if (getenv("SEED_PROFILE_TASKS"))
+    if (commandLine.Has("profileTasks"))
         executor.make_observer<TaskTimes>();
 #endif
 }

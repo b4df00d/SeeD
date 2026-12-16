@@ -46,8 +46,22 @@ public:
     // static load save status
 
     static std::vector<EditorWindow*> guiWindows;
+    // -openAllWindows: the editor starts shown with every window open (audit_engine skill).
+    static void OpenAll()
+    {
+        editorState.show = true;
+        for (EditorWindow* window : guiWindows)
+            window->Open();
+    }
+
     static void UpdateWindows()
     {
+        static bool openAllAsked = commandLine.Has("openAllWindows");
+        if (openAllAsked)
+        {
+            OpenAll();
+            openAllAsked = false;
+        }
         if (ios.keys.pressed[VK_F1])
             editorState.show = !editorState.show;
 

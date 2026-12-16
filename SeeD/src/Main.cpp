@@ -17,20 +17,8 @@
 
 using namespace hlslpp;
 #include "HLSL_Extension.h"
-
-#ifdef TRACY_ENABLE
-void* operator new(std::size_t count)
-{
-    auto ptr = malloc(count);
-    TracyAlloc(ptr, count);
-    return ptr;
-}
-void operator delete(void* ptr) noexcept
-{
-    TracyFree(ptr);
-    free(ptr);
-}
-#endif
+#include "CommandLine.h"     // launch options: SeeD.exe ["project"] [-name[=value]] ...
+#include "AllocTrace.h"     // operator new: Tracy memory view, -allocTrace call sites to ..\allocTrace.csv
 
 #include "Containers.h"
 #include "String.h"
@@ -170,22 +158,10 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     SetCurrentDirectoryW(std::filesystem::path((std::string)ExeDir()).wstring().c_str());
     ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
 #endif
-    String projectArg = lpCmdLine ? String(lpCmdLine) : String("");
-    // -noRT / -noDLSS: run the albedo-only fallback of GPUs without raytracing / DLSS on this one.
-    // Stripped from the line, the rest is the project path.
-    auto takeFlag = [&projectArg](const char* flag)
-    {
-        size_t at = projectArg.find(flag);
-        if (at == String::npos)
-            return false;
-        projectArg.erase(at, strlen(flag));
-        size_t first = projectArg.find_first_not_of(" \t");
-        size_t last = projectArg.find_last_not_of(" \t");
-        projectArg = first == String::npos ? String("") : String(projectArg.substr(first, last - first + 1));
-        return true;
-    };
-    gpu.forceNoRaytracing = takeFlag("-noRT");
-    gpu.forceNoDLSS = takeFlag("-noDLSS");
+    commandLine.Parse();
+    gpu.forceNoRaytracing = commandLine.Has("noRT");
+    gpu.forceNoDLSS = commandLine.Has("noDLSS");
+    String projectArg = String(commandLine.project);
 #ifdef SEED_DEPLOY
     if (projectArg.empty())
         projectArg = ExeDir() + "project";

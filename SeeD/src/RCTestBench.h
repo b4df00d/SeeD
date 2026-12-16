@@ -16,12 +16,12 @@
 // so they keep running with the editor hidden (F1); the chase camera is switched to follow for the
 // run, and the car goes back where it was.
 //
-// Batch mode, for scripted checks (no clicks): SEED_RC_BENCH="launch;lateral 25 1 4;slide 15" runs
+// Batch mode, for scripted checks (no clicks): -rcBench="launch;lateral 25 1 4;slide 15" runs
 // those tests once the scene is up, then exits. Each test is "name [speed km/h] [a] [b]", see
-// Defaults. SEED_RC_BENCH_OUT=<dir> receives summary.txt, the car's setup and one CSV per test;
-// SEED_RC_BENCH_SETUP=<file.rcsetup> and SEED_RC_BENCH_SET="tireGripRear=2,surfaceGrip=0.9"
+// Defaults. -rcBenchOut=<dir> receives summary.txt, the car's setup and one CSV per test;
+// -rcBenchSetup=<file.rcsetup> and -rcBenchSet="tireGripRear=2,surfaceGrip=0.9"
 // (RCBuggy fields) are applied first, in that order.
-// SEED_RC_BENCH_PICK="<car>;<car>": the Cars window's pick of each car prefab in turn, 60 frames
+// -rcBenchPick="<car>;<car>": the Cars window's pick of each car prefab in turn, 60 frames
 // apart, then exits. For timing a spawn with CPU_PROFILE (CpuProfile.h).
 
 namespace RCBench
@@ -166,7 +166,7 @@ public:
                 savedFollow = player.camera.Get<Components::FollowCamera>();
             Components::FollowCamera& f = player.camera.Get<Components::FollowCamera>();
             f.mode = Components::FollowCamera::Mode::follow;
-            if (getenv("SEED_RC_BENCH_CAM"))
+            if (commandLine.Get("rcBenchCam"))
             {
                 f.mode = Components::FollowCamera::Mode::targetOnly;   // parked at each test's start (Phase::place)
                 f.fovByDistance = false;
@@ -185,9 +185,9 @@ public:
     // From the UI thread, every frame: the clean-up that may change the world's structure.
     void UpdateUI()
     {
-        // SEED_RC_BENCH_CAM="right,up,forward": the camera rides at that offset (metres, car yaw
+        // -rcBenchCam="right,up,forward": the camera rides at that offset (metres, car yaw
         // frame) and only aims at the car (targetOnly) -- wheel close-ups for window captures.
-        if (const char* cam = running ? getenv("SEED_RC_BENCH_CAM") : nullptr)
+        if (const char* cam = running ? commandLine.Get("rcBenchCam") : nullptr)
         {
             Systems::Player& player = world.GetSystem<Systems::Player>();
             if (player.camera.IsValid() && car.IsValid())
@@ -838,10 +838,10 @@ public:
     int dumpFrames = -1;
     int visual2Frames = -1;
     int dump2Frames = -1;
-    // SEED_RC_BENCH_DUMP: what hangs under the car, and every rim instance in the world (Load visual leftovers)
+    // -rcBenchDump: what hangs under the car, and every rim instance in the world (Load visual leftovers)
     void DumpVisual(World::Entity car, const char* when)
     {
-        std::ofstream dump(getenv("SEED_RC_BENCH_DUMP"), std::ios::app);
+        std::ofstream dump(commandLine.Get("rcBenchDump"), std::ios::app);
             // direct children of the car: name, part?, how many mesh instances below
             World::EntityList all = world.Query(Components::Parent::mask);
             for (uint i = 0; i < all.size(); i++)
@@ -869,22 +869,22 @@ public:
 
     void BatchStart()
     {
-        const char* spec = getenv("SEED_RC_BENCH");
+        const char* spec = commandLine.Get("rcBench");
         if (!spec || rcTestBench.batch || rcTestBench.running) return;
         if (++batchFrames < 60) return;      // let the scene and its bodies come up
         World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
         if (!car.IsValid()) { IOs::Log("RC bench: no car"); TerminateProcess(GetCurrentProcess(), 1); }
-        if (const char* file = getenv("SEED_RC_BENCH_SETUP")) { String rep; RCSetupFile::Load(car, String(file), rep); }
-        if (getenv("SEED_RC_BENCH_DUMP")) DumpVisual(car, "before");
-        if (const char* file = getenv("SEED_RC_BENCH_VISUAL")) { String rep; RCBuggyVisual::Load(car, String(file), rep); }   // "Load visual..." (re-import)
+        if (const char* file = commandLine.Get("rcBenchSetup")) { String rep; RCSetupFile::Load(car, String(file), rep); }
+        if (commandLine.Get("rcBenchDump")) DumpVisual(car, "before");
+        if (const char* file = commandLine.Get("rcBenchVisual")) { String rep; RCBuggyVisual::Load(car, String(file), rep); }   // "Load visual..." (re-import)
         dumpCar = car; dumpFrames = 10; visual2Frames = 1800;   // the "after" dump, once the released entities are gone
-        if (const char* set = getenv("SEED_RC_BENCH_SET"))
+        if (const char* set = commandLine.Get("rcBenchSet"))
         {
             std::string text = "[RCBuggy]\n" + std::string(set);
             std::replace(text.begin(), text.end(), ',', '\n');
             std::istringstream in(text);
             String rep;
-            RCSetupFile::Apply(car, in, "SEED_RC_BENCH_SET", rep);
+            RCSetupFile::Apply(car, in, "-rcBenchSet", rep);
         }
         std::vector<RCBench::Test> tests;
         std::string all = spec;
@@ -897,16 +897,16 @@ public:
             if (RCBench::Parse(all.substr(a, b - a), t)) tests.push_back(t);
             a = b + 1;
         }
-        if (const char* out = getenv("SEED_RC_BENCH_OUT")) rcTestBench.batchOut = out;
+        if (const char* out = commandLine.Get("rcBenchOut")) rcTestBench.batchOut = out;
         rcTestBench.batch = true;
         rcTestBench.Start(car, tests);
-        if (getenv("SEED_RC_BENCH_HIDE_EDITOR")) editorState.show = false;    // a clean 3D view, for window captures
+        if (commandLine.Get("rcBenchHideEditor")) editorState.show = false;    // a clean 3D view, for window captures
     }
 
     // Batch mode and the bench's clean-up run even with the window closed or the editor hidden.
     void BatchPick()
     {
-        const char* spec = getenv("SEED_RC_BENCH_PICK");
+        const char* spec = commandLine.Get("rcBenchPick");
         if (!spec || ++pickFrames % 60)
             return;
         std::vector<std::string> names;
@@ -927,11 +927,11 @@ public:
     {
         BatchStart();
         BatchPick();
-        if (dumpFrames >= 0 && dumpFrames-- == 0 && getenv("SEED_RC_BENCH_DUMP") && dumpCar.IsValid()) DumpVisual(dumpCar, "after");
-        // SEED_RC_BENCH_VISUAL2: a second "Load visual" ~1800 frames in, while the parts move (leftover-mesh check)
+        if (dumpFrames >= 0 && dumpFrames-- == 0 && commandLine.Get("rcBenchDump") && dumpCar.IsValid()) DumpVisual(dumpCar, "after");
+        // -rcBenchVisual2: a second "Load visual" ~1800 frames in, while the parts move (leftover-mesh check)
         if (visual2Frames >= 0 && visual2Frames-- == 0 && dumpCar.IsValid())
-            if (const char* file = getenv("SEED_RC_BENCH_VISUAL2")) { if (getenv("SEED_RC_BENCH_DUMP")) DumpVisual(dumpCar, "before2"); String rep; RCBuggyVisual::Load(dumpCar, String(file), rep); dump2Frames = 120; }
-        if (dump2Frames >= 0 && dump2Frames-- == 0 && getenv("SEED_RC_BENCH_DUMP") && dumpCar.IsValid()) DumpVisual(dumpCar, "after2");
+            if (const char* file = commandLine.Get("rcBenchVisual2")) { if (commandLine.Get("rcBenchDump")) DumpVisual(dumpCar, "before2"); String rep; RCBuggyVisual::Load(dumpCar, String(file), rep); dump2Frames = 120; }
+        if (dump2Frames >= 0 && dump2Frames-- == 0 && commandLine.Get("rcBenchDump") && dumpCar.IsValid()) DumpVisual(dumpCar, "after2");
         rcTestBench.UpdateUI();
     }
 

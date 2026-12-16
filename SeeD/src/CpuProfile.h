@@ -6,7 +6,7 @@
 //   frame,name,calls,totalMs,maxMs
 // The file starts over with each run. Markers are for an investigation: put them in, measure,
 // take them out (the profile_cpu skill). In Deploy a marker is only the Tracy zone.
-// SEED_PROFILE_TASKS=1 also times every task of the frame graph, by its name (Tasks.h).
+// -profileTasks on the command line also times every task of the frame graph, by its name (Tasks.h).
 namespace CpuProfile
 {
     struct Stat { uint calls = 0; double totalMs = 0, maxMs = 0; };
