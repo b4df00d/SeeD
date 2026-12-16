@@ -75,8 +75,7 @@ void LoadMeshlet(uint drawIndex)
     StructuredBuffer<HLSL::Mesh> meshes = ResourceDescriptorHeap[commonResourcesIndices.meshesHeapIndex];
     mesh = meshes[instance.meshIndex]; // for SNORM16 position decode (aabbMin / aabbExtent)
 
-    StructuredBuffer<HLSL::Meshlet> meshlets = ResourceDescriptorHeap[commonResourcesIndices.meshletsHeapIndex];
-    meshlet = meshlets[draw.meshletIndex];
+    meshlet = GetMeshlet(mesh, draw.meshletIndex);
     meshlet.vertexCount = min(HLSL::max_vertices, meshlet.vertexCount);
     meshlet.triangleCount = min(HLSL::max_triangles, meshlet.triangleCount);
 }

@@ -3102,10 +3102,8 @@ struct Mesh : HLSL::Mesh
         bool IsValid() { return array.address != 0; }
     };
     OMM omm;
-    // where its LODs sit in the meshlet vertex / triangle pools (the meshlets point into them)
-    uint meshletVertexOffset = 0;
+    // the size of its ranges in the meshlet vertex / triangle pools (the offsets are in the entry)
     uint meshletVertexCount = 0;
-    uint meshletTriangleOffset = 0;
     uint meshletTriangleCount = 0;
 };
 
@@ -3665,7 +3663,7 @@ struct MeshStorage
         // is indexed by LOD0 triangles). Uploaded with the mesh so GetRTSurfaceData can match it.
         bool linksOMM = prepared.hasOMM && prepared.omm.IsValid() && gpu.features.raytracingTier12;
         mesh.rtHighLod = (mesh.lodCount > 1 && !linksOMM) ? 1 : 0;
-        mesh.rtPad0 = mesh.rtPad1 = mesh.rtPad2 = 0;
+        mesh.rtPad0 = 0;
 
         // one range per pool for all LODs, laid out LOD after LOD
         uint meshletCount = 0, indexCount = 0;
@@ -3679,9 +3677,11 @@ struct MeshStorage
         }
         uint meshletOffset = meshletRanges.Allocate(meshletCount);
         uint indexOffset = indexRanges.Allocate(indexCount);
-        uint meshletVertexOffset = mesh.meshletVertexOffset = meshletVertexRanges.Allocate(mesh.meshletVertexCount);
-        uint meshletTriangleOffset = mesh.meshletTriangleOffset = meshletTriangleRanges.Allocate(mesh.meshletTriangleCount);
+        mesh.meshletVertexOffset = meshletVertexRanges.Allocate(mesh.meshletVertexCount);
+        mesh.meshletTriangleOffset = meshletTriangleRanges.Allocate(mesh.meshletTriangleCount);
 
+        // the meshlets' offsets are LOD-relative in the file, mesh-relative here
+        uint meshletVertexStart = 0, meshletTriangleStart = 0;
         for (int i = 0; i < 4; i++) mesh.LODs[i] = {}; // unused LODs -> meshletCount 0 (culling fallback relies on this)
         for (uint i = 0; i < mesh.lodCount; i++)
         {
@@ -3690,16 +3690,16 @@ struct MeshStorage
             mesh.LODs[i].meshletOffset = meshletOffset;
             mesh.LODs[i].indexCount = (uint)lod.indices.size();
             mesh.LODs[i].indexOffset = indexOffset;
-            prepared.meshletVertexBase[i] = meshletVertexOffset;
-            prepared.meshletTriangleBase[i] = meshletTriangleOffset;
+            prepared.meshletVertexBase[i] = mesh.meshletVertexOffset + meshletVertexStart;
+            prepared.meshletTriangleBase[i] = mesh.meshletTriangleOffset + meshletTriangleStart;
             for (auto& meshlet : lod.meshlets)
             {
-                meshlet.triangleOffset += meshletTriangleOffset;
-                meshlet.vertexOffset += meshletVertexOffset;
+                meshlet.triangleOffset += meshletTriangleStart;
+                meshlet.vertexOffset += meshletVertexStart;
             }
             meshletOffset += (uint)lod.meshlets.size();
-            meshletVertexOffset += (uint)lod.meshlet_vertices.size();
-            meshletTriangleOffset += (uint)lod.meshlet_triangles.size();
+            meshletVertexStart += (uint)lod.meshlet_vertices.size();
+            meshletTriangleStart += (uint)lod.meshlet_triangles.size();
             indexOffset += (uint)lod.indices.size();
         }
         return mesh;

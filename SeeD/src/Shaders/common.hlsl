@@ -1255,6 +1255,17 @@ float DecodeMeshVertexHandedness(HLSL::Vertex v)
     return (int(v.packedPos.y) >> 16) >= 0 ? 1.0f : -1.0f;
 }
 
+// A meshlet of `mesh` with its offsets into the meshlet vertex / triangle pools made absolute:
+// the pools keep them relative to the mesh.
+HLSL::Meshlet GetMeshlet(HLSL::Mesh mesh, uint meshletIndex)
+{
+    StructuredBuffer<HLSL::Meshlet> meshlets = ResourceDescriptorHeap[commonResourcesIndices.meshletsHeapIndex];
+    HLSL::Meshlet meshlet = meshlets[meshletIndex];
+    meshlet.vertexOffset += mesh.meshletVertexOffset;
+    meshlet.triangleOffset += mesh.meshletTriangleOffset;
+    return meshlet;
+}
+
 // The three meshlet-local vertex indices of one meshlet triangle (uint8 triplets).
 uint3 DecodeMeshletTriangleIndices(uint triangleOffset, uint triangleIndex)
 {
@@ -1349,14 +1360,13 @@ bool LoadVisibilityTriangle(uint2 pixel, out VisibilityTriangle t)
 
     StructuredBuffer<HLSL::Instance> instances = ResourceDescriptorHeap[commonResourcesIndices.instancesHeapIndex];
     StructuredBuffer<HLSL::Mesh> meshes = ResourceDescriptorHeap[commonResourcesIndices.meshesHeapIndex];
-    StructuredBuffer<HLSL::Meshlet> meshlets = ResourceDescriptorHeap[commonResourcesIndices.meshletsHeapIndex];
     StructuredBuffer<uint> meshletVertices = ResourceDescriptorHeap[commonResourcesIndices.meshletVerticesHeapIndex];
     StructuredBuffer<HLSL::Vertex> vertices = ResourceDescriptorHeap[commonResourcesIndices.verticesHeapIndex];
     StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
 
     t.instance = instances[t.instanceIndex];
     HLSL::Mesh mesh = meshes[t.instance.meshIndex];
-    HLSL::Meshlet meshlet = meshlets[t.meshletIndex];
+    HLSL::Meshlet meshlet = GetMeshlet(mesh, t.meshletIndex);
 
     uint3 tri = DecodeMeshletTriangleIndices(meshlet.triangleOffset, t.triangleIndex);
     t.v0 = vertices[meshletVertices[meshlet.vertexOffset + tri.x] + mesh.vertexOffset];

@@ -342,8 +342,10 @@ namespace HLSL
         // without touching the instances.
         D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLAS;
         D3D12_GPU_VIRTUAL_ADDRESS rayTracingBLASLow;
-        uint rtPad1;
-        uint rtPad2;
+        // Where its LODs sit in the meshlet vertex / triangle pools. Its meshlets' offsets are
+        // relative to these (GetMeshlet), so moving them only rewrites this entry.
+        uint meshletVertexOffset;
+        uint meshletTriangleOffset;
 
         // Bounding sphere derived from the AABB (object space): xyz = center, w = radius.
         // Matches the previously stored value (center = (min+max)/2, radius = length(max-min)/2).
