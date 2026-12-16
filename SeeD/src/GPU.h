@@ -3013,6 +3013,72 @@ struct OMMData
     bool IsValid() const { return !arrayData.empty() && !descs.empty() && !indices.empty(); }
 };
 
+// Element ranges of one pool: freed ranges are reused first fit, the rest is taken at the end.
+struct RangeAllocator
+{
+    struct Range { uint offset, count; };
+    std::vector<Range> free;    // sorted by offset, never touching each other or `end`
+    uint end = 0;               // past the last element in use: what the pool must hold
+    uint used = 0;
+    uint capacity = UINT_MAX;   // a pool that cannot grow
+
+    static constexpr uint none = ~0u;
+
+    uint Allocate(uint count)
+    {
+        if (count == 0)
+            return end;
+        for (uint i = 0; i < free.size(); i++)
+        {
+            if (free[i].count < count)
+                continue;
+            uint offset = free[i].offset;
+            free[i].offset += count;
+            free[i].count -= count;
+            if (free[i].count == 0)
+                free.erase(free.begin() + i);
+            used += count;
+            return offset;
+        }
+        if (count > capacity - end)
+            return none;
+        uint offset = end;
+        end += count;
+        used += count;
+        return offset;
+    }
+
+    void Free(uint offset, uint count)
+    {
+        if (count == 0)
+            return;
+        used -= count;
+        auto at = std::lower_bound(free.begin(), free.end(), offset, [](const Range& r, uint o) { return r.offset < o; });
+        at = free.insert(at, { offset, count });
+        if (at + 1 != free.end() && at->offset + at->count == (at + 1)->offset)
+        {
+            at->count += (at + 1)->count;
+            free.erase(at + 1);
+        }
+        if (at != free.begin() && (at - 1)->offset + (at - 1)->count == at->offset)
+        {
+            (at - 1)->count += at->count;
+            at = free.erase(at) - 1;
+        }
+        if (at->offset + at->count == end)
+        {
+            end = at->offset;
+            free.erase(at);
+        }
+    }
+
+    void Clear()
+    {
+        free.clear();
+        end = used = 0;
+    }
+};
+
 // A BLAS or an OMM array: a range in one of MeshStorage's acceleration-structure pools.
 struct ASRange
 {
@@ -3035,6 +3101,11 @@ struct Mesh : HLSL::Mesh
         bool IsValid() { return array.address != 0; }
     };
     OMM omm;
+    // where its LODs sit in the meshlet vertex / triangle pools (the meshlets point into them)
+    uint meshletVertexOffset = 0;
+    uint meshletVertexCount = 0;
+    uint meshletTriangleOffset = 0;
+    uint meshletTriangleCount = 0;
 };
 
 struct MeshData
@@ -3100,35 +3171,39 @@ inline void PackMeshVertices(const std::vector<Vertex>& source, MeshData& meshDa
 struct MeshStorage
 {
 
-    uint nextMeshOffset = 0;
+    RangeAllocator meshSlots;       // meshes and meshTransforms, by storage index
     Resource meshes;
-    uint nextMeshletOffset = 0;
+    RangeAllocator meshletRanges;
     Resource meshlets;
-    uint nextMeshletVertexOffset = 0;
+    RangeAllocator meshletVertexRanges;
     Resource meshletVertices;
-    uint nextMeshletTriangleOffset = 0;
+    RangeAllocator meshletTriangleRanges;
     Resource meshletTriangles;
-    uint nextVertexOffset = 0;
+    RangeAllocator vertexRanges;
     Resource vertices;
-    uint nextIndexOffset = 0;
+    RangeAllocator indexRanges;
     Resource indices;
 
     // The CPU-side owner of every Mesh (BLAS Resources included), both regular AND override : keyed by the
-    // SAME index namespace as HLSL::Mesh.storageIndex (both come from nextMeshOffset, into the
+    // SAME index namespace as HLSL::Mesh.storageIndex (both come from meshSlots, into the
     // same `meshes` GPU buffer), so `meshes[instance.meshIndex]` resolves identically either way.
     // unordered_map (not vector): element addresses stay stable across insertions, so a Mesh& handed
     // out by AssetLibrary::Get stays valid.
     std::unordered_map<uint, Mesh> allMeshes;
     // Free list of override slots PER SOURCE mesh storageIndex: a freed slot is only safe to
     // reuse for ANOTHER override of the SAME source (identical vertexCount -> its vertex range,
-    // mesh-buffer slot, and BLAS/BLASLow buffers are already exactly sized). Regular (non-override)
-    // meshes are never freed this way -- see Off()/AssetLibrary's deferred mesh-eviction note.
+    // mesh-buffer slot, and BLAS/BLASLow buffers are already exactly sized). Freed for good with
+    // their source (Evict).
     std::unordered_map<uint, std::vector<uint>> overrideFreeListBySource;
 
     // Every BLAS and OMM array is a range in one of these: one D3D12 resource per structure made
-    // CreateResource half of a mesh's load. Linear, never freed (meshes are never evicted yet).
-    std::vector<Resource> asPools;
-    uint asPoolUsed = 0;
+    // CreateResource half of a mesh's load. A deque: a pool's ranges never move (pendingFrees).
+    struct ASPool
+    {
+        Resource resource;
+        RangeAllocator ranges;  // bytes
+    };
+    std::deque<ASPool> asPools;
     static constexpr uint asPoolSize = 64 * 1024 * 1024;
     std::mutex asPoolLock;
 
@@ -3137,15 +3212,117 @@ struct MeshStorage
         ZoneScoped;
         size = (uint)ROUND_UP(size, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
         std::lock_guard<std::mutex> guard(asPoolLock);
-        if (asPools.empty() || asPoolUsed + size > asPools.back().BufferSize())
+        for (ASPool& pool : asPools)
         {
-            asPools.emplace_back().CreateAccelerationStructure(std::max(asPoolSize, size), "ASPool");
-            asPoolUsed = 0;
+            uint offset = pool.ranges.Allocate(size);
+            if (offset != RangeAllocator::none)
+            {
+                ID3D12Resource* resource = pool.resource.GetResource();
+                return { resource, resource->GetGPUVirtualAddress() + offset, size };
+            }
         }
-        ID3D12Resource* pool = asPools.back().GetResource();
-        ASRange range{ pool, pool->GetGPUVirtualAddress() + asPoolUsed, size };
-        asPoolUsed += size;
-        return range;
+        ASPool& pool = asPools.emplace_back();
+        pool.resource.CreateAccelerationStructure(std::max(asPoolSize, size), "ASPool");
+        pool.ranges.capacity = (uint)pool.resource.BufferSize();
+        ID3D12Resource* resource = pool.resource.GetResource();
+        return { resource, resource->GetGPUVirtualAddress() + pool.ranges.Allocate(size), size };
+    }
+
+    // Ranges freed by Evict, given back once the frames in flight are done reading them.
+    struct PendingFree
+    {
+        uint frame;
+        RangeAllocator* ranges;
+        uint offset;
+        uint count;
+    };
+    std::vector<PendingFree> pendingFrees;
+
+    void FreeLater(RangeAllocator& ranges, uint offset, uint count)
+    {
+        pendingFrees.push_back({ gpu.frameNumber, &ranges, offset, count });
+    }
+
+    void FreeLater(ASRange& range)
+    {
+        if (range.address == 0)
+            return;
+        for (ASPool& pool : asPools)
+            if (pool.resource.GetResource() == range.pool)
+                FreeLater(pool.ranges, (uint)(range.address - range.pool->GetGPUVirtualAddress()), range.size);
+        range = {};
+    }
+
+    // Once a frame, at the sync point.
+    void ReleasePendingFrees()
+    {
+        std::lock_guard<std::recursive_mutex> guard(lock);
+        std::lock_guard<std::mutex> asGuard(asPoolLock);
+        for (uint i = 0; i < pendingFrees.size(); i++)
+        {
+            PendingFree& pending = pendingFrees[i];
+            if (gpu.frameNumber - pending.frame <= FRAMEBUFFERING)
+                continue;
+            pending.ranges->Free(pending.offset, pending.count);
+            pendingFrees[i] = pendingFrees.back();
+            pendingFrees.pop_back();
+            i--;
+        }
+    }
+
+    // Frees a loaded mesh: its ranges in every pool, its BLAS and OMM, and the override slots kept for
+    // it. False while an override made from it is still in use.
+    bool Evict(uint storageIndex)
+    {
+        ZoneScoped;
+        std::lock_guard<std::recursive_mutex> guard(lock);
+        auto it = allMeshes.find(storageIndex);
+        if (it == allMeshes.end())
+            return true;
+
+        std::vector<uint>& spare = overrideFreeListBySource[storageIndex];
+        uint overrides = 0;
+        for (auto& [overrideIndex, source] : overrideSourceByIndex)
+            overrides += source == storageIndex;
+        if (overrides > spare.size())
+            return false;
+        for (uint overrideIndex : spare)
+            Free(overrideIndex);
+        overrideFreeListBySource.erase(storageIndex);
+        Free(storageIndex);
+        return true;
+    }
+
+    // An override owns its slot, vertices and BLAS; the rest is its source's.
+    void Free(uint storageIndex)
+    {
+        Mesh& mesh = allMeshes[storageIndex];
+        FreeLater(meshSlots, storageIndex, 1);
+        FreeLater(vertexRanges, mesh.vertexOffset, mesh.vertexCount);
+        {
+            std::lock_guard<std::mutex> asGuard(asPoolLock);
+            FreeLater(mesh.BLAS);
+            FreeLater(mesh.BLASLow);
+            FreeLater(mesh.omm.array);
+        }
+        bool isOverride = overrideSourceByIndex.erase(storageIndex) > 0;
+        if (!isOverride)
+        {
+            uint meshletCount = 0, indexCount = 0;
+            for (uint i = 0; i < mesh.lodCount; i++)
+            {
+                meshletCount += mesh.LODs[i].meshletCount;
+                indexCount += mesh.LODs[i].indexCount;
+            }
+            FreeLater(meshletRanges, mesh.LODs[0].meshletOffset, meshletCount);
+            FreeLater(indexRanges, mesh.LODs[0].indexOffset, indexCount);
+            FreeLater(meshletVertexRanges, mesh.meshletVertexOffset, mesh.meshletVertexCount);
+            FreeLater(meshletTriangleRanges, mesh.meshletTriangleOffset, mesh.meshletTriangleCount);
+        }
+        std::lock_guard<std::mutex> rows(asBuildsLock);
+        for (uint kind = 0; kind < AS_KindCount; kind++)
+            asBuilds.erase(((uint64_t)kind << 32) | storageIndex);
+        allMeshes.erase(storageIndex);
     }
 
     Resource scratchBLAS;
@@ -3308,8 +3485,12 @@ struct MeshStorage
     {
         allMeshes.clear();
         overrideFreeListBySource.clear();
+        overrideSourceByIndex.clear();
         asPools.clear();
-        asPoolUsed = 0;
+        pendingFrees.clear();
+        RangeAllocator* pools[] = { &meshSlots, &meshletRanges, &meshletVertexRanges, &meshletTriangleRanges, &vertexRanges, &indexRanges };
+        for (RangeAllocator* ranges : pools)
+            ranges->Clear();
     }
 
     // The AS build scratch, created by the first BLAS/TLAS build: never allocated when nothing is
@@ -3426,13 +3607,13 @@ struct MeshStorage
         for (PreparedMesh* prepared : batch)
             placed.push_back(&Place(*prepared));
 
-        EnsureBufferCapacity(meshes, meshesAllocatedCount, nextMeshOffset, sizeof(HLSL::Mesh), "meshes", commandBuffer);
-        EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, nextMeshOffset, sizeof(BLASTransform), "mesh transforms", commandBuffer);
-        EnsureBufferCapacity(vertices, verticesAllocatedCount, nextVertexOffset, sizeof(VertexPacked), "vertices", commandBuffer);
-        EnsureBufferCapacity(meshlets, meshletsAllocatedCount, nextMeshletOffset, sizeof(HLSL::Meshlet), "meshlets", commandBuffer);
-        EnsureBufferCapacity(meshletVertices, meshletVerticesAllocatedCount, nextMeshletVertexOffset, sizeof(unsigned int), "meshlet vertices", commandBuffer);
-        EnsureBufferCapacity(meshletTriangles, meshletTrianglesAllocatedCount, nextMeshletTriangleOffset, sizeof(unsigned char), "meshlet triangles", commandBuffer);
-        EnsureBufferCapacity(indices, indicesAllocatedCount, nextIndexOffset, sizeof(unsigned int), "indices", commandBuffer);
+        EnsureBufferCapacity(meshes, meshesAllocatedCount, meshSlots.end, sizeof(HLSL::Mesh), "meshes", commandBuffer);
+        EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, meshSlots.end, sizeof(BLASTransform), "mesh transforms", commandBuffer);
+        EnsureBufferCapacity(vertices, verticesAllocatedCount, vertexRanges.end, sizeof(VertexPacked), "vertices", commandBuffer);
+        EnsureBufferCapacity(meshlets, meshletsAllocatedCount, meshletRanges.end, sizeof(HLSL::Meshlet), "meshlets", commandBuffer);
+        EnsureBufferCapacity(meshletVertices, meshletVerticesAllocatedCount, meshletVertexRanges.end, sizeof(unsigned int), "meshlet vertices", commandBuffer);
+        EnsureBufferCapacity(meshletTriangles, meshletTrianglesAllocatedCount, meshletTriangleRanges.end, sizeof(unsigned char), "meshlet triangles", commandBuffer);
+        EnsureBufferCapacity(indices, indicesAllocatedCount, indexRanges.end, sizeof(unsigned int), "indices", commandBuffer);
 
         for (uint i = 0; i < batch.size(); i++)
             RecordCopies(*batch[i], *placed[i], commandBuffer);
@@ -3460,15 +3641,14 @@ struct MeshStorage
     {
         ZoneScoped;
         MeshData& data = prepared.data;
-        uint storageIndex = nextMeshOffset++;
+        uint storageIndex = meshSlots.Allocate(1);
         Mesh& mesh = allMeshes[storageIndex];
         mesh.aabbMin = data.aabbMin;
         mesh.aabbExtent = data.aabbExtent;
         mesh.lodCount = (uint)min((int)data.LODs.size(), 4);
         mesh.storageIndex = storageIndex;
         mesh.vertexCount = (uint)data.vertices.size();
-        mesh.vertexOffset = nextVertexOffset;
-        nextVertexOffset += mesh.vertexCount;
+        mesh.vertexOffset = vertexRanges.Allocate(mesh.vertexCount);
 
         // High RT BLAS from LOD1 unless an OMM gets linked (same condition as LoadBLAS: the micromap
         // is indexed by LOD0 triangles). Uploaded with the mesh so GetRTSurfaceData can match it.
@@ -3476,25 +3656,40 @@ struct MeshStorage
         mesh.rtHighLod = (mesh.lodCount > 1 && !linksOMM) ? 1 : 0;
         mesh.rtPad0 = mesh.rtPad1 = mesh.rtPad2 = 0;
 
+        // one range per pool for all LODs, laid out LOD after LOD
+        uint meshletCount = 0, indexCount = 0;
+        mesh.meshletVertexCount = mesh.meshletTriangleCount = 0;
+        for (uint i = 0; i < mesh.lodCount; i++)
+        {
+            meshletCount += (uint)data.LODs[i].meshlets.size();
+            indexCount += (uint)data.LODs[i].indices.size();
+            mesh.meshletVertexCount += (uint)data.LODs[i].meshlet_vertices.size();
+            mesh.meshletTriangleCount += (uint)data.LODs[i].meshlet_triangles.size();
+        }
+        uint meshletOffset = meshletRanges.Allocate(meshletCount);
+        uint indexOffset = indexRanges.Allocate(indexCount);
+        uint meshletVertexOffset = mesh.meshletVertexOffset = meshletVertexRanges.Allocate(mesh.meshletVertexCount);
+        uint meshletTriangleOffset = mesh.meshletTriangleOffset = meshletTriangleRanges.Allocate(mesh.meshletTriangleCount);
+
         for (int i = 0; i < 4; i++) mesh.LODs[i] = {}; // unused LODs -> meshletCount 0 (culling fallback relies on this)
         for (uint i = 0; i < mesh.lodCount; i++)
         {
             auto& lod = data.LODs[i];
             mesh.LODs[i].meshletCount = (uint)lod.meshlets.size();
-            mesh.LODs[i].meshletOffset = nextMeshletOffset;
+            mesh.LODs[i].meshletOffset = meshletOffset;
             mesh.LODs[i].indexCount = (uint)lod.indices.size();
-            mesh.LODs[i].indexOffset = nextIndexOffset;
-            prepared.meshletVertexBase[i] = nextMeshletVertexOffset;
-            prepared.meshletTriangleBase[i] = nextMeshletTriangleOffset;
+            mesh.LODs[i].indexOffset = indexOffset;
+            prepared.meshletVertexBase[i] = meshletVertexOffset;
+            prepared.meshletTriangleBase[i] = meshletTriangleOffset;
             for (auto& meshlet : lod.meshlets)
             {
-                meshlet.triangleOffset += nextMeshletTriangleOffset;
-                meshlet.vertexOffset += nextMeshletVertexOffset;
+                meshlet.triangleOffset += meshletTriangleOffset;
+                meshlet.vertexOffset += meshletVertexOffset;
             }
-            nextMeshletOffset += (uint)lod.meshlets.size();
-            nextMeshletVertexOffset += (uint)lod.meshlet_vertices.size();
-            nextMeshletTriangleOffset += (uint)lod.meshlet_triangles.size();
-            nextIndexOffset += (uint)lod.indices.size();
+            meshletOffset += (uint)lod.meshlets.size();
+            meshletVertexOffset += (uint)lod.meshlet_vertices.size();
+            meshletTriangleOffset += (uint)lod.meshlet_triangles.size();
+            indexOffset += (uint)lod.indices.size();
         }
         return mesh;
     }
@@ -3778,15 +3973,12 @@ struct MeshStorage
         }
         else
         {
-            overrideIndex = nextMeshOffset;
-            nextMeshOffset += 1;
-            EnsureBufferCapacity(meshes, meshesAllocatedCount, nextMeshOffset, sizeof(HLSL::Mesh), "meshes", commandBuffer);
+            overrideIndex = meshSlots.Allocate(1);
+            EnsureBufferCapacity(meshes, meshesAllocatedCount, meshSlots.end, sizeof(HLSL::Mesh), "meshes", commandBuffer);
+            EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, meshSlots.end, sizeof(BLASTransform), "mesh transforms", commandBuffer);
 
-            EnsureBufferCapacity(meshTransforms, meshTransformsAllocatedCount, nextMeshOffset, sizeof(BLASTransform), "mesh transforms", commandBuffer);
-
-            vertexOffset = nextVertexOffset;
-            nextVertexOffset += source.vertexCount;
-            EnsureBufferCapacity(vertices, verticesAllocatedCount, nextVertexOffset, sizeof(VertexPacked), "vertices", commandBuffer);
+            vertexOffset = vertexRanges.Allocate(source.vertexCount);
+            EnsureBufferCapacity(vertices, verticesAllocatedCount, vertexRanges.end, sizeof(VertexPacked), "vertices", commandBuffer);
         }
 
         overrideSourceByIndex[overrideIndex] = source.storageIndex;
@@ -3838,8 +4030,6 @@ struct MeshStorage
         overrideFreeListBySource[sourceMeshIndex].push_back(overrideMeshIndex);
         lock.unlock();
     }
-
-    // TODO : a real release in meshStorage
 };
 
 // The loaded objects of one asset type, by storage index (AssetCatalog::Asset::storageIndex). An

@@ -833,17 +833,17 @@ public:
         HLSL::CommonResourcesIndices commonResourcesIndices;
 
         commonResourcesIndices.meshesHeapIndex = assetLibrary.meshLoader.storage.meshes.srv.offset;
-        commonResourcesIndices.meshCount = assetLibrary.meshLoader.storage.nextMeshOffset;
+        commonResourcesIndices.meshCount = assetLibrary.meshLoader.storage.meshSlots.end;
         commonResourcesIndices.meshletsHeapIndex = assetLibrary.meshLoader.storage.meshlets.srv.offset;
-        commonResourcesIndices.meshletCount = assetLibrary.meshLoader.storage.nextMeshletOffset;
+        commonResourcesIndices.meshletCount = assetLibrary.meshLoader.storage.meshletRanges.end;
         commonResourcesIndices.meshletVerticesHeapIndex = assetLibrary.meshLoader.storage.meshletVertices.srv.offset;
-        commonResourcesIndices.meshletVertexCount = assetLibrary.meshLoader.storage.nextMeshletVertexOffset;
+        commonResourcesIndices.meshletVertexCount = assetLibrary.meshLoader.storage.meshletVertexRanges.end;
         commonResourcesIndices.meshletTrianglesHeapIndex = assetLibrary.meshLoader.storage.meshletTriangles.srv.offset;
-        commonResourcesIndices.meshletTriangleCount = assetLibrary.meshLoader.storage.nextMeshletTriangleOffset;
+        commonResourcesIndices.meshletTriangleCount = assetLibrary.meshLoader.storage.meshletTriangleRanges.end;
         commonResourcesIndices.verticesHeapIndex = assetLibrary.meshLoader.storage.vertices.srv.offset;
-        commonResourcesIndices.vertexCount = assetLibrary.meshLoader.storage.nextVertexOffset;
+        commonResourcesIndices.vertexCount = assetLibrary.meshLoader.storage.vertexRanges.end;
         commonResourcesIndices.indicesHeapIndex = assetLibrary.meshLoader.storage.indices.srv.offset;
-        commonResourcesIndices.indexCount = assetLibrary.meshLoader.storage.nextIndexOffset;
+        commonResourcesIndices.indexCount = assetLibrary.meshLoader.storage.indexRanges.end;
         commonResourcesIndices.camerasHeapIndex = viewWorld.cameras->gpuData.srv.offset;
         commonResourcesIndices.cameraCount = viewWorld.cameras->Size();
         commonResourcesIndices.lightsHeapIndex = viewWorld.lights->gpuData.srv.offset;

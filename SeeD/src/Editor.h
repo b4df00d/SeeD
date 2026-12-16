@@ -1428,20 +1428,20 @@ public:
             };
 
         ImGui::SeparatorText("Buffers");
-        bar("meshes", assetLibrary.meshLoader.storage.nextMeshOffset, assetLibrary.meshLoader.storage.meshesAllocatedCount, sizeof(HLSL::Mesh));
-        bar("meshlets", assetLibrary.meshLoader.storage.nextMeshletOffset, assetLibrary.meshLoader.storage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
-        bar("meshlet vertices", assetLibrary.meshLoader.storage.nextMeshletVertexOffset, assetLibrary.meshLoader.storage.meshletVerticesAllocatedCount, sizeof(unsigned int));
-        bar("meshlet triangles", assetLibrary.meshLoader.storage.nextMeshletTriangleOffset, assetLibrary.meshLoader.storage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
-        bar("vertices", assetLibrary.meshLoader.storage.nextVertexOffset, assetLibrary.meshLoader.storage.verticesAllocatedCount, sizeof(VertexPacked));
-        bar("indices", assetLibrary.meshLoader.storage.nextIndexOffset, assetLibrary.meshLoader.storage.indicesAllocatedCount, sizeof(unsigned int));
+        bar("meshes", assetLibrary.meshLoader.storage.meshSlots.end, assetLibrary.meshLoader.storage.meshesAllocatedCount, sizeof(HLSL::Mesh));
+        bar("meshlets", assetLibrary.meshLoader.storage.meshletRanges.end, assetLibrary.meshLoader.storage.meshletsAllocatedCount, sizeof(HLSL::Meshlet));
+        bar("meshlet vertices", assetLibrary.meshLoader.storage.meshletVertexRanges.end, assetLibrary.meshLoader.storage.meshletVerticesAllocatedCount, sizeof(unsigned int));
+        bar("meshlet triangles", assetLibrary.meshLoader.storage.meshletTriangleRanges.end, assetLibrary.meshLoader.storage.meshletTrianglesAllocatedCount, sizeof(unsigned char));
+        bar("vertices", assetLibrary.meshLoader.storage.vertexRanges.end, assetLibrary.meshLoader.storage.verticesAllocatedCount, sizeof(VertexPacked));
+        bar("indices", assetLibrary.meshLoader.storage.indexRanges.end, assetLibrary.meshLoader.storage.indicesAllocatedCount, sizeof(unsigned int));
 
         double totalUsed =
-            bytes(assetLibrary.meshLoader.storage.nextMeshOffset, sizeof(HLSL::Mesh)) +
-            bytes(assetLibrary.meshLoader.storage.nextMeshletOffset, sizeof(HLSL::Meshlet)) +
-            bytes(assetLibrary.meshLoader.storage.nextMeshletVertexOffset, sizeof(unsigned int)) +
-            bytes(assetLibrary.meshLoader.storage.nextMeshletTriangleOffset, sizeof(unsigned char)) +
-            bytes(assetLibrary.meshLoader.storage.nextVertexOffset, sizeof(VertexPacked)) +
-            bytes(assetLibrary.meshLoader.storage.nextIndexOffset, sizeof(unsigned int));
+            bytes(assetLibrary.meshLoader.storage.meshSlots.end, sizeof(HLSL::Mesh)) +
+            bytes(assetLibrary.meshLoader.storage.meshletRanges.end, sizeof(HLSL::Meshlet)) +
+            bytes(assetLibrary.meshLoader.storage.meshletVertexRanges.end, sizeof(unsigned int)) +
+            bytes(assetLibrary.meshLoader.storage.meshletTriangleRanges.end, sizeof(unsigned char)) +
+            bytes(assetLibrary.meshLoader.storage.vertexRanges.end, sizeof(VertexPacked)) +
+            bytes(assetLibrary.meshLoader.storage.indexRanges.end, sizeof(unsigned int));
         double totalCap =
             bytes(assetLibrary.meshLoader.storage.meshesAllocatedCount, sizeof(HLSL::Mesh)) +
             bytes(assetLibrary.meshLoader.storage.meshletsAllocatedCount, sizeof(HLSL::Meshlet)) +

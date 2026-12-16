@@ -890,6 +890,9 @@ public:
         return it == storage.allMeshes.end() ? nullptr : &it->second;
     }
 
+    bool Evict(uint storageIndex) override { return storage.Evict(storageIndex); }
+    void EndFrame() override { storage.ReleasePendingFrees(); }
+
 
     struct MeshOriginal
     {
