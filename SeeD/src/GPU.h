@@ -3309,6 +3309,16 @@ struct MeshStorage
         if (it == allMeshes.end())
             return true;
 
+        if (!FreeOverrides(storageIndex))
+            return false;
+        Free(storageIndex);
+        return true;
+    }
+
+    // The override slots kept for this source. False, freeing nothing, while one of them is in use:
+    // they share the source's meshlets and indices.
+    bool FreeOverrides(uint storageIndex)
+    {
         std::vector<uint>& spare = overrideFreeListBySource[storageIndex];
         uint overrides = 0;
         for (auto& [overrideIndex, source] : overrideSourceByIndex)
@@ -3318,15 +3328,21 @@ struct MeshStorage
         for (uint overrideIndex : spare)
             Free(overrideIndex);
         overrideFreeListBySource.erase(storageIndex);
-        Free(storageIndex);
         return true;
     }
 
     // An override owns its slot, vertices and BLAS; the rest is its source's.
     void Free(uint storageIndex)
     {
-        Mesh& mesh = allMeshes[storageIndex];
         FreeLater(meshSlots, storageIndex, 1);
+        FreeRanges(storageIndex);
+        allMeshes.erase(storageIndex);
+    }
+
+    // Everything but the slot, which a reload keeps.
+    void FreeRanges(uint storageIndex)
+    {
+        Mesh& mesh = allMeshes[storageIndex];
         FreeLater(vertexRanges, mesh.vertexOffset, mesh.vertexCount);
         {
             std::lock_guard<std::mutex> asGuard(asPoolLock);
@@ -3351,7 +3367,25 @@ struct MeshStorage
         std::lock_guard<std::mutex> rows(asBuildsLock);
         for (uint kind = 0; kind < AS_KindCount; kind++)
             asBuilds.erase(((uint64_t)kind << 32) | storageIndex);
-        allMeshes.erase(storageIndex);
+    }
+
+    // The slot a reload goes to: the mesh's own, its old ranges freed, so the instances drawing it
+    // see the new geometry without being touched. A new slot while overrides made from it are in
+    // use (they share its ranges): the old mesh stays for them.
+    uint SlotFor(uint reloadIndex)
+    {
+        if (reloadIndex != ~0u && allMeshes.contains(reloadIndex) && FreeOverrides(reloadIndex))
+        {
+            FreeRanges(reloadIndex);
+            allMeshes[reloadIndex] = {};
+#ifdef _DEBUG
+            IOs::Log("MeshStorage: mesh {} reloaded in its slot", reloadIndex);
+#endif
+            return reloadIndex;
+        }
+        if (reloadIndex != ~0u)
+            IOs::Log("MeshStorage: mesh {} reloaded into a new slot, a terrain override still uses the old one", reloadIndex);
+        return meshSlots.Allocate(1);
     }
 
     // ---- defrag: every frame, the highest ranges of a fragmented pool move down into its holes ----
@@ -3822,6 +3856,7 @@ struct MeshStorage
         MeshData data;
         OMMData omm;
         bool hasOMM = false;
+        uint reloadIndex = ~0u;             // the slot of the mesh it replaces (re-import)
         UploadBufferPool::Buffer staging;   // retired when the mesh is destroyed, after its copies are recorded
         ~PreparedMesh() { gpu.uploadBufferPool.Retire(staging, gpu.frameNumber); }
         uint meshletVertexBase[4] = {};     // where each LOD lands in the meshlet pools (Place)
@@ -3922,7 +3957,7 @@ struct MeshStorage
     {
         ZoneScoped;
         MeshData& data = prepared.data;
-        uint storageIndex = meshSlots.Allocate(1);
+        uint storageIndex = SlotFor(prepared.reloadIndex);
         Mesh& mesh = allMeshes[storageIndex];
         mesh.aabbMin = data.aabbMin;
         mesh.aabbExtent = data.aabbExtent;

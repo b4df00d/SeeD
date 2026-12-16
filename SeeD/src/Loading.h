@@ -96,20 +96,15 @@ struct AssetCatalog
         return id;
     }
 
-    // The cache file behind `id` was rewritten (re-import): forget the resident copy so the next
-    // Get() streams the new file in. Meshes only (MeshLoader::Write): the old MeshStorage slot is
-    // leaked (no slot reclaim yet, and in-flight frames may still read it) -- acceptable for an
-    // editor re-import.
-    void DropResident(assetID id)
+    // The cache file behind `id` was rewritten (re-import): AssetLibrary reloads it, if loaded,
+    // into its own storage index (MeshStorage::SlotFor), at the next sync point.
+    void Rewritten(assetID id)
     {
-        Asset* asset = Find(id);
-        if (asset == nullptr || !asset->Resident())
-            return;
-        seedAssert(asset->type == AssetType::mesh);
-        asset->storageIndex = ~0u;
-        std::lock_guard<std::mutex> guard(aliveLock);
-        assetsAlive.erase(std::remove(assetsAlive.begin(), assetsAlive.end(), id), assetsAlive.end());
+        std::lock_guard<std::mutex> guard(rewrittenLock);
+        rewritten.push_back(id);
     }
+    std::mutex rewrittenLock;
+    std::vector<assetID> rewritten;
 
     assetID AddHardCoded(String path)
     {
@@ -882,7 +877,11 @@ public:
     {
         std::vector<MeshStorage::PreparedMesh*> meshes;
         for (Prepared* prepared : batch)
-            meshes.push_back(&((PreparedEntry*)prepared)->mesh);
+        {
+            MeshStorage::PreparedMesh& mesh = ((PreparedEntry*)prepared)->mesh;
+            mesh.reloadIndex = prepared->storageIndex;
+            meshes.push_back(&mesh);
+        }
         return storage.Commit(meshes, cb);
     }
 
@@ -1009,7 +1008,7 @@ public:
         }
 
         catalog.Add(path, name, id);
-        catalog.DropResident(id); // already streamed in this session -> reload the new geometry
+        catalog.Rewritten(id);
         return id;
     }
 
@@ -3334,6 +3333,7 @@ public:
         ZoneScoped;
         for (auto& count : loadedThisFrame)
             count = 0;
+        ReloadRewritten();
         // submitted after the frame on the graphics queue; Renderer::WaitFrame waits for it with the frame
         CommandBuffer& cb = commitCommandBuffer.Get();
         cb.Open(commitName);
@@ -3587,6 +3587,21 @@ private:
     }
 
     // Every reloadCheckSeconds: assets whose source file changed are queued again (shader hot reload).
+    void ReloadRewritten()
+    {
+        std::vector<assetID> ids;
+        {
+            std::lock_guard<std::mutex> guard(rewrittenLock);
+            ids.swap(rewritten);
+        }
+        for (assetID id : ids)
+        {
+            Asset& asset = *Find(id);
+            if (asset.Resident())
+                Queue(asset, id, 0);
+        }
+    }
+
     void CheckReloads()
     {
         auto now = std::chrono::steady_clock::now();
