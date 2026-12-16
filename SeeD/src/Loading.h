@@ -265,6 +265,8 @@ public:
     virtual bool NeedReload(uint storageIndex) { return false; }
     // End of frame: frees what only finished GPU frames used.
     virtual void EndFrame() {}
+    // At the sync point, after the commits, in the same command list: moves storage around to fill its holes.
+    virtual void Compact(CommandBuffer& cb) {}
 };
 
 class TextureLoader : public AssetLoader
@@ -892,6 +894,7 @@ public:
 
     bool Evict(uint storageIndex) override { return storage.Evict(storageIndex); }
     void EndFrame() override { storage.ReleasePendingFrees(); }
+    void Compact(CommandBuffer& cb) override { storage.Defrag(cb); }
 
 
     struct MeshOriginal
@@ -3331,7 +3334,15 @@ public:
         ZoneScoped;
         for (auto& count : loadedThisFrame)
             count = 0;
-        CommitReady();
+        // submitted after the frame on the graphics queue; Renderer::WaitFrame waits for it with the frame
+        CommandBuffer& cb = commitCommandBuffer.Get();
+        cb.Open(commitName);
+        auto committed = CommitReady(cb);
+        for (AssetLoader* loader : loaders)
+            loader->Compact(cb);
+        cb.Close();
+        cb.Execute(commitName);
+        loadingExecutor.silent_async([committed]() { committed->clear(); });
         Dispatch();
         for (AssetLoader* loader : loaders)
             loader->EndFrame();
@@ -3501,10 +3512,9 @@ private:
         }
     }
 
-    // Commits every ready asset, in chunks of one type, until commitBudgetMs is spent. Recorded in commitCommandBuffer, submitted after the frame on the graphics
-    // queue; Renderer::WaitFrame waits for it with the frame. Freeing what was committed is left to a
-    // loading worker.
-    void CommitReady()
+    // Commits every ready asset, in chunks of one type, until commitBudgetMs is spent. Returns what
+    // was committed, to be freed once the command list is submitted.
+    std::shared_ptr<std::vector<Loading>> CommitReady(CommandBuffer& cb)
     {
         ZoneScoped;
         {
@@ -3513,22 +3523,17 @@ private:
                 ready.push_back(std::move(item));
             prepared.clear();
         }
+        auto done = std::make_shared<std::vector<Loading>>();
         if (ready.empty())
-            return;
+            return done;
 
         auto start = std::chrono::steady_clock::now();
         auto spentMs = [&start]() { return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count(); };
-        CommandBuffer& cb = commitCommandBuffer.Get();
-        cb.Open(commitName);
-        auto done = std::make_shared<std::vector<Loading>>();
         {
             std::lock_guard<std::mutex> guard(commitLock);
             while (CommitChunk(cb, *done) && spentMs() < commitBudgetMs) {}
         }
-        cb.Close();
-        cb.Execute(commitName);
-
-        loadingExecutor.silent_async([done]() { done->clear(); });
+        return done;
     }
 
     // Up to commitChunk ready items of one type, in arrival order, skipping those whose GPU work isn't

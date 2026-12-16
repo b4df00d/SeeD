@@ -3213,18 +3213,32 @@ struct MeshStorage
         std::lock_guard<std::mutex> guard(asPoolLock);
         for (ASPool& pool : asPools)
         {
-            uint offset = pool.ranges.Allocate(size);
-            if (offset != RangeAllocator::none)
-            {
-                ID3D12Resource* resource = pool.resource.GetResource();
-                return { resource, resource->GetGPUVirtualAddress() + offset, size };
-            }
+            ASRange range = AllocateASIn(pool, size);
+            if (range.address != 0)
+                return range;
         }
-        ASPool& pool = asPools.emplace_back();
-        pool.resource.CreateAccelerationStructure(std::max(asPoolSize, size), "ASPool");
-        pool.ranges.capacity = (uint)pool.resource.BufferSize();
+        ASPool* pool = nullptr;
+        for (ASPool& released : asPools)
+            if (released.resource.GetResource() == nullptr)
+                pool = &released;
+        if (pool == nullptr)
+            pool = &asPools.emplace_back();
+        pool->resource.CreateAccelerationStructure(std::max(asPoolSize, size), "ASPool");
+        pool->ranges.Clear();
+        pool->ranges.capacity = (uint)pool->resource.BufferSize();
+        return AllocateASIn(*pool, size);
+    }
+
+    // An empty range when the pool is released or has no room.
+    static ASRange AllocateASIn(ASPool& pool, uint size)
+    {
         ID3D12Resource* resource = pool.resource.GetResource();
-        return { resource, resource->GetGPUVirtualAddress() + pool.ranges.Allocate(size), size };
+        if (resource == nullptr)
+            return {};
+        uint offset = pool.ranges.Allocate(size);
+        if (offset == RangeAllocator::none)
+            return {};
+        return { resource, resource->GetGPUVirtualAddress() + offset, size };
     }
 
     // Ranges freed by Evict, given back once the frames in flight are done reading them.
@@ -3266,6 +3280,22 @@ struct MeshStorage
             pendingFrees[i] = pendingFrees.back();
             pendingFrees.pop_back();
             i--;
+        }
+
+        // an emptied ray-tracing pool goes (DefragAS empties them), one is always kept
+        uint live = 0;
+        for (ASPool& pool : asPools)
+            live += pool.resource.GetResource() != nullptr;
+        for (ASPool& pool : asPools)
+        {
+            if (live <= 1 || pool.resource.GetResource() == nullptr || pool.ranges.used > 0)
+                continue;
+            pool.resource.Release(true);
+            pool.ranges.Clear();
+            live--;
+#ifdef _DEBUG
+            IOs::Log("MeshStorage: released an empty ray-tracing pool, {} left", live);
+#endif
         }
     }
 
@@ -3322,6 +3352,257 @@ struct MeshStorage
         for (uint kind = 0; kind < AS_KindCount; kind++)
             asBuilds.erase(((uint64_t)kind << 32) | storageIndex);
         allMeshes.erase(storageIndex);
+    }
+
+    // ---- defrag: every frame, the highest ranges of a fragmented pool move down into its holes ----
+
+    enum PoolKind : uint { POOL_Vertices, POOL_Meshlets, POOL_MeshletVertices, POOL_MeshletTriangles, POOL_Indices, POOL_Count };
+    struct Pool
+    {
+        RangeAllocator& ranges;
+        Resource& resource;
+        uint& allocatedCount;
+        uint initialCount;
+        uint stride;
+        const char* name;
+    };
+    Pool PoolOf(PoolKind kind)
+    {
+        switch (kind)
+        {
+        case POOL_Vertices:         return { vertexRanges, vertices, verticesAllocatedCount, vertexMaxCount, sizeof(VertexPacked), "vertices" };
+        case POOL_Meshlets:         return { meshletRanges, meshlets, meshletsAllocatedCount, meshletMaxCount, sizeof(HLSL::Meshlet), "meshlets" };
+        case POOL_MeshletVertices:  return { meshletVertexRanges, meshletVertices, meshletVerticesAllocatedCount, meshletVertexMaxCount, sizeof(unsigned int), "meshlet vertices" };
+        case POOL_MeshletTriangles: return { meshletTriangleRanges, meshletTriangles, meshletTrianglesAllocatedCount, meshletTrianglesMaxCount, sizeof(unsigned char), "meshlet triangles" };
+        default:                    return { indexRanges, indices, indicesAllocatedCount, indexMaxCount, sizeof(unsigned int), "indices" };
+        }
+    }
+
+    static constexpr uint defragBudgetBytes = 8 * 1024 * 1024;  // moved per frame, and the scratch size
+    static constexpr uint defragMinFreeBytes = 1024 * 1024;     // holes below a pool's end worth compacting
+    Resource defragScratch;     // same-buffer copies go through it: a buffer can't be source and destination
+
+    // The mesh's range in that pool. An override owns only its vertices: the rest is its source's.
+    bool RangeOf(Mesh& mesh, PoolKind kind, uint& offset, uint& count)
+    {
+        if (kind != POOL_Vertices && overrideSourceByIndex.contains(mesh.storageIndex))
+            return false;
+        offset = 0;
+        count = 0;
+        switch (kind)
+        {
+        case POOL_Vertices:         offset = mesh.vertexOffset; count = mesh.vertexCount; break;
+        case POOL_MeshletVertices:  offset = mesh.meshletVertexOffset; count = mesh.meshletVertexCount; break;
+        case POOL_MeshletTriangles: offset = mesh.meshletTriangleOffset; count = mesh.meshletTriangleCount; break;
+        case POOL_Meshlets:
+            offset = mesh.LODs[0].meshletOffset;
+            for (uint i = 0; i < mesh.lodCount; i++)
+                count += mesh.LODs[i].meshletCount;
+            break;
+        default:
+            offset = mesh.LODs[0].indexOffset;
+            for (uint i = 0; i < mesh.lodCount; i++)
+                count += mesh.LODs[i].indexCount;
+            break;
+        }
+        return count > 0;
+    }
+
+    // Points the entry at the range's new place (LODs keep their place within it).
+    static void MoveRange(Mesh& mesh, PoolKind kind, uint from, uint to)
+    {
+        switch (kind)
+        {
+        case POOL_Vertices:         mesh.vertexOffset = to; break;
+        case POOL_MeshletVertices:  mesh.meshletVertexOffset = to; break;
+        case POOL_MeshletTriangles: mesh.meshletTriangleOffset = to; break;
+        case POOL_Meshlets:
+            for (uint i = 0; i < mesh.lodCount; i++)
+                mesh.LODs[i].meshletOffset = to + (mesh.LODs[i].meshletOffset - from);
+            break;
+        default:
+            for (uint i = 0; i < mesh.lodCount; i++)
+                mesh.LODs[i].indexOffset = to + (mesh.LODs[i].indexOffset - from);
+            break;
+        }
+    }
+
+    // At the sync point, in the commit command list.
+    void Defrag(CommandBuffer& commandBuffer)
+    {
+        ZoneScoped;
+        std::lock_guard<std::recursive_mutex> guard(lock);
+        std::vector<uint> rewritten;
+        for (uint kind = 0; kind < POOL_Count; kind++)
+            DefragPool((PoolKind)kind, rewritten, commandBuffer);
+        DefragAS(rewritten, commandBuffer);
+
+        std::sort(rewritten.begin(), rewritten.end());
+        rewritten.erase(std::unique(rewritten.begin(), rewritten.end()), rewritten.end());
+        for (uint storageIndex : rewritten)
+            meshes.UploadElements(&(HLSL::Mesh&)allMeshes[storageIndex], 1, storageIndex, commandBuffer);
+        if (!rewritten.empty())
+            meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    }
+
+    void DefragPool(PoolKind kind, std::vector<uint>& rewritten, CommandBuffer& commandBuffer)
+    {
+        Pool pool = PoolOf(kind);
+        if ((pool.ranges.end - pool.ranges.used) * pool.stride >= defragMinFreeBytes)
+            MoveDown(kind, pool, rewritten, commandBuffer);
+        // shrink once compacted; growing again keeps a margin (GROWTH_FACTOR), so this doesn't flip-flop
+        uint shrunk = std::max(pool.initialCount, (uint)ceil(pool.ranges.end * GROWTH_FACTOR));
+        if (pool.ranges.end * 3 < pool.allocatedCount && shrunk < pool.allocatedCount)
+            ResizeBuffer(pool.resource, pool.allocatedCount, shrunk, pool.stride, pool.name, commandBuffer);
+    }
+
+    struct Move
+    {
+        uint storageIndex;
+        uint from;
+        uint to;
+        uint count;
+    };
+
+    // The highest ranges first, each into the lowest hole that holds it, up to defragBudgetBytes.
+    void MoveDown(PoolKind kind, Pool& pool, std::vector<uint>& rewritten, CommandBuffer& commandBuffer)
+    {
+        ZoneScoped;
+        std::vector<Move> candidates;
+        for (auto& [storageIndex, mesh] : allMeshes)
+        {
+            Move move = { storageIndex, 0, 0, 0 };
+            if (RangeOf(mesh, kind, move.from, move.count))
+                candidates.push_back(move);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const Move& a, const Move& b) { return a.from > b.from; });
+
+        std::vector<Move> moves;
+        uint bytes = 0;
+        for (Move& move : candidates)
+        {
+            uint moveBytes = (uint)ROUND_UP(move.count * pool.stride, 16);
+            if (bytes + moveBytes > defragBudgetBytes)
+                continue;
+            move.to = pool.ranges.Allocate(move.count);
+            if (move.to == RangeAllocator::none)
+                break;
+            if (move.to > move.from)
+            {
+                pool.ranges.Free(move.to, move.count);
+                break;
+            }
+            moves.push_back(move);
+            bytes += moveBytes;
+        }
+        if (moves.empty())
+            return;
+
+        if (defragScratch.GetResource() == nullptr)
+            defragScratch.CreateBuffer(defragBudgetBytes, 4, false, "DefragScratch");
+        ID3D12Resource* buffer = pool.resource.GetResource();
+        ID3D12Resource* scratch = defragScratch.GetResource();
+        pool.resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        defragScratch.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        uint at = 0;
+        for (Move& move : moves)
+        {
+            commandBuffer.cmd->CopyBufferRegion(scratch, at, buffer, (UINT64)move.from * pool.stride, (UINT64)move.count * pool.stride);
+            at += (uint)ROUND_UP(move.count * pool.stride, 16);
+        }
+        pool.resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        defragScratch.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        at = 0;
+        for (Move& move : moves)
+        {
+            commandBuffer.cmd->CopyBufferRegion(buffer, (UINT64)move.to * pool.stride, scratch, at, (UINT64)move.count * pool.stride);
+            at += (uint)ROUND_UP(move.count * pool.stride, 16);
+        }
+        pool.resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        defragScratch.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+
+        for (Move& move : moves)
+        {
+            MoveRange(allMeshes[move.storageIndex], kind, move.from, move.to);
+            rewritten.push_back(move.storageIndex);
+            if (kind != POOL_Vertices) // the overrides share their source's other ranges
+                for (auto& [overrideIndex, source] : overrideSourceByIndex)
+                    if (source == move.storageIndex)
+                    {
+                        MoveRange(allMeshes[overrideIndex], kind, move.from, move.to);
+                        rewritten.push_back(overrideIndex);
+                    }
+            FreeLater(pool.ranges, move.from, move.count);
+        }
+#ifdef _DEBUG
+        IOs::Log("MeshStorage: defrag moved {} {} ranges ({} KB)", moves.size(), pool.name, bytes / 1024);
+#endif
+    }
+
+    // The emptiest ray-tracing pool's BLAS are cloned into the other pools' holes, until it is empty
+    // and ReleasePendingFrees releases it. A pool holding an OMM array is never emptied: its BLAS
+    // point at it.
+    void DefragAS(std::vector<uint>& rewritten, CommandBuffer& commandBuffer)
+    {
+        ZoneScoped;
+        std::lock_guard<std::mutex> guard(asPoolLock);
+        std::set<ID3D12Resource*> keepers;
+        for (auto& [storageIndex, mesh] : allMeshes)
+            if (mesh.omm.array.address != 0)
+                keepers.insert(mesh.omm.array.pool);
+
+        ASPool* emptiest = nullptr;
+        uint freeBytes = 0;
+        for (ASPool& pool : asPools)
+        {
+            if (pool.resource.GetResource() == nullptr)
+                continue;
+            freeBytes += pool.ranges.capacity - pool.ranges.used;
+            if (!keepers.contains(pool.resource.GetResource()) && (emptiest == nullptr || pool.ranges.used < emptiest->ranges.used))
+                emptiest = &pool;
+        }
+        if (emptiest == nullptr || emptiest->ranges.used == 0)
+            return;
+        uint freeElsewhere = freeBytes - (emptiest->ranges.capacity - emptiest->ranges.used);
+        if (emptiest->ranges.used > freeElsewhere)
+            return;
+
+        // BLAS built by this frame's commits, earlier in this command list, are done before being cloned
+        D3D12_RESOURCE_BARRIER uav = {};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        commandBuffer.cmd->ResourceBarrier(1, &uav);
+
+        ID3D12Resource* from = emptiest->resource.GetResource();
+        uint bytes = 0;
+        uint moves = 0;
+        for (auto& [storageIndex, mesh] : allMeshes)
+        {
+            ASRange* blasses[] = { &mesh.BLAS, &mesh.BLASLow };
+            for (ASRange* blas : blasses)
+            {
+                if (blas->pool != from || bytes + blas->size > defragBudgetBytes)
+                    continue;
+                ASRange to = {};
+                for (ASPool& pool : asPools)
+                    if (&pool != emptiest && to.address == 0)
+                        to = AllocateASIn(pool, blas->size);
+                if (to.address == 0)
+                    continue;
+                commandBuffer.cmd->CopyRaytracingAccelerationStructure(to.address, blas->address, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+                bytes += blas->size;
+                moves++;
+                FreeLater(*blas);
+                *blas = to;
+                SetBLASAddresses(mesh);
+                rewritten.push_back(storageIndex);
+            }
+        }
+        if (moves == 0)
+            return;
+        commandBuffer.cmd->ResourceBarrier(1, &uav);
+#ifdef _DEBUG
+        IOs::Log("MeshStorage: defrag moved {} BLAS ({} KB)", moves, bytes / 1024);
+#endif
     }
 
     Resource scratchBLAS;
@@ -3507,38 +3788,29 @@ struct MeshStorage
         ZoneScoped;
 
         if (allocatedCount < requiredCount)
+            ResizeBuffer(resource, allocatedCount, (uint)ceil(requiredCount * GROWTH_FACTOR), elementStride, bufferName, commandBuffer);
+    }
+
+    // A new buffer of newCount elements holding the old one's first elements; the old one is
+    // released once the frames in flight are done with it.
+    void ResizeBuffer(Resource& resource, uint& allocatedCount, uint newCount, uint elementStride, const String& bufferName, CommandBuffer& commandBuffer)
+    {
+        ZoneScoped;
+        uint keptBytes = std::min(allocatedCount, newCount) * elementStride;
+        IOs::Log("Resizing {} buffer from {} to {} elements ({} MB -> {} MB)",
+                 bufferName.c_str(), allocatedCount, newCount,
+                 allocatedCount * elementStride / (1024 * 1024), newCount * elementStride / (1024 * 1024));
+
+        Resource oldResource = std::move(resource);
+        resource.CreateBuffer(newCount * elementStride, elementStride, false, bufferName);
+        if (oldResource.GetResource() != nullptr && keptBytes > 0)
         {
-            uint newCount = (uint)ceil(requiredCount * GROWTH_FACTOR);
-            uint oldByteSize = allocatedCount * elementStride;
-            uint newByteSize = newCount * elementStride;
-
-            IOs::Log("Growing {} buffer from {} to {} elements ({} MB -> {} MB)",
-                     bufferName.c_str(), allocatedCount, newCount,
-                     oldByteSize / (1024 * 1024), newByteSize / (1024 * 1024));
-
-            Resource oldResource = std::move(resource);
-
-            if (elementStride == 1)
-            {
-                resource.CreateBuffer(newCount, elementStride, false, bufferName);
-            }
-            else
-            {
-                resource.CreateBuffer(newCount * elementStride, elementStride, false, bufferName);
-            }
-
-            if (oldResource.GetResource() != nullptr && allocatedCount > 0)
-            {
-                oldResource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-
-                commandBuffer.cmd->CopyBufferRegion(resource.GetResource(), 0, oldResource.GetResource(), 0, oldByteSize);
-
-                resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-            }
-
-            allocatedCount = newCount;
+            oldResource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            commandBuffer.cmd->CopyBufferRegion(resource.GetResource(), 0, oldResource.GetResource(), 0, keptBytes);
+            resource.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         }
+        allocatedCount = newCount;
     }
 
     // One mesh read and laid out by a loading worker, waiting for Commit. The staging buffer holds,
