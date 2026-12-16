@@ -3342,7 +3342,8 @@ public:
             loader->Compact(cb);
         cb.Close();
         cb.Execute(commitName);
-        loadingExecutor.silent_async([committed]() { committed->clear(); });
+        if (committed)
+            loadingExecutor.silent_async([committed]() { committed->clear(); });
         Dispatch();
         for (AssetLoader* loader : loaders)
             loader->EndFrame();
@@ -3523,9 +3524,9 @@ private:
                 ready.push_back(std::move(item));
             prepared.clear();
         }
-        auto done = std::make_shared<std::vector<Loading>>();
         if (ready.empty())
-            return done;
+            return nullptr;
+        auto done = std::make_shared<std::vector<Loading>>();
 
         auto start = std::chrono::steady_clock::now();
         auto spentMs = [&start]() { return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count(); };

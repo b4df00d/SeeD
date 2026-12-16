@@ -3022,6 +3022,7 @@ struct RangeAllocator
     uint end = 0;               // past the last element in use: what the pool must hold
     uint used = 0;
     uint capacity = UINT_MAX;   // a pool that cannot grow
+    uint version = 0;           // changes with every Allocate and Free
 
     static constexpr uint none = ~0u;
 
@@ -3029,6 +3030,7 @@ struct RangeAllocator
     {
         if (count == 0)
             return end;
+        version++;
         for (uint i = 0; i < free.size(); i++)
         {
             if (free[i].count < count)
@@ -3053,6 +3055,7 @@ struct RangeAllocator
     {
         if (count == 0)
             return;
+        version++;
         used -= count;
         auto at = std::lower_bound(free.begin(), free.end(), offset, [](const Range& r, uint o) { return r.offset < o; });
         at = free.insert(at, { offset, count });
@@ -3077,6 +3080,7 @@ struct RangeAllocator
     {
         free.clear();
         end = used = 0;
+        version++;
     }
 };
 
@@ -3415,6 +3419,7 @@ struct MeshStorage
     static constexpr uint defragBudgetBytes = 8 * 1024 * 1024;  // moved per frame, and the scratch size
     static constexpr uint defragMinFreeBytes = 1024 * 1024;     // holes below a pool's end worth compacting
     Resource defragScratch;     // same-buffer copies go through it: a buffer can't be source and destination
+    uint stuckVersion[POOL_Count] = { ~0u, ~0u, ~0u, ~0u, ~0u }; // the pool's version when MoveDown last found nothing to move
 
     // The mesh's range in that pool. An override owns only its vertices: the rest is its source's.
     bool RangeOf(Mesh& mesh, PoolKind kind, uint& offset, uint& count)
@@ -3471,18 +3476,26 @@ struct MeshStorage
             DefragPool((PoolKind)kind, rewritten, commandBuffer);
         DefragAS(rewritten, commandBuffer);
 
+        if (rewritten.empty())
+            return;
         std::sort(rewritten.begin(), rewritten.end());
         rewritten.erase(std::unique(rewritten.begin(), rewritten.end()), rewritten.end());
-        for (uint storageIndex : rewritten)
-            meshes.UploadElements(&(HLSL::Mesh&)allMeshes[storageIndex], 1, storageIndex, commandBuffer);
-        if (!rewritten.empty())
-            meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        // the moved entries, through one staging buffer
+        const uint entrySize = sizeof(HLSL::Mesh);
+        UploadBufferPool::Buffer staging = gpu.uploadBufferPool.Acquire((uint)rewritten.size() * entrySize);
+        for (uint i = 0; i < rewritten.size(); i++)
+        {
+            memcpy(staging.mapped + i * entrySize, (HLSL::Mesh*)&allMeshes[rewritten[i]], entrySize);
+            commandBuffer.cmd->CopyBufferRegion(meshes.GetResource(), (UINT64)rewritten[i] * entrySize, staging.Get(), (UINT64)i * entrySize, entrySize);
+        }
+        gpu.uploadBufferPool.Retire(staging, gpu.frameNumber);
+        meshes.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
     }
 
     void DefragPool(PoolKind kind, std::vector<uint>& rewritten, CommandBuffer& commandBuffer)
     {
         Pool pool = PoolOf(kind);
-        if ((pool.ranges.end - pool.ranges.used) * pool.stride >= defragMinFreeBytes)
+        if ((pool.ranges.end - pool.ranges.used) * pool.stride >= defragMinFreeBytes && pool.ranges.version != stuckVersion[kind])
             MoveDown(kind, pool, rewritten, commandBuffer);
         // shrink once compacted; growing again keeps a margin (GROWTH_FACTOR), so this doesn't flip-flop
         uint shrunk = std::max(pool.initialCount, (uint)ceil(pool.ranges.end * GROWTH_FACTOR));
@@ -3530,7 +3543,10 @@ struct MeshStorage
             bytes += moveBytes;
         }
         if (moves.empty())
+        {
+            stuckVersion[kind] = pool.ranges.version; // nothing fits lower: wait for the pool to change
             return;
+        }
 
         if (defragScratch.GetResource() == nullptr)
             defragScratch.CreateBuffer(defragBudgetBytes, 4, false, "DefragScratch");
@@ -3580,6 +3596,11 @@ struct MeshStorage
     {
         ZoneScoped;
         std::lock_guard<std::mutex> guard(asPoolLock);
+        uint live = 0;
+        for (ASPool& pool : asPools)
+            live += pool.resource.GetResource() != nullptr;
+        if (live < 2)
+            return;
         std::set<ID3D12Resource*> keepers;
         for (auto& [storageIndex, mesh] : allMeshes)
             if (mesh.omm.array.address != 0)
