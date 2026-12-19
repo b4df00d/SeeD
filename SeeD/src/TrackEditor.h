@@ -30,7 +30,7 @@ namespace Components
         if (isSelected)
         {
             if (ImGui::Button("Open track editor"))
-                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackEditorWindow::Mode::draw : TrackEditorWindow::Mode::edit);
+                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackCanvas::Mode::draw : TrackCanvas::Mode::edit);
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
                 world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
@@ -79,7 +79,7 @@ namespace Components
         if (isSelected)
         {
             static float margin = 1.5f;
-            World::Entity track = trackEditorWindow.target;
+            World::Entity track = trackEditorWindow.canvas.target;
             if (!track.IsValid() || !track.Has<Track>())
             {
                 track = world.First(Track::mask | Transform::mask);

@@ -69,12 +69,12 @@ GameOptionsWindow gameOptionsWindow;
 //   Exit        quits the game (to be replaced by a main menu)
 //   Cars        opens / closes the car picker (CarPicker.h)
 //   Car setup   shows the editor with the RC Setup window (RCBuggy.h) open
-//   Track setup same with the Track Editor (Track.h), on the selected track or else the first one
+//   Track editor opens / closes the game's track editor (GameTrackEditor.h)
 //   Options     opens / closes the game options (GameOptionsWindow above)
 //   Camera      cycles the chase camera (FollowCamera on the player's camera): follow -> targetOnly
 //               (the driver's view; Systems::Player puts the camera back on the driver's spot)
 //               -> onboard (on the car's camera mount) -> follow
-// Only one of the two setup windows is open at a time: each button closes the other. Cars and Options
+// Only one of the car setup and track editor windows is open at a time: each button closes the other. Cars and Options
 // share their spot under the menu the same way.
 // The icons are drawn with ImDrawList (no icon font), so they scale with the button size.
 class GameMenu : public GameWindow
@@ -114,25 +114,20 @@ public:
         // the two setup windows share the middle of the screen: opening one closes the other
         if (IconButton("car", Icon::CarSetup, "Car setup"))
         {
-            trackEditorWindow.Close();
+            gameTrackEditor.Close();
             editorState.show = true;
             rcSetupWindow.Open();
         }
         ImGui::SameLine();
-        if (IconButton("track", Icon::TrackSetup, "Track setup"))
+        if (IconButton("track", Icon::TrackSetup, "Track editor"))
         {
-            if (!trackEditorWindow.target.IsValid() || !trackEditorWindow.target.Has<Components::Track>())
+            if (gameTrackEditor.isOpen)
+                gameTrackEditor.Close();
+            else
             {
-                World::EntityList tracks = world.Query(Components::Track::mask);
-                if (!tracks.empty())
-                {
-                    trackEditorWindow.target = tracks[0];
-                    trackEditorWindow.frameRequested = true;
-                }
+                rcSetupWindow.Close();
+                gameTrackEditor.Open();
             }
-            rcSetupWindow.Close();
-            editorState.show = true;
-            trackEditorWindow.Open();
         }
 
         ImGui::SameLine();
@@ -171,19 +166,11 @@ private:
 
     static bool IconButton(const char* id, Icon icon, const char* tooltip)
     {
-        const float size = 46.0f;
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size));
-        bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
-        ImGui::SetItemTooltip("%s", tooltip);
-
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImU32 bg = held ? IM_COL32(255, 199, 56, 180) : hovered ? IM_COL32(255, 199, 56, 115) : IM_COL32(255, 255, 255, 30);
-        dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), bg, 6.0f);
-
-        ImU32 col = ImGui::ColorConvertFloat4ToU32(GameStyle::text);
-        ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
-        float r = size * 0.3f;
+        GameStyle::Icon b = GameStyle::IconButton(id, tooltip);
+        ImDrawList* dl = b.dl;
+        ImU32 col = b.col;
+        ImVec2 c = b.c;
+        float r = b.r;
         float t = 3.0f;     // stroke
         switch (icon)
         {
@@ -289,7 +276,7 @@ private:
             break;
         }
         }
-        return clicked;
+        return b.clicked;
     }
 };
 GameMenu gameMenu;

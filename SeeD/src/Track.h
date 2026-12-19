@@ -60,6 +60,7 @@ namespace Components
         float curbHeight = 0.012f; // @drag(0.001, 0.001, 0.2) @format(%.3f m) @showIf(curbStyle==0)
         float curbExtend = 0.4f; // @drag(0.01, 0, 10) @format(%.2f m)
         float curbStripe = 0.25f; // @drag(0.005, 0.02, 2) @format(%.3f m) @showIf(curbStyle==0)
+        float curbOffset = 0.0f; // outer curb edge relative to the road edge (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==0)
         float discDiameter = 0.25f; // @drag(0.005, 0.05, 2) @format(%.3f m) @showIf(curbStyle==1)
         float discHeight = 0.018f; // @drag(0.001, 0.002, 0.2) @format(%.3f m) @showIf(curbStyle==1)
         float discTopDiameter = 0.025f; // @drag(0.001, 0.002, 0.5) @format(%.3f m) @showIf(curbStyle==1)
@@ -226,8 +227,6 @@ namespace Components
         bool handballGoals = true; // @group(Equipment)
         bool ceiling = true;                           // ceiling, beams and light fixtures @group(Ceiling and lights)
         float beamSpacing = 4.0f; // @drag(0.05, 1, 50) @format(%.2f m)
-        bool lamps = true;                             // a point light under every fixture
-        float lampPower = 300.0f;                        // watts (radiant power, Light::color.w) @drag(1, 0, 100000) @format(%.0f W)
         bool sun = false;                               // a directional light through the windows: the FIRST directional light also drives the sky
         float sunStrength = 5.0f; // @drag(0.05, 0, 1000) @format(%.2f)
         float sunElevation = 35.0f;                     // degrees @drag(0.25, 1, 89) @format(%.1f deg)
@@ -707,7 +706,7 @@ namespace TrackGen
     // A lap gate (StartLine / Checkpoint): centred on pos, across the road, driven through along dir.
     struct Gate { V2 pos, dir; float halfWidth = 0.0f; };
 
-    // A light the builder spawns as a transient child (the gym's lamps and sun).
+    // A light the builder spawns as a transient child (the gym's sun).
     struct LightSpec
     {
         V3 pos;
@@ -2502,7 +2501,8 @@ namespace TrackGen
                 signs[i] = b.curv[i] > 0 ? 1 : -1;
             }
             float cw = s.curbWidth, ch = s.curbHeight;
-            std::vector<V2> cprof = { { -cw, 0.0f }, { 0.0f, 0.0f }, { 0.0f, ch }, { -cw * 0.7f, ch } };
+            float co = s.curbOffset;
+            std::vector<V2> cprof = { { co - cw, 0.0f }, { co, 0.0f }, { co, ch }, { co - cw * 0.7f, ch } };
             int ext = (int)roundf(s.curbExtend / ds);
             float stripeLen = std::max(s.curbStripe, 0.01f);
             bool discs = s.curbStyle == curbDiscs;
@@ -2521,7 +2521,7 @@ namespace TrackGen
                 {
                     Polyline line;
                     for (int i : idxs)
-                        line.pts.push_back(b.pts[i] + b.nors[i] * (sg * (b.hws[i] - cw)));
+                        line.pts.push_back(b.pts[i] + b.nors[i] * (sg * (b.hws[i] - cw + co)));
                     b.curbLines.push_back(line);
                     if (opt.meshes)
                     {
@@ -3147,7 +3147,7 @@ namespace TrackGen
             }
         }
 
-        // ceiling, beams, light fixtures and their lamps
+        // ceiling, beams and emissive light fixtures
         if (g.ceiling)
         {
             Box(piece("Ceiling", false), -L / 2 - t, -W / 2 - t, H, L / 2 + t, W / 2 + t, H + 0.15f, gymCeiling);
@@ -3165,16 +3165,6 @@ namespace TrackGen
                     for (float yy : { -W / 4, W / 4 })
                     {
                         Box(fixtures, xm - 0.6f, yy - 0.08f, H - 0.08f, xm + 0.6f, yy + 0.08f, H, gymLight);
-                        if (g.lamps)
-                        {
-                            LightSpec l;
-                            l.type = 2;
-                            l.pos = Ground({ xm, yy }, H - 0.08f - 0.1f);
-                            l.color = { 1.0f, 0.97f, 0.90f };
-                            l.power = g.lampPower;
-                            l.size = 0.15f;
-                            b.lights.push_back(l);
-                        }
                     }
                 }
             }
@@ -3294,7 +3284,7 @@ namespace Systems
 
         // Set every frame by the track editors while the user drags or draws: no rebuild meanwhile,
         // the editors show the clicked points / their own 2D preview.
-        bool interacting = false;       // 2D track editor
+        bool interacting = false;       // 2D track editors (TrackCanvas), reset after each Update
         bool interacting3D = false;     // 3D point gizmo (TrackGizmo3D)
         // Set every frame by the 2D track editor while it is open: tracks rebuild in preview (TrackGen::Options).
         // Closing the editor rebuilds them at full resolution.
@@ -3679,6 +3669,7 @@ namespace Systems
                 g.gymId = UniqueId(g.gymId, ids);
                 Process(world, owner, true, ComponentHash(g), now);
             }
+            interacting = false;
         }
 
         // Track bounds (road edges and walls), track local XZ, from its last build.
@@ -3942,23 +3933,160 @@ namespace TrackFile
 // =================================================================================================
 //  Track editor: top-down 2D view of the selected track
 // =================================================================================================
-class TrackEditorWindow : public EditorWindow
+
+// A screen rectangle showing the track's local XZ plane from above: x to the right, z up.
+struct TrackView
+{
+    TrackGen::V2 centre = { 0.0f, 0.0f };   // track local (x, z) at the rectangle's centre
+    float scale = 25.0f;                     // pixels per metre
+    ImVec2 pos, size;
+
+    ImVec2 ToScreen(TrackGen::V2 p) const
+    {
+        return ImVec2(pos.x + size.x * 0.5f + (p.x - centre.x) * scale,
+                      pos.y + size.y * 0.5f - (p.y - centre.y) * scale);
+    }
+    TrackGen::V2 ToWorld(ImVec2 s) const
+    {
+        return { centre.x + (s.x - pos.x - size.x * 0.5f) / scale,
+                 centre.y - (s.y - pos.y - size.y * 0.5f) / scale };
+    }
+    // Fits mn..mx inside the rectangle, `margin` pixels from its edges.
+    void Frame(TrackGen::V2 mn, TrackGen::V2 mx, float margin)
+    {
+        centre = (mn + mx) * 0.5f;
+        float w = std::max(mx.x - mn.x, 2.0f), h = std::max(mx.y - mn.y, 2.0f);
+        scale = std::min((size.x - 2.0f * margin) / w, (size.y - 2.0f * margin) / h);
+        scale = TrackGen::Clamp(scale, 0.5f, 2000.0f);
+    }
+};
+
+// What the layout covers: the carpet, the road and the walls (the road may leave the carpet).
+static void TrackLayoutBounds(const Components::Track& t, const TrackGen::Build* b, TrackGen::V2& mn, TrackGen::V2& mx)
+{
+    using namespace TrackGen;
+    CarpetArea(t, mn, mx);
+    auto grow = [&](V2 p) { mn = { std::min(mn.x, p.x), std::min(mn.y, p.y) }; mx = { std::max(mx.x, p.x), std::max(mx.y, p.y) }; };
+    if (!b || !b->ok)
+        return;
+    for (size_t i = 0; i < b->pts.size(); i++)
+    {
+        grow(b->pts[i] + b->nors[i] * b->hws[i]);
+        grow(b->pts[i] - b->nors[i] * b->hws[i]);
+    }
+    for (const TrackGen::Polyline& w : b->walls)
+        for (V2 p : w.pts)
+            grow(p);
+}
+
+// What the layout drawing highlights: the canvas's hovered and selected things. Nothing for a thumbnail.
+struct TrackLayoutMarks
+{
+    bool removedWalls = false;      // draw the removed walls, dim
+    bool gateNumbers = false;
+    int wall = -1;
+    int jumps[2] = { -1, -1 };
+};
+
+// The generated layout as the 2D editor shows it: carpet strips, road, borders, walls, curbs, discs,
+// relief, start line, checkpoints and jumps.
+static void TrackDrawLayout(ImDrawList* dl, const TrackView& v, const Components::Track& t, const TrackGen::Build* b, const TrackLayoutMarks& marks = {})
+{
+    using namespace TrackGen;
+    V2 amn, amx;
+    CarpetArea(t, amn, amx);
+    dl->AddRectFilled(v.ToScreen({ amn.x, amx.y }), v.ToScreen({ amx.x, amn.y }), IM_COL32(70, 95, 140, 45));
+    uint strips = std::max(t.stripCount, 1u);
+    for (uint k = 1; k < strips; k++)
+    {
+        float y = amn.y + (amx.y - amn.y) * k / strips;
+        dl->AddLine(v.ToScreen({ amn.x, y }), v.ToScreen({ amx.x, y }), IM_COL32(60, 70, 88, 255), 1.0f);
+    }
+    dl->AddRect(v.ToScreen({ amn.x, amx.y }), v.ToScreen({ amx.x, amn.y }), IM_COL32(90, 105, 130, 255));
+    if (!b || !b->ok)
+        return;
+
+    uint n = (uint)b->pts.size();
+    uint segs = b->cyclic ? n : n - 1;
+    float edgePx = Clamp(v.scale * 0.08f, 1.0f, 2.0f);
+    for (uint i = 0; i < segs; i++)
+    {
+        uint j = (i + 1) % n;
+        V2 l0 = b->pts[i] + b->nors[i] * b->hws[i], r0 = b->pts[i] - b->nors[i] * b->hws[i];
+        V2 l1 = b->pts[j] + b->nors[j] * b->hws[j], r1 = b->pts[j] - b->nors[j] * b->hws[j];
+        dl->AddQuadFilled(v.ToScreen(l0), v.ToScreen(l1), v.ToScreen(r1), v.ToScreen(r0), IM_COL32(52, 62, 82, 255));
+    }
+    for (int side : { 1, -1 })
+        for (uint i = 0; i < segs; i++)
+        {
+            uint j = (i + 1) % n;
+            dl->AddLine(v.ToScreen(b->pts[i] + b->nors[i] * (side * b->hws[i])), v.ToScreen(b->pts[j] + b->nors[j] * (side * b->hws[j])), IM_COL32(255, 140, 15, 255), edgePx);
+        }
+    for (uint i = 0; i < segs; i++)
+        dl->AddLine(v.ToScreen(b->pts[i]), v.ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
+
+    float wallPx = std::max(1.0f, t.borderWidth * v.scale);
+    std::vector<ImVec2> sp;
+    for (uint k = 0; k < (uint)b->walls.size(); k++)
+    {
+        const TrackGen::Polyline& w = b->walls[k];
+        bool removed = k < (uint)b->wallRemoved.size() && b->wallRemoved[k];
+        if (removed && !marks.removedWalls)
+            continue;
+        ImU32 col = (int)k == marks.wall ? IM_COL32(255, 230, 80, 255) : removed ? IM_COL32(235, 235, 225, 60) : IM_COL32(235, 235, 225, 255);
+        sp.clear();
+        for (V2 p : w.pts) sp.push_back(v.ToScreen(p));
+        dl->AddPolyline(sp.data(), (int)sp.size(), col, w.closed ? ImDrawFlags_Closed : 0, wallPx);
+    }
+    for (const TrackGen::Polyline& c : b->curbLines)
+    {
+        sp.clear();
+        for (V2 p : c.pts) sp.push_back(v.ToScreen(p));
+        dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(220, 40, 30, 255), 0, std::max(1.0f, t.curbWidth * v.scale));
+    }
+    for (const V3& d : b->discs)
+        dl->AddCircle(v.ToScreen({ d.x, d.y }), d.z * v.scale, IM_COL32(255, 110, 10, 255), 16, std::min(1.5f, std::max(0.5f, d.z * v.scale)));
+    for (const V3& f : b->relief)
+        dl->AddCircle(v.ToScreen({ f.x, f.y }), fabsf(f.z) * v.scale, f.z < 0.0f ? IM_COL32(120, 80, 50, 255) : IM_COL32(200, 170, 110, 255), 12, 1.0f);
+    if (b->hasStart)
+    {
+        V2 N = Left(b->startDir);
+        dl->AddLine(v.ToScreen(b->startPos + N * b->startHalfWidth), v.ToScreen(b->startPos - N * b->startHalfWidth), IM_COL32(90, 255, 120, 255), 3.0f);
+        dl->AddLine(v.ToScreen(b->startPos), v.ToScreen(b->startPos + b->startDir * 1.0f), IM_COL32(90, 255, 120, 255), 2.0f);
+    }
+    if (marks.gateNumbers)
+        for (uint k = 0; k < (uint)b->checkpoints.size(); k++)
+        {
+            const Gate& g = b->checkpoints[k];
+            V2 N = Left(g.dir);
+            dl->AddLine(v.ToScreen(g.pos + N * g.halfWidth), v.ToScreen(g.pos - N * g.halfWidth), IM_COL32(80, 200, 255, 200), 2.0f);
+            dl->AddText(v.ToScreen(g.pos + N * (g.halfWidth + 0.2f)), IM_COL32(80, 200, 255, 255), std::format("{}", k + 1).c_str());
+        }
+    for (const JumpPreview& jp : b->jumps)
+    {
+        bool sel = (int)jp.index == marks.jumps[0] || (int)jp.index == marks.jumps[1];
+        ImU32 col = sel ? IM_COL32(255, 230, 80, 255) : IM_COL32(200, 170, 60, 255);
+        float w = sel ? 3.0f : edgePx;
+        dl->AddQuad(v.ToScreen(jp.corners[0]), v.ToScreen(jp.corners[1]), v.ToScreen(jp.corners[2]), v.ToScreen(jp.corners[3]), col, w);
+        dl->AddLine(v.ToScreen(jp.centre), v.ToScreen(jp.centre + jp.dir * 0.5f), col, w);
+    }
+}
+
+// The 2D editing canvas, shared by the editor's Track Editor window and the game's (GameTrackEditor.h):
+// the view, the edit modes, the undo, the live 2D preview. Each window owns one.
+class TrackCanvas
 {
 public:
-    TrackEditorWindow() : EditorWindow("Track Editor") {}
-
     enum class Mode { edit, draw, jumps, walls, image, ruler };
     Mode mode = Mode::edit;
+    World::Entity target = entityInvalid;
+    int selectedJump = -1;
 
     // ruler: a measuring segment in track local XZ, editor-only (not saved)
     bool rulerValid = false, rulerDragging = false;
     TrackGen::V2 rulerA, rulerB;
-    World::Entity target = entityInvalid;
-    int selectedJump = -1;
 
-    // view: track local (x, z) at the canvas centre, pixels per metre
-    TrackGen::V2 viewCenter = { 0.0f, 0.0f };
-    float scale = 25.0f;
+    TrackView view;
     bool frameRequested = true;
 
     int hoverPoint = -1, dragPoint = -1;
@@ -4026,37 +4154,56 @@ public:
     bool previewHasWalls = false;
 
     std::vector<Components::Track> undo;    // whole-component snapshots, only the shape is restored
+    std::string file;   // name of the .track last loaded or saved here; cleared by a new drawing or another track
 
-    // New > Track: asks for the carpet area first, then creates the track and starts drawing it.
-    bool newTrackRequested = false;
-    uint newStripCount = 9;
-    float newStripWidth = 2.0f;
-    float newStripLength = 30.0f;
-    void AskNewTrack()
+    // The track this canvas edits: a new one starts with a fresh view, no undo, no selection.
+    void SetTarget(World::Entity track)
     {
-        newTrackRequested = true;
-        Open();
-    }
-    void DrawNewTrackDialog();
-
-    void Edit(World::Entity track, Mode m)
-    {
+        if (track == target)
+            return;
         target = track;
-        mode = m;
+        file.clear();
         frameRequested = true;
-        Open();
-        ImGui::SetWindowFocus(name.c_str());
+        undo.clear();
+        selectedJump = -1;
+        preview = nullptr;
+        previewHash = 0;
+    }
+    // The target, if it is still a track.
+    Components::Track* TargetTrack()
+    {
+        if (!target.IsValid() || !target.Has<Components::Track>())
+        {
+            target = entityInvalid;
+            return nullptr;
+        }
+        return &target.Get<Components::Track>();
     }
 
-    bool KeyEvent() override
+    // Esc ends a drawing (the track stays open) or a point pick. Returns whether it was used.
+    bool KeyEvent()
     {
-        // Esc ends a drawing (the track stays open) or a point pick instead of deselecting / quitting the engine.
-        if (isOpen && (mode == Mode::draw || pickFirstPoint) && ios.keys.pressed[VK_ESCAPE])
+        if ((mode == Mode::draw || pickFirstPoint) && ios.keys.pressed[VK_ESCAPE])
         {
             escapeRequested = true;
             return true;
         }
         return false;
+    }
+
+    void SetMode(Components::Track& t, Mode m)
+    {
+        if (m == Mode::draw && mode != Mode::draw)
+            t.closed = false;   // drawing continues from the last point, so the loop opens
+        mode = m;
+    }
+    void NewDrawing(Components::Track& t)
+    {
+        file.clear();
+        PushUndo(t);
+        t.pointCount = 0;
+        t.closed = false;
+        mode = Mode::draw;
     }
 
     void PushUndo(const Components::Track& t)
@@ -4086,8 +4233,6 @@ public:
         undo.pop_back();
     }
 
-    // Scales the point positions by `f` around the points' bounding-box centre, so the track
-    // stays where it is. Jumps stay at their place on their segment. Road width does not scale.
     // The centre of the points' bounding box.
     static TrackGen::V2 PointsCentre(const Components::Track& t, uint count)
     {
@@ -4150,6 +4295,8 @@ public:
         frameRequested = true;
     }
 
+    // Scales the point positions by `f` around the points' bounding-box centre, so the track
+    // stays where it is. Jumps stay at their place on their segment. Road width does not scale.
     void ScalePoints(Components::Track& t, float f)
     {
         uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
@@ -4166,43 +4313,70 @@ public:
         }
     }
 
-    ImVec2 canvasPos, canvasSize;
-    ImVec2 ToScreen(TrackGen::V2 p) const
-    {
-        return ImVec2(canvasPos.x + canvasSize.x * 0.5f + (p.x - viewCenter.x) * scale,
-                      canvasPos.y + canvasSize.y * 0.5f - (p.y - viewCenter.y) * scale);
-    }
-    TrackGen::V2 ToWorld(ImVec2 s) const
-    {
-        return { viewCenter.x + (s.x - canvasPos.x - canvasSize.x * 0.5f) / scale,
-                 viewCenter.y - (s.y - canvasPos.y - canvasSize.y * 0.5f) / scale };
-    }
+    ImVec2 ToScreen(TrackGen::V2 p) const { return view.ToScreen(p); }
+    TrackGen::V2 ToWorld(ImVec2 s) const { return view.ToWorld(s); }
 
+    // The points, the carpet and the generated layout in view.
     void FrameView(const Components::Track& t)
     {
-        TrackGen::V2 mn = { TrackGen::big, TrackGen::big }, mx = { -TrackGen::big, -TrackGen::big };
-        auto grow = [&](TrackGen::V2 p) { mn = { std::min(mn.x, p.x), std::min(mn.y, p.y) }; mx = { std::max(mx.x, p.x), std::max(mx.y, p.y) }; };
+        TrackGen::V2 mn, mx;
+        TrackLayoutBounds(t, preview.get(), mn, mx);
         for (uint i = 0; i < std::min(t.pointCount, (uint)TRACK_MAX_POINTS); i++)
-            grow({ t.pointX[i], t.pointZ[i] });
-        TrackGen::V2 amn, amx;
-        TrackGen::CarpetArea(t, amn, amx);
-        grow(amn);
-        grow(amx);
-        if (mn.x > TrackGen::big * 0.5f)
         {
-            viewCenter = { 0.0f, 0.0f };
-            scale = 25.0f;
-            return;
+            mn = { std::min(mn.x, t.pointX[i]), std::min(mn.y, t.pointZ[i]) };
+            mx = { std::max(mx.x, t.pointX[i]), std::max(mx.y, t.pointZ[i]) };
         }
-        viewCenter = (mn + mx) * 0.5f;
-        float w = std::max(mx.x - mn.x, 2.0f), h = std::max(mx.y - mn.y, 2.0f);
-        scale = std::min((canvasSize.x - 40.0f) / w, (canvasSize.y - 40.0f) / h);
-        scale = TrackGen::Clamp(scale, 2.0f, 2000.0f);
+        view.Frame(mn, mx, 20.0f);
     }
+
+    // Replaces the target with a .track file; the old shape comes back with Undo.
+    bool Load(const String& path, String& report)
+    {
+        if (Components::Track* t = TargetTrack())
+            PushUndo(*t);
+        frameRequested = true;
+        bool ok = TrackFile::Load(target, false, path, report);
+        if (ok)
+            file = std::filesystem::path(path.c_str()).stem().string();
+        return ok;
+    }
+
+    // The canvas, over the rest of the window's content region.
+    void Draw(Components::Track& t);
+};
+
+class TrackEditorWindow : public EditorWindow
+{
+public:
+    TrackEditorWindow() : EditorWindow("Track Editor") {}
+
+    TrackCanvas canvas;
+
+    // New > Track: asks for the carpet area first, then creates the track and starts drawing it.
+    bool newTrackRequested = false;
+    uint newStripCount = 9;
+    float newStripWidth = 2.0f;
+    float newStripLength = 30.0f;
+    void AskNewTrack()
+    {
+        newTrackRequested = true;
+        Open();
+    }
+    void DrawNewTrackDialog();
+
+    void Edit(World::Entity track, TrackCanvas::Mode m)
+    {
+        canvas.SetTarget(track);
+        canvas.mode = m;
+        canvas.frameRequested = true;
+        Open();
+        ImGui::SetWindowFocus(name.c_str());
+    }
+
+    bool KeyEvent() override { return isOpen && canvas.KeyEvent(); }
 
     void Update() override;
     void DrawPanel(World::Entity trackEnt, Components::Track& t);
-    void DrawCanvas(World::Entity trackEnt, Components::Track& t);
 };
 TrackEditorWindow trackEditorWindow;
 
@@ -4212,8 +4386,10 @@ static void TrackFileSaveDone(bool gym, String path)
     using namespace TrackFile;
     if (path.empty() || !pending[gym].IsValid()) return;
     String error;
-    status[gym] = Save(pending[gym], gym, path, error)
-        ? String(std::format("saved {}", std::filesystem::path(path.c_str()).filename().string()).c_str()) : error;
+    bool saved = Save(pending[gym], gym, path, error);
+    status[gym] = saved ? String(std::format("saved {}", std::filesystem::path(path.c_str()).filename().string()).c_str()) : error;
+    if (saved && !gym && trackEditorWindow.canvas.target == pending[gym])
+        trackEditorWindow.canvas.file = std::filesystem::path(path.c_str()).stem().string();
     statusEntity[gym] = pending[gym];
 }
 static void TrackFileLoadDone(bool gym, String path)
@@ -4221,12 +4397,11 @@ static void TrackFileLoadDone(bool gym, String path)
     using namespace TrackFile;
     World::Entity e = pending[gym];
     if (path.empty() || !e.IsValid()) return;
-    if (!gym && trackEditorWindow.target == e && e.Has<Components::Track>())
-        trackEditorWindow.PushUndo(e.Get<Components::Track>());     // the shape comes back with Undo
-    Load(e, gym, path, status[gym]);
+    if (!gym && trackEditorWindow.canvas.target == e)
+        trackEditorWindow.canvas.Load(path, status[gym]);
+    else
+        Load(e, gym, path, status[gym]);
     statusEntity[gym] = e;
-    if (!gym)
-        trackEditorWindow.frameRequested = true;
 }
 
 void TrackFile::DrawButtons(World::Entity ent, bool gym)
@@ -4477,17 +4652,9 @@ void TrackEditorWindow::Update()
 {
     // the selected track, else the one being edited
     World::Entity sel = editorState.selectedObject;
-    if (sel.IsValid() && sel.Has<Components::Track>() && !(sel == target))
-    {
-        target = sel;
-        frameRequested = true;
-        undo.clear();
-        selectedJump = -1;
-        preview = nullptr;
-        previewHash = 0;
-    }
-    if (!target.IsValid() || !target.Has<Components::Track>())
-        target = entityInvalid;
+    if (sel.IsValid() && sel.Has<Components::Track>())
+        canvas.SetTarget(sel);
+    Components::Track* track = canvas.TargetTrack();
 
     ImGui::SetNextWindowSize(ImVec2(1100, 750), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(name.c_str(), &isOpen))
@@ -4496,15 +4663,14 @@ void TrackEditorWindow::Update()
         return;
     }
     DrawNewTrackDialog();
-    if (target == entityInvalid)
+    if (track == nullptr)
     {
         ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");
         ImGui::End();
-        world.GetSystem<Systems::TrackBuilder>().interacting = false;
         return;
     }
 
-    Components::Track& t = target.Get<Components::Track>();
+    Components::Track& t = *track;
     if (ImGui::BeginTable("trackEditor", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV))
     {
         ImGui::TableSetupColumn("panel", ImGuiTableColumnFlags_WidthFixed, 280.0f);
@@ -4512,10 +4678,10 @@ void TrackEditorWindow::Update()
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::BeginChild("panel");
-        DrawPanel(target, t);
+        DrawPanel(canvas.target, t);
         ImGui::EndChild();
         ImGui::TableSetColumnIndex(1);
-        DrawCanvas(target, t);
+        canvas.Draw(t);
         ImGui::EndTable();
     }
     ImGui::End();
@@ -4541,7 +4707,7 @@ void TrackEditorWindow::DrawNewTrackDialog()
         World::Entity track = MakeTrack(newStripCount, newStripWidth, newStripLength);
         editorState.selectedObject = track;
         editorState.dirtyHierarchy = true;
-        Edit(track, Mode::draw);
+        Edit(track, TrackCanvas::Mode::draw);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -4555,123 +4721,114 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     if (trackEnt.Has<Components::Name>())
         ImGui::Text("%s", trackEnt.Get<Components::Name>().name);
 
-    auto modeButton = [&](const char* label, Mode m)
+    auto modeButton = [&](const char* label, TrackCanvas::Mode m)
     {
-        bool active = mode == m;
+        bool active = canvas.mode == m;
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
         if (ImGui::Button(label))
-        {
-            if (m == Mode::draw && mode != Mode::draw)
-                t.closed = false;   // drawing continues from the last point, so the loop opens
-            mode = m;
-        }
+            canvas.SetMode(t, m);
         if (active) ImGui::PopStyleColor();
     };
-    modeButton("Edit", Mode::edit);
+    modeButton("Edit", TrackCanvas::Mode::edit);
     ImGui::SameLine();
-    modeButton("Draw", Mode::draw);
+    modeButton("Draw", TrackCanvas::Mode::draw);
     ImGui::SameLine();
-    modeButton("Jumps##mode", Mode::jumps);   // "Jumps" alone clashes with the Jumps collapsing header
+    modeButton("Jumps##mode", TrackCanvas::Mode::jumps);   // "Jumps" alone clashes with the Jumps collapsing header
     ImGui::SameLine();
-    modeButton("Walls", Mode::walls);
+    modeButton("Walls", TrackCanvas::Mode::walls);
     ImGui::SameLine();
-    modeButton("Image", Mode::image);
+    modeButton("Image", TrackCanvas::Mode::image);
     ImGui::SameLine();
-    modeButton("Ruler", Mode::ruler);
+    modeButton("Ruler", TrackCanvas::Mode::ruler);
     if (ImGui::Button("New drawing"))
-    {
-        PushUndo(t);
-        t.pointCount = 0;
-        t.closed = false;
-        mode = Mode::draw;
-    }
+        canvas.NewDrawing(t);
 
     bool closed = t.closed;
     if (ImGui::Checkbox("closed loop", &closed))
     {
-        PushUndo(t);
+        canvas.PushUndo(t);
         t.closed = closed;
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%u / %u points", t.pointCount, TRACK_MAX_POINTS);
 
     ImGui::BeginDisabled(!t.closed || t.pointCount < 3);
-    if (ImGui::Button(pickFirstPoint ? "Click a point... (Esc)" : "Make first point"))
+    if (ImGui::Button(canvas.pickFirstPoint ? "Click a point... (Esc)" : "Make first point"))
     {
-        pickFirstPoint = !pickFirstPoint;
-        mode = Mode::edit;
+        canvas.pickFirstPoint = !canvas.pickFirstPoint;
+        canvas.mode = TrackCanvas::Mode::edit;
     }
     ImGui::SetItemTooltip("Then click a point: the loop starts there, so the start line moves to it. Jumps keep their place.");
     ImGui::EndDisabled();
     if (!t.closed)
-        pickFirstPoint = false;
+        canvas.pickFirstPoint = false;
 
     ImGui::BeginDisabled(t.pointCount == 0);
     if (ImGui::Button("Scale -0.1"))
-        ScalePoints(t, 0.9f);
+        canvas.ScalePoints(t, 0.9f);
     ImGui::SetItemTooltip("Shrinks the point positions by 10%% around the track's centre (jumps follow, road width stays).");
     ImGui::SameLine();
     if (ImGui::Button("Scale +0.1"))
-        ScalePoints(t, 1.1f);
+        canvas.ScalePoints(t, 1.1f);
     ImGui::SetItemTooltip("Grows the point positions by 10%% around the track's centre (jumps follow, road width stays).");
     ImGui::SameLine();
     if (ImGui::Button("Centre on carpet"))
-        CentreOnCarpet(t);
+        canvas.CentreOnCarpet(t);
     ImGui::SetItemTooltip("Moves the whole track so its points are centred on the carpet strips.");
     ImGui::SameLine();
     if (ImGui::Button("Turn 180"))
-        Flip(t, -1.0f, -1.0f);
+        canvas.Flip(t, -1.0f, -1.0f);
     ImGui::SetItemTooltip("Turns the whole track half a turn around the carpet's centre (the reference image turns with it).");
     ImGui::SameLine();
     if (ImGui::Button("Mirror"))
-        Flip(t, -1.0f, 1.0f);
+        canvas.Flip(t, -1.0f, 1.0f);
     ImGui::SetItemTooltip("Mirrors the whole track left-right around the carpet's centre: left turns become right turns.\nThe reference image stays as it is.");
     ImGui::EndDisabled();
 
     if (ImGui::Button("Frame"))
-        frameRequested = true;
+        canvas.frameRequested = true;
     ImGui::SameLine();
     if (ImGui::Button("Build"))
         world.GetSystem<Systems::TrackBuilder>().RequestFullBuild(trackEnt);
     ImGui::SetItemTooltip("Builds the 3D track at full resolution, with its surface relief. While this window is open, edits rebuild a lighter preview.");
     ImGui::SameLine();
-    ImGui::BeginDisabled(undo.empty());
+    ImGui::BeginDisabled(canvas.undo.empty());
     if (ImGui::Button("Undo"))
-        PopUndo(t);
+        canvas.PopUndo(t);
     ImGui::EndDisabled();
     TrackFile::DrawButtons(trackEnt, false);
 
     ImGui::Separator();
-    if (preview && preview->ok)
+    if (canvas.preview && canvas.preview->ok)
     {
-        ImGui::Text("Length %.1f m", preview->total);
-        ImGui::Text("Min radius %.2f m", preview->minRadius);
-        if (!preview->cyclic)
+        ImGui::Text("Length %.1f m", canvas.preview->total);
+        ImGui::Text("Min radius %.2f m", canvas.preview->minRadius);
+        if (!canvas.preview->cyclic)
             ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Open track (not a loop)");
     }
-    else if (preview)
-        ImGui::TextDisabled("%s", preview->message.c_str());
+    else if (canvas.preview)
+        ImGui::TextDisabled("%s", canvas.preview->message.c_str());
     Systems::TrackBuilder::Record* rec = world.GetSystem<Systems::TrackBuilder>().Find(trackEnt);
     if (rec && rec->build && rec->build->ok)
         ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s%s", rec->pieces.size(), rec->build->milliseconds,
                             rec->builtPreview ? ", preview" : "", rec->builtHash == TrackHash(t) ? "" : " (pending)");
 
     ImGui::Separator();
-    switch (mode)
+    switch (canvas.mode)
     {
-    case Mode::draw:
+    case TrackCanvas::Mode::draw:
         ImGui::TextWrapped("LMB add a point, Ctrl snaps to 15 deg. Click the first point, Enter or RMB to close the loop. "
                            "Esc stops (the track stays open). Backspace removes the last point.");
         break;
-    case Mode::edit:
+    case TrackCanvas::Mode::edit:
         ImGui::TextWrapped("Drag a point to move it, drag a segment to insert one. RMB or Del deletes. "
                            "Shift+wheel on a point changes the road width there (%.2fx).",
-                           hoverPoint >= 0 ? t.pointWidth[hoverPoint] : 1.0f);
+                           canvas.hoverPoint >= 0 ? t.pointWidth[canvas.hoverPoint] : 1.0f);
         break;
-    case Mode::jumps:
+    case TrackCanvas::Mode::jumps:
         ImGui::TextWrapped("LMB on the track adds a jump, drag it along the track, RMB deletes.");
         break;
-    case Mode::walls:
+    case TrackCanvas::Mode::walls:
         if (t.wallMode != TrackGen::wallCells)
             ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Only shared cell walls can be removed.");
         ImGui::TextWrapped("LMB on a wall removes it, LMB on a removed (dim) wall brings it back.");
@@ -4679,24 +4836,24 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         ImGui::BeginDisabled(t.removedWallCount == 0);
         if (ImGui::Button("Restore all walls"))
         {
-            PushUndo(t);
+            canvas.PushUndo(t);
             t.removedWallCount = 0;
         }
         ImGui::EndDisabled();
         break;
-    case Mode::image:
+    case TrackCanvas::Mode::image:
         ImGui::TextWrapped("Place the reference image: LMB drag moves it, Shift+wheel scales it around the mouse, Ctrl+wheel rotates (Alt: finer).");
         break;
-    case Mode::ruler:
+    case TrackCanvas::Mode::ruler:
         ImGui::TextWrapped("LMB drag measures a distance; the ends snap to track points, Ctrl snaps to 15 deg. RMB clears it.");
-        if (rulerValid)
-            ImGui::Text("Ruler %.2f m", TrackGen::Length(rulerB - rulerA));
+        if (canvas.rulerValid)
+            ImGui::Text("Ruler %.2f m", TrackGen::Length(canvas.rulerB - canvas.rulerA));
         break;
     }
     ImGui::TextDisabled("MMB / RMB drag pans, wheel zooms, Ctrl+Z undoes.");
 
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Reference image", mode == Mode::image ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+    if (ImGui::CollapsingHeader("Reference image", canvas.mode == TrackCanvas::Mode::image ? ImGuiTreeNodeFlags_DefaultOpen : 0))
     {
         ImGui::PushID("reference");
         UIHelpers::DrawHandle(*(EntityBase*)&t.referenceImage, Components::Texture::mask);
@@ -4711,10 +4868,10 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         ImGui::SetItemTooltip("Width of the image in metres: scale it until a known distance on the photo matches the grid.");
         ImGui::DragFloat("rotation", &t.referenceRotation, 0.25f, -360.0f, 360.0f, "%.1f deg");
         ImGui::SliderFloat("opacity", &t.referenceOpacity, 0.0f, 1.0f);
-        if (ImGui::Button("Centre on track") && preview && preview->ok)
+        if (ImGui::Button("Centre on track") && canvas.preview && canvas.preview->ok)
         {
-            t.referenceX = 0.5f * (preview->areaMin.x + preview->areaMax.x);
-            t.referenceZ = 0.5f * (preview->areaMin.y + preview->areaMax.y);
+            t.referenceX = 0.5f * (canvas.preview->areaMin.x + canvas.preview->areaMax.x);
+            t.referenceZ = 0.5f * (canvas.preview->areaMin.y + canvas.preview->areaMax.y);
         }
     }
 
@@ -4725,49 +4882,49 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
             ImGui::PushID((int)j);
             char label[64];
             snprintf(label, sizeof(label), "%u %s, segment %u at %.0f%%", j, TrackGen::jumpTypeNames[std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1)], t.jumpSegment[j], t.jumpAlong[j] * 100.0f);
-            if (ImGui::Selectable(label, selectedJump == (int)j))
-                selectedJump = (int)j;
+            if (ImGui::Selectable(label, canvas.selectedJump == (int)j))
+                canvas.selectedJump = (int)j;
             ImGui::PopID();
         }
-        if (selectedJump >= 0 && selectedJump < (int)t.jumpCount)
+        if (canvas.selectedJump >= 0 && canvas.selectedJump < (int)t.jumpCount)
         {
             ImGui::Separator();
-            TrackDrawJumpParams(t, (uint)selectedJump);
+            TrackDrawJumpParams(t, (uint)canvas.selectedJump);
             if (ImGui::Button("Delete jump"))
             {
-                PushUndo(t);
-                TrackDeleteJump(t, (uint)selectedJump);
-                selectedJump = -1;
+                canvas.PushUndo(t);
+                TrackDeleteJump(t, (uint)canvas.selectedJump);
+                canvas.selectedJump = -1;
             }
         }
     }
 
-    if (preview && !preview->issues.empty() && ImGui::CollapsingHeader("Issues", ImGuiTreeNodeFlags_DefaultOpen))
+    if (canvas.preview && !canvas.preview->issues.empty() && ImGui::CollapsingHeader("Issues", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        for (uint i = 0; i < (uint)preview->issues.size() && i < 300; i++)
+        for (uint i = 0; i < (uint)canvas.preview->issues.size() && i < 300; i++)
         {
             ImGui::PushID((int)i);
-            if (ImGui::Selectable(preview->issues[i].text.c_str()))
-                viewCenter = preview->issues[i].pos;
+            if (ImGui::Selectable(canvas.preview->issues[i].text.c_str()))
+                canvas.view.centre = canvas.preview->issues[i].pos;
             ImGui::PopID();
         }
     }
 }
 
-void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
+void TrackCanvas::Draw(Components::Track& t)
 {
     using namespace TrackGen;
     ImGuiIO& io = ImGui::GetIO();
-    canvasPos = ImGui::GetCursorScreenPos();
-    canvasSize = ImGui::GetContentRegionAvail();
-    canvasSize.x = std::max(canvasSize.x, 100.0f);
-    canvasSize.y = std::max(canvasSize.y, 100.0f);
-    ImGui::InvisibleButton("canvas", canvasSize, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    view.pos = ImGui::GetCursorScreenPos();
+    view.size = ImGui::GetContentRegionAvail();
+    view.size.x = std::max(view.size.x, 100.0f);
+    view.size.y = std::max(view.size.y, 100.0f);
+    ImGui::InvisibleButton("canvas", view.size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     bool hovered = ImGui::IsItemHovered();
     bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), true);
-    dl->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), IM_COL32(28, 30, 34, 255));
+    dl->PushClipRect(view.pos, ImVec2(view.pos.x + view.size.x, view.pos.y + view.size.y), true);
+    dl->AddRectFilled(view.pos, ImVec2(view.pos.x + view.size.x, view.pos.y + view.size.y), IM_COL32(28, 30, 34, 255));
 
     V2 mouse = ToWorld(io.MousePos);
     uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
@@ -4822,7 +4979,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             previewHasWalls = wantWalls;
         }
     }
-    if (frameRequested && canvasSize.x > 100.0f)
+    if (frameRequested && view.size.x > 100.0f)
     {
         FrameView(t);
         frameRequested = false;
@@ -4843,8 +5000,8 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     // ---- grid: 1 m (or coarser when zoomed out) with a brighter line every 5
     {
         float step = 1.0f;
-        while (step * scale < 12.0f) step *= 5.0f;
-        V2 a = ToWorld(canvasPos), b = ToWorld(ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y));
+        while (step * view.scale < 12.0f) step *= 5.0f;
+        V2 a = ToWorld(view.pos), b = ToWorld(ImVec2(view.pos.x + view.size.x, view.pos.y + view.size.y));
         for (float x = floorf(a.x / step) * step; x <= b.x; x += step)
         {
             bool major = fabsf(fmodf(roundf(x / step), 5.0f)) < 0.5f;
@@ -4855,7 +5012,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             bool major = fabsf(fmodf(roundf(y / step), 5.0f)) < 0.5f;
             dl->AddLine(ToScreen({ a.x, y }), ToScreen({ b.x, y }), major ? IM_COL32(60, 64, 72, 255) : IM_COL32(42, 45, 50, 255));
         }
-        dl->AddText(ImVec2(canvasPos.x + 6, canvasPos.y + canvasSize.y - 20), IM_COL32(150, 150, 150, 255), std::format("grid {:g} m", step).c_str());
+        dl->AddText(ImVec2(view.pos.x + 6, view.pos.y + view.size.y - 20), IM_COL32(150, 150, 150, 255), std::format("grid {:g} m", step).c_str());
     }
 
     // ---- generated layout
@@ -4868,81 +5025,14 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 ArcToSegment(*b, t.jumpDistance[j], t.jumpSegment[j], t.jumpAlong[j]);
                 t.jumpDistance[j] = -1.0f;
             }
-    {
-        // the carpet strips and their seams: the track is drawn inside
-        V2 amn, amx;
-        TrackGen::CarpetArea(t, amn, amx);
-        dl->AddRectFilled(ToScreen({ amn.x, amx.y }), ToScreen({ amx.x, amn.y }), IM_COL32(70, 95, 140, 45));
-        uint strips = std::max(t.stripCount, 1u);
-        for (uint k = 1; k < strips; k++)
-        {
-            float y = amn.y + (amx.y - amn.y) * k / strips;
-            dl->AddLine(ToScreen({ amn.x, y }), ToScreen({ amx.x, y }), IM_COL32(60, 70, 88, 255), 1.0f);
-        }
-        dl->AddRect(ToScreen({ amn.x, amx.y }), ToScreen({ amx.x, amn.y }), IM_COL32(90, 105, 130, 255));
-    }
+    TrackLayoutMarks marks;
+    marks.removedWalls = mode == Mode::walls;
+    marks.gateNumbers = true;
+    marks.wall = hoverWall;
+    marks.jumps[0] = selectedJump;
+    marks.jumps[1] = hoverJump;
+    TrackDrawLayout(dl, view, t, b, marks);
     if (b && b->ok)
-    {
-        uint n = (uint)b->pts.size();
-        uint segs = b->cyclic ? n : n - 1;
-        for (uint i = 0; i < segs; i++)
-        {
-            uint j = (i + 1) % n;
-            V2 l0 = b->pts[i] + b->nors[i] * b->hws[i], r0 = b->pts[i] - b->nors[i] * b->hws[i];
-            V2 l1 = b->pts[j] + b->nors[j] * b->hws[j], r1 = b->pts[j] - b->nors[j] * b->hws[j];
-            dl->AddQuadFilled(ToScreen(l0), ToScreen(l1), ToScreen(r1), ToScreen(r0), IM_COL32(52, 62, 82, 255));
-        }
-        for (int side : { 1, -1 })
-            for (uint i = 0; i < segs; i++)
-            {
-                uint j = (i + 1) % n;
-                dl->AddLine(ToScreen(b->pts[i] + b->nors[i] * (side * b->hws[i])), ToScreen(b->pts[j] + b->nors[j] * (side * b->hws[j])), IM_COL32(255, 140, 15, 255), 2.0f);
-            }
-        for (uint i = 0; i < segs; i++)
-            dl->AddLine(ToScreen(b->pts[i]), ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
-
-        float wallPx = std::max(1.5f, t.borderWidth * scale);
-        for (uint k = 0; k < (uint)b->walls.size(); k++)
-        {
-            const TrackGen::Polyline& w = b->walls[k];
-            bool removed = k < (uint)b->wallRemoved.size() && b->wallRemoved[k];
-            if (removed && mode != Mode::walls)
-                continue;
-            ImU32 col = (int)k == hoverWall ? IM_COL32(255, 230, 80, 255) : removed ? IM_COL32(235, 235, 225, 60) : IM_COL32(235, 235, 225, 255);
-            std::vector<ImVec2> sp;
-            for (V2 p : w.pts) sp.push_back(ToScreen(p));
-            dl->AddPolyline(sp.data(), (int)sp.size(), col, w.closed ? ImDrawFlags_Closed : 0, wallPx);
-        }
-        for (const TrackGen::Polyline& c : b->curbLines)
-        {
-            std::vector<ImVec2> sp;
-            for (V2 p : c.pts) sp.push_back(ToScreen(p));
-            dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(220, 40, 30, 255), 0, std::max(2.0f, t.curbWidth * scale));
-        }
-        for (const V3& d : b->discs)
-            dl->AddCircle(ToScreen({ d.x, d.y }), d.z * scale, IM_COL32(255, 110, 10, 255), 16, 1.5f);
-        for (const V3& f : b->relief)
-            dl->AddCircle(ToScreen({ f.x, f.y }), fabsf(f.z) * scale, f.z < 0.0f ? IM_COL32(120, 80, 50, 255) : IM_COL32(200, 170, 110, 255), 12, 1.0f);
-        if (b->hasStart)
-        {
-            V2 N = Left(b->startDir);
-            dl->AddLine(ToScreen(b->startPos + N * b->startHalfWidth), ToScreen(b->startPos - N * b->startHalfWidth), IM_COL32(90, 255, 120, 255), 3.0f);
-            dl->AddLine(ToScreen(b->startPos), ToScreen(b->startPos + b->startDir * 1.0f), IM_COL32(90, 255, 120, 255), 2.0f);
-        }
-        for (uint k = 0; k < (uint)b->checkpoints.size(); k++)
-        {
-            const Gate& g = b->checkpoints[k];
-            V2 N = Left(g.dir);
-            dl->AddLine(ToScreen(g.pos + N * g.halfWidth), ToScreen(g.pos - N * g.halfWidth), IM_COL32(80, 200, 255, 200), 2.0f);
-            dl->AddText(ToScreen(g.pos + N * (g.halfWidth + 0.2f)), IM_COL32(80, 200, 255, 255), std::format("{}", k + 1).c_str());
-        }
-        for (const JumpPreview& jp : b->jumps)
-        {
-            bool sel = (int)jp.index == selectedJump || (int)jp.index == hoverJump;
-            ImU32 col = sel ? IM_COL32(255, 230, 80, 255) : IM_COL32(200, 170, 60, 255);
-            dl->AddQuad(ToScreen(jp.corners[0]), ToScreen(jp.corners[1]), ToScreen(jp.corners[2]), ToScreen(jp.corners[3]), col, sel ? 3.0f : 2.0f);
-            dl->AddLine(ToScreen(jp.centre), ToScreen(jp.centre + jp.dir * 0.5f), col, 2.0f);
-        }
         for (const Issue& is : b->issues)
         {
             ImVec2 sp = ToScreen(is.pos);
@@ -4950,7 +5040,6 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             if (hovered && fabsf(io.MousePos.x - sp.x) < 10 && fabsf(io.MousePos.y - sp.y) < 10)
                 ImGui::SetTooltip("%s", is.text.c_str());
         }
-    }
 
     // ---- clicked polygon (the closing segment only once the loop is closed)
     for (uint i = 0; i + 1 < count; i++)
@@ -4968,7 +5057,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (hovered && !panning)
     {
         if (mode == Mode::walls && b)
-            hoverWall = TrackGen::NearestWall(b->walls, mouse, 8.0f / scale);
+            hoverWall = TrackGen::NearestWall(b->walls, mouse, 8.0f / view.scale);
         float bestD = 81.0f;
         for (uint i = 0; i < count; i++)
         {
@@ -4988,7 +5077,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 if (L2 < 1e-12f) continue;
                 float u = Clamp(Dot(mouse - a, d) / L2, 0.05f, 0.95f);
                 V2 q = a + d * u;
-                float px = Length(q - mouse) * scale;
+                float px = Length(q - mouse) * view.scale;
                 if (px < bestS) { bestS = px; hoverSegment = (int)i; hoverSegmentPoint = q; }
             }
         }
@@ -4999,7 +5088,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 bool in = true;
                 for (int k = 0; k < 4; k++)
                     if (Cross(jp.corners[(k + 1) % 4] - jp.corners[k], mouse - jp.corners[k]) < 0.0f) { in = false; break; }
-                if (in || Length(jp.centre - mouse) * scale < 10.0f)
+                if (in || Length(jp.centre - mouse) * view.scale < 10.0f)
                     hoverJump = (int)jp.index;
             }
     }
@@ -5048,9 +5137,9 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (hovered && io.MouseWheel != 0.0f && !(io.KeyShift && hoverPoint >= 0) && !(mode == Mode::image && (io.KeyShift || io.KeyCtrl)))
     {
         V2 before = mouse;
-        scale = Clamp(scale * powf(1.15f, io.MouseWheel), 2.0f, 2000.0f);
+        view.scale = Clamp(view.scale * powf(1.15f, io.MouseWheel), 2.0f, 2000.0f);
         V2 after = ToWorld(io.MousePos);
-        viewCenter = viewCenter + (before - after);
+        view.centre = view.centre + (before - after);
     }
     bool rmbDragged = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f);
     if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || (rmbDragged && !panning && ImGui::IsMouseDown(ImGuiMouseButton_Right))))
@@ -5058,7 +5147,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (panning)
     {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) || ImGui::IsMouseDown(ImGuiMouseButton_Right))
-            viewCenter = viewCenter + V2{ -io.MouseDelta.x / scale, io.MouseDelta.y / scale };
+            view.centre = view.centre + V2{ -io.MouseDelta.x / view.scale, io.MouseDelta.y / view.scale };
         else
             panning = false;
     }
@@ -5286,7 +5375,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             else
             {
                 rulerDragging = false;
-                if (Length(rulerB - rulerA) * scale < 2.0f)
+                if (Length(rulerB - rulerA) * view.scale < 2.0f)
                     rulerValid = false;   // a plain click clears it
             }
         }
@@ -5300,7 +5389,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
     if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z))
         PopUndo(t);
 
-    world.GetSystem<Systems::TrackBuilder>().interacting = dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+    world.GetSystem<Systems::TrackBuilder>().interacting |= dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
     world.GetSystem<Systems::TrackBuilder>().previewRequested = true;
 
     dl->PopClipRect();
@@ -5448,13 +5537,13 @@ struct TrackGizmo3D
             {
                 if (hoverPoint >= 0)
                 {
-                    trackEditorWindow.PushUndo(t);
+                    trackEditorWindow.canvas.PushUndo(t);
                     dragPoint = hoverPoint;
                     dragTrack = ent;
                 }
                 else if (hoverSegment >= 0 && count < TRACK_MAX_POINTS)
                 {
-                    trackEditorWindow.PushUndo(t);
+                    trackEditorWindow.canvas.PushUndo(t);
                     uint at = (uint)hoverSegment + 1;
                     TrackInsertPoint(t, at, hoverSegmentPoint, 0.5f * (t.pointWidth[hoverSegment] + t.pointWidth[(hoverSegment + 1) % count]));
                     dragPoint = (int)at;
@@ -5463,7 +5552,7 @@ struct TrackGizmo3D
             }
             else if (hoverPoint >= 0 && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Delete)))
             {
-                trackEditorWindow.PushUndo(t);
+                trackEditorWindow.canvas.PushUndo(t);
                 TrackDeletePoint(t, (uint)hoverPoint);
                 hoverPoint = -1;
             }
@@ -5560,7 +5649,7 @@ static World::Entity MakeGym()
         auto& metal = mats[TrackGen::gymMetal].Get();
         metal.baseMetalness = 1.0f;
         auto& light = mats[TrackGen::gymLight].Get();
-        light.emissionLuminance = 2000.0f;
+        light.emissionLuminance = 50000.0f;
         light.emissionColor = float3(1.0f, 0.97f, 0.90f);
     }
 

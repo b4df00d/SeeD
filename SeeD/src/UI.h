@@ -162,6 +162,22 @@ namespace GameStyle
         else
             ImGui::SetWindowFontScale(1.0f);
     }
+
+    // A square button; the caller draws its icon with ImDrawList around c, about r in radius, in col.
+    // Icons drawn that way (no icon font) scale with the button. Dimmed inside ImGui::BeginDisabled.
+    struct Icon { bool clicked; ImDrawList* dl; ImVec2 c; float r; ImU32 col; };
+    static Icon IconButton(const char* id, const char* tooltip, bool selected = false, float size = 46.0f)
+    {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size));
+        bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled), held = ImGui::IsItemActive();
+        ImGui::SetItemTooltip("%s", tooltip);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec4 bg = held ? ImVec4(1.0f, 0.78f, 0.22f, 0.7f) : selected ? ImVec4(1.0f, 0.78f, 0.22f, 0.55f)
+                  : hovered ? ImVec4(1.0f, 0.78f, 0.22f, 0.45f) : ImVec4(1.0f, 1.0f, 1.0f, 0.12f);
+        dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(bg), 6.0f);
+        return { clicked, dl, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.3f, ImGui::GetColorU32(text) };
+    }
 }
 
 // In-game UI (HUD), as opposed to EditorWindow tools: own list, own update loop, own style. Not in
@@ -174,6 +190,8 @@ class GameWindow
 public:
     virtual ~GameWindow() = default;
     virtual void Update() = 0;
+    // Like EditorWindow::KeyEvent: true when the window used the key (Esc then does not quit).
+    virtual bool KeyEvent() { return false; }
 
     // ImGui flags every game window should carry: no docking into the editor dockspace, no
     // imgui.ini entry, never brought in front of the editor windows.

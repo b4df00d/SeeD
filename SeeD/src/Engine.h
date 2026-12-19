@@ -43,6 +43,7 @@ public:
         GameWindow::Register(&gameMenu);
         GameWindow::Register(&carPicker);
         GameWindow::Register(&gameOptionsWindow);
+        GameWindow::Register(&gameTrackEditor);
         aiDriver.On();
         // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer). Before
         // the systems that hook into it (TrackBuilder's carpet shape, RC buggy).
@@ -189,6 +190,11 @@ public:
         for (auto& window : EditorWindow::guiWindows)
         {
             if (window->isOpen && window->KeyEvent()) { consumed = true; break; }
+        }
+        for (GameWindow* window : GameWindow::gameWindows)
+        {
+            if (consumed || !engineState.playing) break;
+            consumed = window->KeyEvent();
         }
 
         if (!consumed && ios.keys.pressed[VK_ESCAPE])

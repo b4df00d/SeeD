@@ -131,6 +131,9 @@
     <ClInclude Include="src\GameMenu.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\GameTrackEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\GameOptions.h">
       <Filter>Source Files</Filter>
     </ClInclude>
