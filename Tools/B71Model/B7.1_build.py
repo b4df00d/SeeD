@@ -108,9 +108,9 @@ ALIGNED = {
     "rearLowerInner": ((16.8763, 29.8397, -145.4824), "[ALIGN] dragged in RV_p24, RC_p15 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
     "rearLowerOuter": ((92.5798, 34.8675, -126.4964), "[ALIGN] dragged in RV_p24 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
     "rearShockBottom": ((68.9932, 23.2034, -99.1892), "[ALIGN] dragged in RC_p15, ISO_p19, REAR3Q_p19 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
-    "rearShockTop": ((41.8186, 93.7901, -100.5203), "[ALIGN] dragged in RC_p15, ISO_p19, RV_p24, TV_p19, REAR3Q_p19 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
+    "rearShockTop": ((30.5, 93.7901, -100.5203), "measured on the car (user, 2026-12-18): shock studs 61 mm apart -> |x| 30.5, as [RV] p.24 draws tower hole 2 (30.4); the [ALIGN] drag to 41.8 was wrong (y, z kept)"),
     "rearUpperInner": ((18.5639, 57.4000, -136.1347), "[ALIGN] dragged in RC_p15 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
-    "rearUpperOuter": ((88.4843, 71.9831, -125.2276), "[ALIGN] dragged in RC_p15, REAR3Q_p19, ISO_p20b, ISO_p20a, RV_p24, ISO_p19, TV_p19 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
+    "rearUpperOuter": ((87.8, 64.7, -125.2276), "[RV] p.24 camber ball 29.8 mm over the outer pin, 4.8 mm inboard of it; the measured car reads 29.7 (user approved 2026-12-18; the [ALIGN] value y 72.0 was 7.3 mm high; z kept)"),
     "rearWheelCenter": ((97.1302, 45.6325, -124.8738), "[ALIGN] dragged in RV_p24 (alignment tool rev 610; RC_p15 re-scaled, RV_p24 centre fixed)"),
 }
 for _k, (_v, _n) in ALIGNED.items():
@@ -546,15 +546,22 @@ class Part:
         return self._tag(faces, mat, True)
 
     def mesh(self, verts, faces, mat):
-        """Imported triangles / polygons as they are (B5 wheels)."""
-        vs = [self.bm.verts.new(v) for v in verts]
-        out = []
-        for f in faces:
-            try:
-                out.append(self.bm.faces.new([vs[i] for i in f]))
-            except ValueError:
-                pass
-        return self._tag(out, mat, True)
+        """Imported triangles / polygons as they are (B5 wheels, B5 CAD parts): they join the part after its bevel and
+        booleans, keeping their own edges."""
+        if not hasattr(self, "raw"):
+            self.raw = []
+        self.raw.append((list(verts), list(faces), mat))
+
+    def hw(self, key, o, z, x, mat, keep=None):
+        """A B5 CAD hardware part (HW) at origin o, its axis along z, its cross axis toward x. keep(local z) -> bool
+        drops the faces hidden inside what it plugs into (threads)."""
+        L, F = HW[key]
+        z = z.normalized()
+        x = (x - z * x.dot(z)).normalized()
+        y = z.cross(x)
+        if keep:
+            F = [f for f in F if any(keep(L[i][2]) for i in f)]
+        self.mesh([o + x * a + y * b + z * c for a, b, c in L], F, mat)
 
     def bar(self, p0, p1, up, w, h, mat):
         """Rectangular bar p0 -> p1, w wide (perpendicular to up), h tall (along up)."""
@@ -598,7 +605,15 @@ class Part:
         return self._tag(faces, mat, True)
 
     # a turnbuckle link between two ball centres: moulded ball cups and a steel turnbuckle with wrench flats
-    def link(self, a, b, cup=22.4, head=4.6, neck=3.4, rod=1.75):
+    def link(self, a, b, cup=22.4, head=4.6, neck=3.4, rod=1.75, up=None):
+        if HW and cup > 15.0:                                    # 45th pass: B5 CAD rod ends 91453 + turnbuckle 6263
+            n = (b - a).normalized()
+            up = up or Vector((0, 1, 0))
+            self.hw("91453", a, n, up, "plastic")
+            self.hw("91453", b, -n, up, "plastic")
+            gap = (b - a).length - 2 * HW_EYE_TO_SHANK
+            self.hw("6263", (a + b) / 2, n, up, "steel", keep=lambda c: abs(c) < gap / 2 + 1.0)
+            return gap
         d = b - a
         L = d.length
         n = d / L
@@ -619,6 +634,10 @@ class Part:
         heavy-duty ballstud's head (91048 / 91049, [FV] p.24 camber stud): neck r 1.3, flange r 2.7 ending `flange`
         mm under the ball."""
         t = toward.normalized()
+        if HW:                                                   # 45th pass: B5 CAD ballstuds, thread clipped at `length`
+            side = t.cross(Vector((0, 1, 0)) if abs(t.y) < 0.9 else Vector((1, 0, 0)))
+            self.hw("91049" if flange else "91047", ball, t, side, "steel", keep=lambda c: c < length)
+            return
         self.sphere(ball, 2.9, "steel", 16, 8)
         if flange:
             self.lathe(ball, t, [(0, 1.5), (1.3, 2.4), (1.3, flange - 1.1), (2.7, flange - 1.1), (2.7, flange), (1.5, flange),
@@ -716,6 +735,18 @@ def emit(part, parent=None, collection=None, bevel=0.35):
             bpy.data.meshes.remove(cm)
     bm = bmesh.new()
     bm.from_mesh(ob.data)
+    for verts, faces, mat in getattr(part, "raw", []):
+        mats = [m.name for m in ob.data.materials]
+        if get_mat(mat).name not in mats:
+            ob.data.materials.append(get_mat(mat))
+            mats.append(get_mat(mat).name)
+        mi = mats.index(get_mat(mat).name)
+        vs = [bm.verts.new(v) for v in verts]
+        for f in faces:
+            try:
+                bm.faces.new([vs[i] for i in f]).material_index = mi
+            except ValueError:
+                pass
     bmesh.ops.transform(bm, matrix=CONV, verts=bm.verts)
     clean_bm(bm, WELD_MM * 0.001)                       # metres now; CONV mirrors (det < 0), so this also re-orients
     for f in bm.faces:
@@ -740,6 +771,21 @@ for ob in list(bpy.data.objects):
 B5_FBX = os.path.join(os.path.dirname(os.path.abspath(sys.argv[sys.argv.index("--python") + 1])), "B5WithShocks.fbx")
 B5_WHEELS = {}      # "Front Right" -> {"centre": Vector mm, "radius", "width", "meshes": [(mat, verts, faces)]}
 B5_WING = {}        # "wing" / "mount" -> [(verts (build frame mm), faces)]
+# 40th pass (user: "take some B5 parts that would match the B7 and adapt them, starting with the arms"): the B5's
+# moulded lower arms with their own hinge pins, per side (Blender +x is the car's left)
+B5_ARM_NAMES = {("rear", "Right"): ("Mirror91412(RH)", "91394(Rear, Inner) [X-]", "91394(Rear, Outer) [X-]"),
+                ("rear", "Left"): ("91412(RH)", "91394(Rear, Inner) [X+]", "91394(Rear, Outer) [X+]"),
+                ("front", "Right"): ("Mirror91526(LH)", "91394(Front, Inner) [X-]", "91394(Front, Outer) [X-]"),
+                ("front", "Left"): ("91526(LH)", "91394(Front, Inner) [X+]", "91394(Front, Outer) [X+]")}
+B5_ARMS = {}
+# 41st pass (user: "hubs and caster blocks"): moulded bodies + the pins that place them. The B5 file's "Caster Block"
+# / "Steering Block" groups are swapped against SeeD's (its "Caster Block" holds the axle): by shape, 91400.1 is the
+# C-shaped caster block, 91404.1 the steering knuckle, 91414.1 the rear hub carrier.
+B5_KNUCKLE_NAMES = {"Left": {"caster": "91400.1(LH)", "steer": "91404.1(LH)", "hub": "91414.1(LH)", "fpin": "91394(Front, Outer) [X+]",
+                             "rpin": "91394(Rear, Outer) [X+]", "king": "91402 [X+] | Front Left Steering Block"},
+                    "Right": {"caster": "Mirror91400.1(LH)", "steer": "Mirror91404.1(LH)", "hub": "Mirror91414.1(LH)", "fpin": "91394(Front, Outer) [X-]",
+                              "rpin": "91394(Rear, Outer) [X-]", "king": "91402 [X-] | Front Right Steering Block"}}
+B5_MESHES = {}
 def load_b5_wheels():
     objs0, meshes0, mats0 = set(bpy.data.objects), set(bpy.data.meshes), set(bpy.data.materials)
     bpy.ops.import_scene.fbx(filepath=B5_FBX)
@@ -779,22 +825,168 @@ def load_b5_wheels():
                              "width": float(along.max() - along.min()), "meshes": meshes,                          # true width
                              "setup_radius": float((hi[1] - lo[1]) + (hi[2] - lo[2])) / 4,                        # is 44.0,
                              "setup_width": float(hi[0] - lo[0])}                                                 # not 51.7)
+    by_name = {o.name: o for o in new_objs if o.type == "MESH"}
+    for key, names in B5_ARM_NAMES.items():
+        got = []
+        for n_ in names:
+            o = by_name[n_]
+            xf = INV @ o.matrix_world
+            got.append(([xf @ v.co for v in o.data.vertices], [tuple(p.vertices) for p in o.data.polygons]))
+        B5_ARMS[key] = {"verts": got[0][0], "faces": got[0][1], "pin_in": got[1][0], "pin_out": got[2][0]}
+    for names in B5_KNUCKLE_NAMES.values():
+        for n_ in names.values():
+            o = by_name[n_]
+            xf = INV @ o.matrix_world
+            B5_MESHES[n_] = ([xf @ v.co for v in o.data.vertices], [tuple(p.vertices) for p in o.data.polygons])
     # 28th pass (user): the B5's rear wing (Pro-Line Trifecta) and its mount (91531, for where it sits on it)
     for o in new_objs:
         if o.type == "MESH" and (o.name.startswith("Pro-Line Trifecta") or o.name.startswith("91531")):
             xf = INV @ o.matrix_world
             B5_WING.setdefault("wing" if o.name.startswith("Pro-Line") else "mount", []).append(
                 ([xf @ v.co for v in o.data.vertices], [tuple(p.vertices) for p in o.data.polygons]))
+    load_b5_cad()
     for o in new_objs:
         bpy.data.objects.remove(o)
     for m in [m for m in bpy.data.meshes if m not in meshes0]:
         bpy.data.meshes.remove(m)
     for m in [m for m in bpy.data.materials if m not in mats0]:
         bpy.data.materials.remove(m)
+# 44th pass (user: "I also got the original CAD files"): the B5M STEP, tessellated by OpenCASCADE
+# (Source\CAD\cad_export.py, 0.05 mm chord / 0.35 rad), replaces the FBX's low-poly bodies. The FBX pins still place them.
+B5_CAD = os.path.join(os.path.dirname(B5_FBX), "B5_cad_parts.npz")
+B5_CAD_KEYS = {"91412(RH)": "arm_rear_L", "Mirror91412(RH)": "arm_rear_R", "91526(LH)": "arm_front_L", "Mirror91526(LH)": "arm_front_R",
+               "91400.1(LH)": "caster_L", "Mirror91400.1(LH)": "caster_R",
+               "91414.1(LH)": "hub_L", "Mirror91414.1(LH)": "hub_R"}
+def cad_mesh(key):
+    import numpy as np
+    d = np.load(B5_CAD)
+    v = d[key + "/v"].astype(float) * (-1.0, 1.0, 1.0) + (0.0, 22.311, -163.453)    # STEP frame -> build frame (fitted on 5 parts)
+    f = d[key + "/f"]
+    if True:                                            # the x flip mirrors: keep the faces outward
+        f = f[:, ::-1]
+    return [Vector(tuple(q)) for q in v], [tuple(int(i) for i in q) for q in f]
+def load_b5_cad():
+    if not os.path.exists(B5_CAD):
+        return
+    for key, names in B5_ARM_NAMES.items():
+        B5_ARMS[key]["verts"], B5_ARMS[key]["faces"] = cad_mesh(B5_CAD_KEYS[names[0]])
+    for n_ in list(B5_MESHES):
+        if n_ in B5_CAD_KEYS:
+            B5_MESHES[n_] = cad_mesh(B5_CAD_KEYS[n_])
+    report["B5 bodies from the STEP"] = sorted(B5_CAD_KEYS.values())
+# 45th pass (user: "ball studs, turnbuckles with their plastic eyes ... done once then instantiated"): B5 CAD hardware
+# (cad_export.py with a name list), each in a local frame measured from its own shape -- ballstud: origin at the ball
+# centre, z down the shank; rod end: origin at the eye centre, z down the shank, x along the eye's hole; turnbuckle:
+# origin at its middle, z along it.
+B5_HW = os.path.join(os.path.dirname(B5_FBX), "B5_cad_hw.npz")
+HW = {}
+HW_EYE_TO_SHANK = 0.0
+def load_hw():
+    global HW_EYE_TO_SHANK
+    import numpy as np
+    if not os.path.exists(B5_HW):
+        return
+    d = np.load(B5_HW)
+    for key in ("6263", "91453", "91047", "91049"):
+        v, f = d[key + "/v"].astype(float), d[key + "/f"]
+        m = v.mean(0)
+        E = np.linalg.eigh(np.cov((v - m).T))[1]
+        x, e1, z = E[:, 0], E[:, 1], E[:, 2]
+        t = (v - m) @ z
+        if key in ("91047", "91049"):
+            r = np.linalg.norm((v - m) - np.outer(t, z), axis=1)
+            if r[t > t.max() - 2].max() > r[t < t.min() + 2].max():
+                z, t = -z, -t                                    # the ball end at the low end
+            s = v[t < t.min() + 4.0]                             # sphere fit on the ball's cap
+            A = np.c_[2 * s, np.ones(len(s))]
+            c = np.linalg.lstsq(A, (s ** 2).sum(1), rcond=None)[0][:3]
+            o = m + z * ((c - m) @ z)
+        elif key == "91453":
+            s1 = (v - m) @ e1
+            if np.ptp(s1[t > t.max() - 3]) > np.ptp(s1[t < t.min() + 3]):
+                z, t, e1, s1 = -z, -t, -e1, -s1                  # the eye at the low end
+            W = np.ptp(s1)
+            s2 = (v - m) @ x
+            o = m + z * (t.min() + W / 2) + e1 * (s1.max() + s1.min()) / 2 + x * (s2.max() + s2.min()) / 2
+            HW_EYE_TO_SHANK = float(t.max() - (t.min() + W / 2))
+        else:
+            o = m + z * (t.max() + t.min()) / 2
+        y = np.cross(z, x)
+        L = (v - o) @ np.c_[x, y, z]
+        HW[key] = ([tuple(q) for q in L], [tuple(int(i) for i in q) for q in f])
+    report["B5 CAD hardware: rod end eye centre to shank end (mm)"] = round(HW_EYE_TO_SHANK, 2)
+load_hw()
 load_b5_wheels()
 report["B5 tyres (mm): front radius / width, rear radius / width"] = [round(B5_WHEELS["Front Right"]["radius"], 2), round(B5_WHEELS["Front Right"]["width"], 2),
                                                                      round(B5_WHEELS["Rear Right"]["radius"], 2), round(B5_WHEELS["Rear Right"]["width"], 2)]
 report["B5 tyres as written to the setup (old bounding-box figures; mm)"] = [round(B5_WHEELS[c][k], 2) for c in ("Front Right", "Rear Right") for k in ("setup_radius", "setup_width")]
+
+def b5_arm(name, end, side, inner0, inner1, outer0, outer1, ax):
+    """40th pass: the B5 lower arm of this end / side, re-mapped onto the B7.1 hinge pins. Frames on both: U along the
+    inner pin, V across to the outer pin, N up. A B5 vertex keeps its U and N offsets; V is stretched to the B7.1
+    pin-to-pin; along U it slides so the B5 inner tube and outer clevis centres land on the B7.1 ones (linear in V)."""
+    import numpy as np
+    src = B5_ARMS[(end, side)]
+    def pca(vs):
+        a_ = np.array([tuple(v) for v in vs]); m_ = a_.mean(0)
+        return Vector(m_), Vector(np.linalg.eigh(np.cov((a_ - m_).T))[1][:, 2])
+    ci5, a5 = pca(src["pin_in"])
+    co5, _ = pca(src["pin_out"])
+    U = ax.normalized()
+    if a5.dot(U) < 0:
+        a5 = -a5
+    def frame(o_, U_, far):
+        V_ = far - o_
+        V_ = (V_ - U_ * V_.dot(U_)).normalized()
+        N_ = U_.cross(V_)
+        return V_, (N_ if N_.y > 0 else -N_)
+    V5, N5 = frame(ci5, a5, co5)
+    V, N = frame(inner0, U, outer0)
+    uvn = [((q - ci5).dot(a5), (q - ci5).dot(V5), (q - ci5).dot(N5)) for q in src["verts"]]
+    ov5, ov7 = (co5 - ci5).dot(V5), (outer0 - inner0).dot(V)
+    ends = lambda lo, hi: [u for u, v, n in uvn if lo <= v <= hi]
+    u_in, u_out = ends(-8.0, 4.0), ends(ov5 - 4.0, ov5 + 8.0)
+    m_in5, m_out5 = (min(u_in) + max(u_in)) / 2, (min(u_out) + max(u_out)) / 2
+    m_in7, m_out7 = ((inner0 + inner1) / 2 - inner0).dot(U), ((outer0 + outer1) / 2 - inner0).dot(U)
+    part = Part(name)
+    k = ov7 / ov5
+    verts = []
+    for u, v, n in uvn:
+        f = v / ov5
+        verts.append(inner0 + U * (u + (m_in7 - m_in5) * (1 - f) + (m_out7 - m_out5) * f) + V * (v * k) + N * n)
+    part.mesh(verts, src["faces"], "plastic")
+    DEBUG[name] = {"B5 arm: pin-pin B5 / B7.1, stretch, tube shift, clevis shift, hand B5 / B7.1": [
+        round(ov5, 2), round(ov7, 2), round(k, 4), round(m_in7 - m_in5, 2), round(m_out7 - m_out5, 2),
+        round(a5.cross(V5).dot(N5)), round(U.cross(V).dot(N))]}
+    return part, U, V, N, ov7
+
+def b5_line(name, along):
+    """A B5 pin / screw as a line: centroid and long axis (signed like `along`)."""
+    import numpy as np
+    a_ = np.array([tuple(v) for v in B5_MESHES[name][0]])
+    m_ = a_.mean(0)
+    d_ = Vector(np.linalg.eigh(np.cov((a_ - m_).T))[1][:, 2])
+    return Vector(m_), (d_ if d_.dot(along) > 0 else -d_)
+
+def b5_body(part, name, lines5, lines7):
+    """41st pass: a B5 moulded body placed rigidly (Kabsch, no scale) so its two locating lines -- (point, direction)
+    pairs in the B5 assembly -- best meet the B7.1 ones. Returns the fit's RMS (mm)."""
+    import numpy as np
+    src = np.array([tuple(q) for p_, d_ in lines5 for q in (p_, p_ + d_ * 8.0)])
+    dst = np.array([tuple(q) for p_, d_ in lines7 for q in (p_, p_ + d_ * 8.0)])
+    cs, cd = src.mean(0), dst.mean(0)
+    U_, S_, Vt = np.linalg.svd((src - cs).T @ (dst - cd))
+    R = Vt.T @ np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U_.T))]) @ U_.T
+    tr = cd - R @ cs
+    verts, faces = B5_MESHES[name]
+    part.mesh([Vector(R @ np.array(tuple(v)) + tr) for v in verts], faces, "plastic")
+    return float(np.sqrt((((src @ R.T + tr) - dst) ** 2).sum(1).mean()))
+
+def strip_plastic(part):
+    """41st pass: drop a built part's moulded (plastic) faces, keeping its hardware, before a B5 body goes in."""
+    if "plastic" in part.mats:
+        mi = part.mats.index("plastic")
+        bmesh.ops.delete(part.bm, geom=[f for f in part.bm.faces if f.material_index == mi], context="FACES")
 
 def b5_wheel(part, corner, WC, AX):
     """The B5 wheel of this corner on the model's wheel centre WC and outward axle AX (build frame, mm)."""
@@ -818,6 +1010,8 @@ def M(v, s):
     return Vector((v.x * s, v.y, v.z))
 
 DEBUG = dict(DEBUG_POSE)
+KNUCKLES_FROM_B5 = set()                                             # 41st pass: B5 caster blocks, steering knuckles, rear hub carriers; 44th: B5 knuckle only; 55th: none (the procedural knuckle scores better in the square-on [FV]/[SV])
+ARMS_FROM_B5 = True                                   # 40th pass: the B5's moulded arms re-mapped (False: the built arms)
 
 # ================================================================================================ FRONT END
 KICK = math.radians(22.5)
@@ -1010,10 +1204,10 @@ def clip_xs(poly, xa, xb):
                 t = (xc - a_[0]) / (b_[0] - a_[0]); out.append((xc, a_[1] + (b_[1] - a_[1]) * t))
         poly = out
     return poly
-bsm_plan = hull([((-fUI.x - 3.5, 0.0), 6.5), ((fUI.x + 3.5, 0.0), 6.5), ((0.0, -2.0), 7.0)])
+bsm_plan = hull([((-fUI.x - 2.1, 0.0), 6.5), ((fUI.x + 2.1, 0.0), 6.5), ((0.0, -2.0), 7.0)])   # 55th pass [FV]: ends at |x| 29.8
 bsm.plate(clip_xs(bsm_plan, -15.0, 15.0), [], bo, X1, SUB_FWD, SUB_UP, -6.0 - BSM_T, -10.7, "plastic")      # centre
 for xa, xb in ((15.0, 40.0), (-40.0, -15.0)):
-    bsm.plate(clip_xs(bsm_plan, xa, xb), [], bo, X1, SUB_FWD, SUB_UP, -11.8, -6.0, "plastic")              # end blocks
+    bsm.plate(clip_xs(bsm_plan, xa, xb), [], bo, X1, SUB_FWD, SUB_UP, -11.2, -6.8, "plastic")              # end blocks ([FV] 55th pass: 4.4 thick)
 for s, _ in SIDES:
     bsm.ballstud(M(fUI, s), -SUB_UP, 8.0)
 emit(bsm, chassis_root, col_car)
@@ -1063,13 +1257,16 @@ Xs_ = fST.x
 TW = [(0, 0.0), (2.4, 0.1), (5.2, 0.2), (10.2, 0.5), (15.2, 1.3), (20.2, 2.0), (25.2, 3.3), (30.2, 4.5), (32.7, 5.5),
       (34.2, 5.3), (36.4, 3.5), (36.8, 2.0), (36.2, -1.0), (34.2, -2.3), (32.2, -3.0), (27.2, -5.0), (23.2, -7.5),
       (21.0, -9.0), (20.0, -10.0), (18.7, -12.0), (18.5, -14.0), (18.6, -16.0), (19.2, -18.0), (19.7, -20.0),
-      (20.5, -24.0), (21.2, -30.0), (21.8, -36.5), (21.2, -38.8), (19.5, -39.5), (14.8, -39.5), (13.3, -38.3),
-      (13.0, -30.0), (11.5, -28.4), (0, -28.4)]    # two legs |x| 13..21.8, notch up to -28.4 ([FV] p.24, p.8 Step 7)
+      (20.5, -24.0), (21.2, -30.0), (21.8, -36.5), (21.2, -38.8), (19.5, -39.5), (14.8, -39.5), (13.2, -39.0),
+      (12.0, -38.1), (11.0, -35.6), (9.8, -32.6), (8.2, -29.1), (5.6, -25.9), (0, -25.6)]
+# two legs |x| 13..21.8 ([FV] p.24); between them a trapezoid notch, its sides sloping out to the feet (51st pass,
+# the exploded tower of manual p.8 Bag 2 Step 7 flattened onto the plate: Match\partfit.py + rectify.py)
 tw_half = [(Xs_ - 30.2 + x if x > 9.0 else x, Ws + u) for x, u in TW]
 TW_STEP = Vector((2.4, 1.25))                    # 3 overlapping holes rising outward (adjustable shock top)
 tw_holes = [circle((s * (Xs_ + k * TW_STEP.x), Ws + k * TW_STEP.y), 1.65, 16) for s in (1, -1) for k in (-1, 0, 1)]
 tw_holes += [circle((s * (Xs_ - 15.5), Ws - 4.0), 1.75, 16) for s in (1, -1)]
-tw_holes.append(fillet([(-9.7, Ws - 8.0), (9.7, Ws - 8.0), (9.7, Ws - 16.5), (-9.7, Ws - 16.5)], 3.5))   # centre window
+tw_holes.append(fillet([(-9.0, Ws - 7.6), (9.0, Ws - 7.6), (9.5, Ws - 10.1), (3.6, Ws - 16.4), (-3.6, Ws - 16.4), (-9.5, Ws - 10.1)],
+                       [1.5, 1.5, 1.5, 1.8, 1.8, 1.5]))   # centre window: a trapezoid pointing down (p.8 exploded tower; bottom from the square-on [FV], 51st pass)
 TW_SCREWS = [(16.0, Ws - 24.9), (17.0, Ws - 35.1)]       # [FV] p.24: countersunk (M3 x 10 FHCS, p.8 Step 8), rings r 3.2
 tw_holes += [circle((s * x, w), 3.1, 24) for s in (1, -1) for x, w in TW_SCREWS]
 tw.plate(fillet(mirror_x(tw_half), 0.8), tw_holes, base_pt, X1, Wn, Nn, -2.0, 2.0, "carbon", bev=0.3)
@@ -1112,11 +1309,13 @@ emit(tw, chassis_root, col_car)
 tc = Part("Front Shock Tower Cover")
 along_top = (base_pt + Wn * Ws - P("frontWheelCenter")).dot(SUB_FWD)     # top-centre of the tower, along from the axle
 TC_B = 2.3                                       # on the tower's front face (22nd pass)
-TC_F = TC_B + 4.5                                # a 4.5 mm deep shell
+TC_F = TC_B + 5.6                                # 55th pass [SV] p.15 (square down the kick-up): a 5.6 mm deep shell
 # [TV] p.19 + ISO p.19: the cover runs tip to tip over the tower's top (|x| 36.8), front edge falling back ~2 mm at the
 # ends, which return onto the tower face above the shock holes
-TC_HALF = [(0.0, TC_F), (10.0, TC_F - 0.3), (20.0, TC_F - 0.8), (28.0, TC_F - 1.5), (33.0, TC_F - 2.5), (36.0, TC_F - 4.5),
-           (37.0, (TC_F + TC_B) / 2 - 2.0), (36.5, 2.0), (31.0, 2.0), (29.5, TC_B)]
+# 55th pass [SV] p.15: the plan is a straight band, front edge level out to square ends at |x| 33.5 (what shows beyond
+# them is the tower's top lobe, behind the tower face)
+TC_HALF = [(0.0, TC_F), (10.0, TC_F), (20.0, TC_F), (30.0, TC_F - 0.1), (32.6, TC_F - 0.4), (33.5, TC_F - 1.4),
+           (33.6, 2.6), (31.0, 2.0), (29.5, TC_B)]
 tc_plan = fillet(TC_HALF + [(-x, n) for x, n in reversed(TC_HALF)] + [(0.0, TC_B)], 1.2)
 TW_TOP = [(x, u) for x, u in TW[:11]]                                    # top edge of the tower (x, above Ws)
 def tw_top(x):
@@ -1149,15 +1348,16 @@ def resample(poly, step=1.0):
 # the band spans w = Ws - 7 .. Ws + 1, then every vertex is lifted by the tower's top edge at its x: one smooth shell
 # p.8 Step 7: a thin moulded shell, not a solid band: a 2 mm front wall the full 8 mm height and a 2 mm top over the
 # band's depth (open behind and below)
+TC_DROP, TC_END_RISE = 8.4, 0.45                # 51st pass, p.8 exploded cover: a 9 mm front face whose ends stay low
 def tc_lift(faces, h):
     for v in {v for f in faces for v in f.verts}:
         x_ = (v.co - base_pt).dot(X1)
         low = min(max((Ws + 1.0 - (v.co - base_pt).dot(Wn)) / h, 0.0), 1.0)        # 0 on the top face, 1 on the bottom
-        v.co += Wn * (tw_top(x_) + low * (h / 8.0) * min(max((abs(x_) - 22.0) * 0.75, 0.0), 6.5))   # clear the shock holes
+        v.co += Wn * (tw_top(x_) + low * (h / 8.0) * min(max((abs(x_) - 22.0) * TC_END_RISE, 0.0), 4.5))   # clear the shock holes
 _front = [(x, n) for x, n in TC_HALF[:6]]
 _wall = [(-x, n) for x, n in reversed(_front)] + _front + [(x, n - 2.0) for x, n in reversed(_front)] + [(-x, n - 2.0) for x, n in _front]
 _wall = [p_ for i, p_ in enumerate(_wall) if i == 0 or p_ != _wall[i - 1]]
-tc_lift(tc.plate(resample(_wall, 1.0), [], base_pt, X1, Nn, -Wn, -(Ws + 0.6), -(Ws - 7.0), "plastic", bev=0.2), 7.6)
+tc_lift(tc.plate(resample(_wall, 1.0), [], base_pt, X1, Nn, -Wn, -(Ws + 0.6), -(Ws - TC_DROP), "plastic", bev=0.2), TC_DROP + 0.6)
 # the top: its front edge 0.4 mm inside the wall's front face, its top 0.4 above the wall's (no shared faces)
 _lip = [(x, n - 0.4) if i < 6 else (x, n) for i, (x, n) in enumerate(TC_HALF)]
 _lip = fillet(_lip + [(-x, n) for x, n in reversed(_lip)] + [(0.0, TC_B)], 1.2)
@@ -1197,9 +1397,15 @@ RP_ALONG = J_ALONG + BC_ARM                              # bellcrank posts
 RACK_O = sub_pt(0.0, J_ALONG, TI_UP)
 BC_LO, BC_HI = 2.8, 5.8                                  # bellcrank plates sit on the rack (up, from the ball level)
 steer = Part("Steering Rack")
-steer.plate(fillet([(-27.5, -6.5), (27.5, -6.5), (27.5, 3.0), (17.5, 3.0), (15.0, 1.5), (-15.0, 1.5), (-17.5, 3.0), (-27.5, 3.0)],
-                   [2.5, 2.5, 2.0, 1.0, 1.5, 1.5, 1.0, 2.0]),
-            [circle((s * BC_POST_X, 0.0), 1.6, 16) for s in (1, -1)], RACK_O, X1, SUB_FWD, SUB_UP, -2.5, 2.5, "alu")
+RACK_HW = 24.0                                           # 49th pass: [SV] p.15 end blocks stop at |x| 23.9 (was 27.5)
+# 54th pass, p.5 Bag 1 (obj 00575, the rack square down its bores; scale from [SV]'s |x| 23.9): a narrow bar between two
+# round bearing bosses on the rack pins, tapered webs forward to the end bosses that take the tie-rod ball studs
+RB_X, RB_R, RE_ALONG, RE_R = 9.6, 4.6, 3.7, 3.7
+steer.plate(fillet([(-RB_X, -2.5), (RB_X, -2.5), (RB_X, 2.6), (-RB_X, 2.6)], 0.5), [], RACK_O, X1, SUB_FWD, SUB_UP, -2.0, 2.0, "alu")
+for s in (1, -1):
+    steer.plate(hull([((s * RB_X, 0.0), RB_R), ((s * (RACK_HW - RE_R), RE_ALONG), RE_R)]), [circle((s * RB_X, 0.0), 2.6, 20)],
+                RACK_O, X1, SUB_FWD, SUB_UP, -2.5, 2.5, "alu")
+    steer.cyl(sub_pt(s * (RACK_HW - 8.5), J_ALONG + RE_ALONG, TI_UP), sub_pt(s * RACK_HW, J_ALONG + RE_ALONG, TI_UP), RE_R, "alu", 24)
 for s, _ in SIDES:
     jp = sub_pt(s * BC_POST_X, J_ALONG, TI_UP)
     rp = sub_pt(s * BC_POST_X, RP_ALONG, TI_UP)
@@ -1381,7 +1587,8 @@ for s, _ in SIDES:
 RH_FRONT = top_plate_y(RP_Z + RP_R) - TOP
 # 22nd pass (user, on the model): the steep rise from z 64 to the post was wrong -- the pass-15 heights past z 64 were
 # the top plate's arm read as the rail; the rail runs on low and meets the arm's underside at the post
-rail_top = [(-90.0, RH), (24.0, RH), (36.0, 9.2), (56.0, 10.7), (64.0, 11.7), (98.0, top_plate_y(98.0) - TOP),
+RAIL_BAY_H = 10.5                                 # 46th pass: swept on the ISO / REAR3Q views (13 -> 10.5; flat 10..11, worse below)
+rail_top = [(-90.0, RAIL_BAY_H), (24.0, RAIL_BAY_H), (36.0, 9.2), (56.0, 10.7), (64.0, 11.7), (98.0, top_plate_y(98.0) - TOP),
             (RP_Z + 10.0, top_plate_y(RP_Z + 10.0) - TOP)]
 trim = rail_top + [(RP_Z + 10.0, RH_FRONT + 30.0), (-90.0, RH_FRONT + 30.0)]
 rails.cut().prism(fillet(trim, [0, 0, 6, 6, 4, 4, 0, 0, 0]), Vector((0, TOP, 0)), Z1, Y1, X1, -80.0, 80.0, "plastic")
@@ -1588,10 +1795,20 @@ WMP_T = 2.5                                   # wing-mount upper plate on the to
 mnt = Part("Rear Tower Mount")
 mnt.plate(fillet([(RT_F - RT_T - 8.0, 46.0), (RT_F - RT_T, 46.0), (RT_F - RT_T, RT_POST_TOP), (RT_F - RT_T - 8.0, RT_POST_TOP)], [0, 0, 2.5, 2.5]), [],
           Vector((0, 0, 0)), Z1, Y1, X1, -11.0, 11.0, "plastic")
+# 53rd pass: the camber-link plate of p.12 Bag 6 (obj 00481: a flat plate, 3 holes at each end, the ball studs on two
+# spacers each); its ends traced on [RC] p.15 (exact top view): a lobe round the ball, two holes beside it. Inboard of
+# |x| 13.6 it runs under the gearbox (hidden there): joined across the centre
+CL_T, CL_TOP = 3.5, rUI.y - 3.4 - 2 * 1.75          # plate under two 1.75 mm spacers
+CL_END = [(13.6, -132.9), (19.8, -132.6), (22.3, -135.8), (21.8, -138.6), (18.2, -143.4), (13.6, -141.6)]
+cl_half = [(x, -(rUI.z + z + 136.25)) for x, z in CL_END]     # (x, -z): the plate's V is -Z
+cl_out = [(-x, z) for x, z in reversed(cl_half)] + cl_half
+cl_holes = [circle((s * x, -(rUI.z + z + 136.25)), 1.2, 12) for s in (1, -1) for x, z in ((15.3, -137.7), (21.0, -137.4))]
+mnt.plate(fillet(cl_out, [1.5, 1.5, 2.0, 2.0, 1.5, 0.0, 0.0, 1.5, 2.0, 2.0, 1.5, 1.5]), cl_holes, Vector((0, 0, 0)), X1, -Z1, Y1,
+          CL_TOP - CL_T, CL_TOP, "carbon", bev=0.4)
 for s, _ in SIDES:
     u = M(rUI, s)
-    mnt.bar(Vector((s * 9.0, 50.0, u.z)), Vector((u.x, 50.0, u.z)), Y1, 7.0, 12.0, "plastic")
-    mnt.cyl(Vector((u.x, 44.0, u.z)), Vector((u.x, u.y - 3.4, u.z)), 4.0, "plastic", 24)
+    for k in range(2):                                                                         # the two spacers
+        mnt.tube(Vector((u.x, CL_TOP + 1.75 * k, u.z)), Vector((u.x, CL_TOP + 1.75 * (k + 1) - 0.1, u.z)), 1.6, 2.9, "plastic", 20)
     mnt.ballstud(u, -Y1, 6.0)
 emit(mnt, chassis_root, col_car)
 
@@ -1602,12 +1819,17 @@ XS, YS = rST.x, rST.y
 # the gearbox, a centre window
 RT = [(0, 0.0), (12.0, 0.3), (20.4, 2.8), (30.0, 5.5), (36.4, 7.8), (39.7, 8.2), (42.7, 6.6), (43.7, 3.4), (42.9, 0.4),
       (40.5, -2.2), (37.7, -3.4), (30.9, -8.9), (29.8, -9.4), (22.4, -13.4), (18.4, -17.3), (17.3, -20.2), (16.7, -24.7)]
-rt_half = [(XS - 32.9 + x if u > -5.0 and x > 12.0 else (x - RV_DX if x > 12.0 else x), YS + u) for x, u in RT] + [(16.0 - RV_DX, RT_BOT + 4.0), (15.5 - RV_DX, RT_BOT), (0, RT_BOT)]
+RT_TIP_DX = 1.2                                   # 50th pass: tower measured 85 mm tip to tip (user) -> tip |x| 42.5 (was 41.3); holes stay
+# 52nd pass, the exploded tower of p.19 Bag 10 flattened onto the plate (Match\partfit.py + rectify.py): below the
+# body, two legs |x| 2.9..13.3 ending round on their lower screw, a notch between them up to y 73.4
+RT_LEG = [(13.3, 65.5), (10.4, 58.4), (7.8, 57.4), (5.4, 58.2), (3.6, 60.5), (3.0, 63.0), (2.9, 72.2), (1.5, 73.4), (0, 73.4)]
+RT_LEG_HOLES = [(7.8, 61.7), (7.8, 74.3)]             # through both legs and the wing mount's lower plate
+rt_half = [(XS - 32.9 + x + RT_TIP_DX * max(0.0, (x - 30.0) / 13.7) if u > -5.0 and x > 12.0 else (x - RV_DX if x > 12.0 else x), YS + u) for x, u in RT] + RT_LEG
 RT_STEP = Vector((2.4, 1.25))
 rt_holes = [circle((s * (XS + k * RT_STEP.x), YS + k * RT_STEP.y), 1.6, 16) for s in (1, -1) for k in (-1, 0, 1, 2)]
-rt_holes += [circle((s * (7.5 - RV_DX), y), 1.6, 16) for s in (1, -1) for y in (RT_BOT + 4.5, RT_BOT + 14.0)]
-_wx = 9.9 - RV_DX
-rt_holes.append(fillet([(-_wx, YS - 7.0), (_wx, YS - 7.0), (_wx, YS - 16.7), (-_wx, YS - 16.7)], 3.0))      # centre window
+rt_holes += [circle((s * x, y), 1.6, 16) for s in (1, -1) for x, y in RT_LEG_HOLES]
+rt_holes += [circle((s * 10.3, YS - 7.7), 1.6, 16) for s in (1, -1)]                                   # beside the window
+rt_holes.append(fillet([(-5.2, YS - 4.9), (5.2, YS - 4.9), (5.2, YS - 14.1), (-5.2, YS - 14.1)], 3.2))      # centre window
 rt.plate(fillet(mirror_x(rt_half), 0.8), rt_holes, Vector((0, 0, 0)), X1, Y1, Z1, RT_F - RT_T, RT_F, "carbon", bev=0.3)
 report["rear tower rake from vertical (deg)"] = 0.0
 emit(rt, chassis_root, col_car)
@@ -1620,8 +1842,8 @@ for s, _ in SIDES:
     rth.cyl(face - Z1 * (RT_T + WMP_T + 3.5), t + Z1 * 6.1, 1.5, "steel", 12)
     rth.cyl(face - Z1 * (RT_T + WMP_T + 3.0), face - Z1 * (RT_T + WMP_T), 3.2, "steel", 6)    # nut behind the wing-mount plate
     rth.cyl(face, face + Z1 * 5.3, 3.4, "steel", 6)
-    for y in (RT_BOT + 4.5, RT_BOT + 14.0):                                                 # tower screws into the post
-        rth.lathe(Vector((s * (7.5 - RV_DX), y, RT_F)), Z1, [(0, 0), (2.8, 0), (2.8, 1.0), (2.2, 1.7), (0, 1.7)], "steel", 16)
+    for x, y in RT_LEG_HOLES:                                                               # tower screws into the post
+        rth.lathe(Vector((s * x, y, RT_F)), Z1, [(0, 0), (2.8, 0), (2.8, 1.0), (2.2, 1.7), (0, 1.7)], "steel", 16)
 emit(rth, chassis_root, col_car)
 
 # wing mount (p.19 Bag 10, p.24 [RV]): a moulded plastic piece on the back of the rear tower. [RV] p.24 renders the
@@ -1642,7 +1864,9 @@ _cut = lambda x: WMP_Y - 0.5 * (x - 19.0 + RV_DX)
 (_x0, _y0), (_x1, _y1) = rt_half[10], rt_half[11]      # tower lower edge (37.7, -3.4) -> (30.9, -8.9)
 _t = (_y0 - _cut(_x0)) / ((_y0 - _y1) + 0.5 * (_x0 - _x1))
 wmp_half = list(rt_half[:11]) + [(_x0 + (_x1 - _x0) * _t, _y0 + (_y1 - _y0) * _t), (19.0 - RV_DX, WMP_Y), (0.0, WMP_Y)]
-wm.plate(fillet(mirror_x(wmp_half), 0.8), rt_holes[:8], Vector((0, 0, 0)), X1, Y1, Z1, _wzp, RT_F - RT_T, "plastic", bev=0.3)
+# 52nd pass, p.19 Bag 10 exploded: one slot over the tower's 4 shock holes (the stud goes in any of them)
+wm_slots = [stadium((s * (XS - RT_STEP.x), YS - RT_STEP.y), (s * (XS + 2 * RT_STEP.x), YS + 2 * RT_STEP.y), 1.8) for s in (1, -1)]
+wm.plate(fillet(mirror_x(wmp_half), 0.8), wm_slots, Vector((0, 0, 0)), X1, Y1, Z1, _wzp, RT_F - RT_T, "plastic", bev=0.3)
 # 30th pass [RV] p.24 grid zoom: the lower plate is a U open at the top (inner edges |x| 7 run up to the top edge), its
 # inner corners below y 60 pocketed down to a thin floor (pocket edge (11, 60) -> (13.3, 57.5) -> (14.2, 52.5))
 _wmu = [(-15.5, 50.0), (15.5, 50.0), (15.5, 76.7), (7.0, 76.7), (7.0, 60.0), (11.0, 60.0), (13.3, 57.5), (14.2, 52.5),
@@ -1816,6 +2040,35 @@ def rear_arm_photo(name, inner0, inner1, outer0, outer1, ax, shock=None):
         rear_shock_mount(part, shock, U, V, N, inner0, ov)
     DEBUG[name] = {"photo arm: tube u, ears u, ov, mm/px": [round(tu0, 2), round(tu1, 2), round(ou0, 2), round(ou1, 2), round(ov, 2), round(k, 4)],
                    "frame inner0 U V N": [[round(c, 4) for c in inner0], [round(c, 6) for c in U], [round(c, 6) for c in V], [round(c, 6) for c in N]]}
+    return part
+
+
+REAR_ARM_CAD = os.path.join(os.path.dirname(B5_FBX), "B71_rear_arm.npz")   # 56th pass: cad_rear_arm.py (OpenCASCADE)
+
+
+def rear_arm_cad(name, inner0, inner1, outer0, outer1, ax, shock=None):
+    """56th pass (user: "try a new way"): the arm as a feature-based B-rep solid from cad_rear_arm.py -- a sketch of
+    lines and filleted corners extruded, intersected with the [RV] profile, bosses fused, edges rounded by the CAD
+    kernel -- placed in the pin frame: u along the pin with the clevis centred between the outer pin's ends."""
+    import numpy as np
+    d = np.load(REAR_ARM_CAD)
+    part = Part(name)
+    U = ax.normalized()
+    V = outer0 - inner0; V = (V - U * V.dot(U)).normalized()
+    N = U.cross(V)
+    if N.y < 0:
+        N = -N
+    ov = (outer0 - inner0).dot(V)
+    uc = ((outer0 - inner0).dot(U) + (outer1 - inner0).dot(U)) / 2
+    sv = ov / float(d["ov"])
+    verts = [inner0 + U * (uc + float(u) - float(d["u_clevis"])) + V * (float(v) * sv) + N * float(n) for u, v, n in d["v"]]
+    faces = [tuple(int(i) for i in f) for f in d["f"]]
+    if U.cross(V).dot(N) < 0:
+        faces = [f[::-1] for f in faces]
+    part.mesh(verts, faces, "plastic")
+    if shock is not None:
+        rear_shock_mount(part, shock, U, V, N, inner0, ov)
+    DEBUG[name] = {"CAD arm: clevis u, ov, v scale": [round(uc, 2), round(ov, 2), round(sv, 4)]}
     return part
 
 
@@ -2028,7 +2281,12 @@ for s, side in SIDES:
     q0, q1 = LO + a * (so + FA_OUT[0] + 2.0), LO + a * (so + FA_OUT[1] - 2.0)   # [SV] outer clevis (+2 mm web)
     i0, i1 = LI + a * FA_T0, LI + a * FA_T1                      # [SV] inner ears within the arm's edges
 
-    emit(arm(pre + " Lower Arm", i0, i1, q0, q1, a, SB, FRONT_ARM_BEND, "front"), None, col_car)
+    if ARMS_FROM_B5:
+        fpart, U_, V_, N_, ov_ = b5_arm(pre + " Lower Arm", "front", side, i0, i1, q0, q1, a)
+        fpart.cyl(SB - U_ * 8.2, SB + U_ * 8.2, 1.5, "steel", 12)                 # shock screw through the B5 lugs
+        emit(fpart, None, col_car)
+    else:
+        emit(arm(pre + " Lower Arm", i0, i1, q0, q1, a, SB, FRONT_ARM_BEND, "front"), None, col_car)
 
     # caster block (p.9, 2.5 deg): C-shaped -- hinge-pin boss low inboard, a spine up to the camber-link ball,
     # top and bottom ears round the kingpin
@@ -2079,6 +2337,12 @@ for s, side in SIDES:
     cb.cyl(KB - k * 4.0, KT + k * 3.1, 1.5, "steel", 12)                 # kingpin screws
     for p, dk in ((KB - k * 3.5, -k), (KT + k * 2.6, k)):
         cb.lathe(p, dk, [(0, 0), (2.8, 0), (2.8, 1.0), (2.2, 1.6), (0, 1.6)], "steel", 16)          # screw heads
+    nm = B5_KNUCKLE_NAMES[side]
+    kk = (KT + KB) / 2
+    if "caster" in KNUCKLES_FROM_B5:
+        strip_plastic(cb)
+        rms = b5_body(cb, nm["caster"], [b5_line(nm["fpin"], a), b5_line(nm["king"], k)], [(qc, a.normalized()), (kk, k)])
+        DEBUG[pre + " Caster Block"] = {"B5 91400.1 fit rms (mm)": round(rms, 2)}
     emit(cb, None, col_car)
 
     # steering block 92576 (p.8 Bag 3 Step 1, "3R, KPI 0"), thirteenth pass: [FV] p.24 bearing housing |x| 100.4..109.0,
@@ -2116,6 +2380,11 @@ for s, side in SIDES:
     sbk.lathe(WC + AX * 5.2, AX, [(2.5, 0), (6.0, 0), (6.0, 2.1), (2.5, 2.1)], "steel", 6, loop=True)
     sbk.lathe(hc - AX * 4.4, -AX, [(0, 0), (3.35, 0), (3.35, 2.7), (0, 2.7)], "steel", 24)
     sbk.lathe(hc - AX * 7.1, -AX, [(0, 0), (2.8, 0), (2.8, 0.6), (2.2, 1.4), (0, 1.65)], "steel", 16)
+    if "steer" in KNUCKLES_FROM_B5:
+        strip_plastic(sbk)
+        w5 = B5_WHEELS[pre]
+        rms = b5_body(sbk, nm["steer"], [b5_line(nm["king"], k), (w5["centre"], w5["axis"])], [(kk, k), (WC, AX.normalized())])
+        DEBUG[pre + " Steering Block"] = {"B5 91404.1 fit rms (mm)": round(rms, 2)}
     emit(sbk, None, col_car)
 
     wh = Part(pre + " Wheel")
@@ -2201,7 +2470,14 @@ for s, side in SIDES:
     q0, q1 = LO + a * (so + RA_DU - ch_), LO + a * (so + RA_DU + ch_)   # 34th pass: arm clevis from the part photo (35.6 mm, 6.8 mm ears), 1.5 back
     i0, i1 = M(rp0, s) + a * 8.5, M(rp1, s) - a * RIN_R
 
-    emit(rear_arm_photo(pre + " Lower Arm", i0, i1, q0, q1, a, SB), None, col_car)    # 35th pass: photo arm; 37th: [RV] depth, shock mount
+    if os.path.exists(REAR_ARM_CAD):
+        emit(rear_arm_cad(pre + " Lower Arm", i0, i1, q0, q1, a, SB), None, col_car)
+    elif ARMS_FROM_B5:
+        rpart, U_, V_, N_, ov_ = b5_arm(pre + " Lower Arm", "rear", side, i0, i1, q0, q1, a)
+        rear_shock_mount(rpart, SB, U_, V_, N_, i0, ov_)
+        emit(rpart, None, col_car)
+    else:
+        emit(rear_arm_photo(pre + " Lower Arm", i0, i1, q0, q1, a, SB), None, col_car)    # 35th pass: photo arm; 37th: [RV] depth, shock mount
 
     # rear hub (p.14, 0 deg / 2 deg toe): bearing housing, web down to the hinge-pin boss, link mount on top
     hub = Part(pre + " Hub Carrier")
@@ -2253,6 +2529,12 @@ for s, side in SIDES:
     po = Op + Ah * plate_x + Uh * top_u
     hub.plate(hull(mp), [circle(p_, 1.5, 16) for p_, _ in mp[:2]], po, Fh, Uh, Ah, -2.0, 2.0, "plastic")   # link mount
     hub.ballstud(UO, -Uh, 4.8 + 3.0)
+    if "hub" in KNUCKLES_FROM_B5:
+        nm = B5_KNUCKLE_NAMES[side]
+        strip_plastic(hub)
+        w5 = B5_WHEELS[pre]
+        rms = b5_body(hub, nm["hub"], [b5_line(nm["rpin"], a), (w5["centre"], w5["axis"])], [(qc, a.normalized()), (WC, AX.normalized())])
+        DEBUG[pre + " Hub Carrier"] = {"B5 91414.1 fit rms (mm)": round(rms, 2)}
     emit(hub, None, col_car)
 
     wh = Part(pre + " Wheel")
@@ -2454,6 +2736,9 @@ SCAN_DENOISE, SCAN_SHELL, SCAN_VOXEL, SCAN_QUADS, SCAN_RIM_IT = 15, 8.0, 1.0, 16
 # seat: pitched nose-down about the tail rim until the nose rests on the V top plate (1.1 deg touches it); dz: the
 # user asked 8-9 mm back for room at the front, the tail rim then sits in the rear tower -> 3 mm back, tail clear
 SCAN_PITCH, SCAN_PIVOT = 1.0, (80.0, -110.0)                            # deg nose-down; pivot (y, z) car mm
+# user fit in Blender (2026-12-18, "a little too big and too forward"): the finished shell scaled about the car
+# origin, then moved back (car mm)
+SCAN_FIT_SCALE, SCAN_FIT_DZ = 0.97611, -9.25
 def scan_loops(bm):
     """Boundary edge loops, longest first (the first is the body's rim)."""
     be = {e for e in bm.edges if e.is_boundary}
@@ -2753,6 +3038,7 @@ def load_body_scan():
     ume = bpy.data.meshes.new_from_object(sob.evaluated_get(dg))
     bpy.data.objects.remove(sob)
     bm = bmesh.new(); bm.from_mesh(ume)
+    bm.transform(Matrix.Translation((0.0, 0.0, SCAN_FIT_DZ)) @ Matrix.Scale(SCAN_FIT_SCALE, 4))
     bm.transform(CONV)
     if CONV.determinant() < 0:                                          # CONV mirrors: flip the winding back so the
         bmesh.ops.reverse_faces(bm, faces=bm.faces)                     # normals face out (SeeD culls back faces)
