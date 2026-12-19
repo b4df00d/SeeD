@@ -9,6 +9,7 @@
 //   -openAllWindows             editor shown with every window open (UI.h)
 //   -rcBench*                   the RC test bench's scripted runs (RCTestBench.h)
 //   -aiDrive[=seconds]          play with the AI driving the car, laps logged, quit after <seconds> (AIDriver.h)
+//   -aiAdapt                    the AI driver blends from a slow set to its settings as it laps without crashing (AIDriver.h)
 //   -aiSet=name=value,...       the AI driver's tuning at launch, names as in its panel (AIDriver.h)
 struct CommandLine
 {

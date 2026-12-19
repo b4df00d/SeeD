@@ -21,7 +21,8 @@
 //   jumps:    from `jump approach time` x speed (at least `jump approach` metres) before a jump, pursue the jump's own axis instead of the
 //             centerline, over its footprint too, and hold the wheels straight while airborne: a jump
 //             is taken straight on. On the ground, `jump heading` also turns the car to face the axis.
-//             Kickers under `smallKicker` high are driven like the road.
+//             Kickers under `smallKicker` high are driven like the road; tabletops and steps only up
+//             to the end of their take-off ramp (they are often laid in corners).
 //   R, falling off and being stuck reset the car through Systems::Driver::ResetVehicle.
 //   The car's place on the centerline is followed from frame to frame (`trackWindow` metres around
 //   the last one), so a nearby stretch of another part of the track is never taken for it. A full
@@ -29,6 +30,11 @@
 //
 // -aiDrive[=seconds]: starts play with the AI driving and the editor hidden, logs every lap (also to ..\aiDrive.txt), quits after that many seconds.
 // -aiSet=name=value,...: tuning values at launch, named as in the panel ("-aiSet=max speed=15,cornering grip=1.2").
+// -aiAdapt (or the panel's checkbox): every setting is a blend between a slow set (each setting's `slow`)
+//   and the fast one (the values when it starts). The blend starts at 0; a lap without a crash (a reset,
+//   or a rigid contact on the tires or the tub: a wall) moves it half way to the ceiling (1 at first); a
+//   crash lowers the ceiling to the blend it happened at, and takes back half of the last move up.
+//   Within 1% of the ceiling, the next clean lap lifts it back to 1: the limit is tried again.
 //
 // Pure pursuit: R. C. Coulter, "Implementation of the Pure Pursuit Path Tracking Algorithm", CMU-RI-TR-92-01, 1992.
 class AIDriver : public GameWindow
@@ -53,25 +59,27 @@ public:
     float jumpHeading = 1.0f;       // steering per radian between the car's heading and a jump's axis
     float throttleRamp = 0.3f;      // s from 0 to full throttle at full lock, scaled down with the steering
 
-    struct Setting { const char* name; float* value; float min, max; const char* format; };
-    Setting settings[17] = {
-        { "max speed", &maxSpeed, 1.0f, 30.0f, "%.1f m/s" },
-        { "cornering grip", &lateralGrip, 0.1f, 3.0f, "%.2f g" },
-        { "braking", &brakeDecel, 0.1f, 3.0f, "%.2f g" },
-        { "whoops speed", &whoopsSpeed, 0.5f, 15.0f, "%.1f m/s" },
-        { "jump approach", &jumpApproach, 0.0f, 5.0f, "%.2f m" },
-        { "jump approach time", &jumpApproachTime, 0.0f, 2.0f, "%.2f s" },
-        { "jump heading", &jumpHeading, 0.0f, 3.0f, "%.2f /rad" },
-        { "full lock radius", &fullLockRadius, 0.2f, 6.0f, "%.2f m" },
-        { "lookahead", &lookaheadTime, 0.05f, 1.5f, "%.2f s" },
-        { "centering", &centering, 0.0f, 2.0f, "%.2f /m" },
-        { "min lookahead", &minLookahead, 0.1f, 3.0f, "%.2f m" },
-        { "speed gain", &speedGain, 0.0f, 2.0f, "%.2f /(m/s)" },
-        { "speed preview", &speedPreview, 0.0f, 2.0f, "%.2f s" },
-        { "throttle smoothing", &throttleSmoothing, 0.0f, 1.0f, "%.2f s" },
-        { "max brake", &maxBrake, 0.0f, 1.0f, "%.2f" },
-        { "coast margin", &coastMargin, 0.0f, 5.0f, "%.1f m/s" },
-        { "throttle ramp", &throttleRamp, 0.0f, 1.0f, "%.2f s" },
+    // `slow`: the value at blend 0 of -aiAdapt (the 28.8 s lap setup of the 2026-12-19 tuning)
+    struct Setting { const char* name; float* value; float min, max; const char* format; float slow; };
+    static constexpr int settingCount = 17;
+    Setting settings[settingCount] = {
+        { "max speed", &maxSpeed, 1.0f, 30.0f, "%.1f m/s", 12.0f },
+        { "cornering grip", &lateralGrip, 0.1f, 3.0f, "%.2f g", 1.6f },
+        { "braking", &brakeDecel, 0.1f, 3.0f, "%.2f g", 1.0f },
+        { "whoops speed", &whoopsSpeed, 0.5f, 15.0f, "%.1f m/s", 3.0f },
+        { "jump approach", &jumpApproach, 0.0f, 5.0f, "%.2f m", 1.5f },
+        { "jump approach time", &jumpApproachTime, 0.0f, 2.0f, "%.2f s", 0.5f },
+        { "jump heading", &jumpHeading, 0.0f, 3.0f, "%.2f /rad", 1.0f },
+        { "full lock radius", &fullLockRadius, 0.2f, 6.0f, "%.2f m", 0.7f },
+        { "lookahead", &lookaheadTime, 0.05f, 1.5f, "%.2f s", 0.35f },
+        { "centering", &centering, 0.0f, 2.0f, "%.2f /m", 0.0f },
+        { "min lookahead", &minLookahead, 0.1f, 3.0f, "%.2f m", 0.6f },
+        { "speed gain", &speedGain, 0.0f, 2.0f, "%.2f /(m/s)", 0.3f },
+        { "speed preview", &speedPreview, 0.0f, 2.0f, "%.2f s", 0.2f },
+        { "throttle smoothing", &throttleSmoothing, 0.0f, 1.0f, "%.2f s", 0.08f },
+        { "max brake", &maxBrake, 0.0f, 1.0f, "%.2f", 0.6f },
+        { "coast margin", &coastMargin, 0.0f, 5.0f, "%.1f m/s", 1.0f },
+        { "throttle ramp", &throttleRamp, 0.0f, 1.0f, "%.2f s", 0.2f },
     };
 
     bool driving = false;
@@ -85,6 +93,7 @@ public:
         GameWindow::Register(this);
         if (commandLine.Has("aiDrive"))
             engineState.playing = true;
+        adaptive = commandLine.Has("aiAdapt");
         if (const char* values = commandLine.Get("aiSet"))
             ApplySettings(values);
     }
@@ -123,11 +132,125 @@ public:
             else if (!driver.autopilot)    // the test bench may have the car
                 Start(driver);
         }
+        if (driving && adaptive)
+            Adapt(driver);
         if (driving)
             Panel();
     }
 
 private:
+    // ---- -aiAdapt
+    bool adaptive = false;
+    bool adaptStarted = false;
+    float blend = 0.0f, lastBump = 0.0f, ceiling = 1.0f;
+    float fast[settingCount] = {};
+    uint lapsSeen = 0, crashesSeen = 0;
+    bool lapClean = true;
+    std::atomic<uint> crashes = 0;      // counted by Tick: resets and new wall contacts
+    const char* crashWhy = "";
+    float crashAt = 0.0f;
+    bool touchingWall = false;
+
+    void StartAdapt()
+    {
+        for (int i = 0; i < settingCount; i++)
+            fast[i] = *settings[i].value;
+        blend = lastBump = 0.0f;
+        ceiling = 1.0f;
+        crashesSeen = crashes;
+        lapsSeen = CountLaps();
+        lapClean = true;
+        adaptStarted = true;
+        ApplyBlend();
+        Log("AI driver: adaptive, blend 0.000 (slow)");
+    }
+
+    void StopAdapt()
+    {
+        for (int i = 0; i < settingCount; i++)
+            *settings[i].value = fast[i];
+        adaptStarted = false;
+    }
+
+    void ApplyBlend()
+    {
+        for (int i = 0; i < settingCount; i++)
+            *settings[i].value = settings[i].slow + (fast[i] - settings[i].slow) * blend;
+    }
+
+    uint CountLaps()
+    {
+        World::Entity vehicle = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        auto& cars = world.GetSystem<Systems::LapTimer>().cars;
+        auto car = vehicle.IsValid() ? cars.find(vehicle.id) : cars.end();
+        return car != cars.end() ? car->second.count : 0;
+    }
+
+    // Bisection: a crash makes its blend the ceiling and takes back half of the last move up; a lap
+    // without one moves half way to the ceiling.
+    void Adapt(Systems::Driver& driver)
+    {
+        if (!adaptStarted)
+            StartAdapt();
+        if (crashes != crashesSeen)
+        {
+            crashesSeen = crashes;
+            ceiling = std::min(ceiling, blend);
+            blend = std::max(0.0f, blend - 0.5f * lastBump);
+            lapClean = false;
+            ApplyBlend();
+            Log("AI driver: crash ({} at {:.1f} m), blend {:.3f}, ceiling {:.3f}", crashWhy, crashAt, blend, ceiling);
+        }
+        uint laps = CountLaps();
+        if (laps > lapsSeen)
+        {
+            lapsSeen = laps;
+            if (lapClean)
+            {
+                if (ceiling - blend < 0.01f * ceiling && ceiling < 1.0f)
+                {
+                    ceiling = 1.0f;
+                    Log("AI driver: at the ceiling, lifted to 1");
+                }
+                lastBump = 0.5f * (ceiling - blend);
+                blend += lastBump;
+                ApplyBlend();
+                Log("AI driver: clean lap, blend {:.3f}", blend);
+            }
+            lapClean = true;
+        }
+    }
+
+    // One crash per incident: touches within `crashGap` seconds of the last one are the same crash.
+    static constexpr float crashGap = 1.0f;
+    float sinceCrash = 1.0e9f;
+
+    void Crash(const char* why, float at)
+    {
+        if (sinceCrash < crashGap)
+            return;
+        sinceCrash = 0.0f;
+        crashWhy = why;
+        crashAt = at;
+        crashes++;
+    }
+
+    // A rigid contact on the tires or the tub, as the collision code counted them last frame: walls,
+    // another car, the car on its side. The tire model's own ground contacts are not in it.
+    // Penetrating, or speculative within `wallGap`: Jolt often stops a hit before the shapes overlap.
+    // The counts are for every car together: one car on track for now.
+    static constexpr float wallGap = 0.002f;    // m
+    // nullptr, or what touched: "tire", "tire (near)", "tub", "tub (near)"
+    static const char* TouchesWall()
+    {
+        const RCBuggySim::CollisionDebug& d = RCBuggySim::collisionDebug;
+        if (d.lastTouching[RCBuggySim::partTire] > 0) return "tire";
+        if (d.lastTouching[RCBuggySim::partTub] > 0) return "tub";
+        if (d.lastGap[RCBuggySim::partTire] < wallGap) return "tire (near)";
+        if (d.lastGap[RCBuggySim::partTub] < wallGap) return "tub (near)";
+        return nullptr;
+    }
+
     struct Path
     {
         std::shared_ptr<TrackGen::Build> build;
@@ -178,8 +301,10 @@ private:
                 continue;
             uint type = std::min(track.jumpType[jump.index], (uint)TrackGen::jumpTypeCount - 1);
             bool straight = !(type == TrackGen::jumpKicker && track.jumpHeight[jump.index] < smallKicker);
+            bool takeOffOnly = type == TrackGen::jumpTabletop || type == TrackGen::jumpSteps;
             jumpList += std::format("AI driver: jump {} {} {:.2f} m high at {:.1f} m{}\n", jump.index, TrackGen::jumpTypeNames[type],
-                track.jumpHeight[jump.index], Nearest(b, jump.centre) * b.ds, straight ? ", taken straight" : "");
+                track.jumpHeight[jump.index], Nearest(b, jump.centre) * b.ds,
+                !straight ? "" : takeOffOnly ? ", taken straight up to the take-off" : ", taken straight");
         }
         jumpListReady = true;
     }
@@ -225,7 +350,7 @@ private:
         }
         if (*seconds != 0 && elapsed > atof(seconds))
         {
-            Log("AI driver: {} laps in {:.0f} s, resets {}", lapsLogged, elapsed, resets);
+            Log("AI driver: {} laps in {:.0f} s, resets {}{}", lapsLogged, elapsed, resets, adaptive ? std::format(", blend {:.3f}", blend) : std::string());
             TerminateProcess(GetCurrentProcess(), 0);
         }
     }
@@ -259,6 +384,7 @@ private:
         float3 forward3 = float3((float)matrix[2].x, (float)matrix[2].y, (float)matrix[2].z);
 
         speed = rt->forwardSpeed;
+        sinceCrash += dt;
         stuckTime = fabsf(speed) < 1.0f && throttle > 0.5f ? stuckTime + dt : 0.0f;    // pushing, not moving
         const char* reset = ios.keys.pressed[VK_R] || ios.controller.reset ? "asked"
             : (float)position.y < Systems::Driver::fallOffHeight ? "fell off"
@@ -267,6 +393,7 @@ private:
         {
             resetWhy = reset;
             resetAt = arc;
+            Crash(reset, arc);
             driver.ResetVehicle(vehicle);
             stuckTime = 0.0f;
             lastNearest = -1;
@@ -300,6 +427,10 @@ private:
         BuildProfile(b, track, path.dir);
 
         arc = nearest * b.ds;
+        const char* wall = TouchesWall();
+        if (wall && !touchingWall)
+            Crash(wall, arc);
+        touchingWall = wall != nullptr;
         offset = TrackGen::Cross(b.tans[nearest], car - b.pts[nearest]);
 
         float lookahead = std::max(minLookahead, lookaheadTime * fabsf(speed));
@@ -311,7 +442,8 @@ private:
         {
             if (jump.index >= TRACK_MAX_JUMPS || (track.jumpType[jump.index] == TrackGen::jumpKicker && track.jumpHeight[jump.index] < smallKicker))
                 continue;
-            JumpBox box = Box(b, jump, path.dir);
+            JumpBox box = Box(b, track, jump, path.dir);
+            box.end = box.straightEnd;
             float along = TrackGen::Dot(car - box.centre, box.axis);
             float reach = box.end - box.start + approach;     // this stretch of the track, not one passing nearby
             if (ArcDistance(b, nearest, box.sample) > reach || !box.Covers(car, b.hws[nearest], approach))
@@ -498,7 +630,7 @@ private:
         for (const TrackGen::JumpPreview& jump : b.jumps)
             if (jump.index < TRACK_MAX_JUMPS && track.jumpType[jump.index] == TrackGen::jumpWhoops)
             {
-                JumpBox box = Box(b, jump, dir);
+                JumpBox box = Box(b, track, jump, dir);
                 for (int i = 0; i < n; i++)
                     if (box.Covers(b.pts[i], b.hws[i], 0.0f))
                         profile[i] = std::min(profile[i], whoopsSpeed);
@@ -523,6 +655,7 @@ private:
         TrackGen::V2 centre, axis;
         int sample = 0;                                         // the centerline sample nearest its centre
         float start = 0.0f, end = 0.0f, halfWidth = 0.0f;     // along the axis, from the centre
+        float straightEnd = 0.0f;                               // where taking it straight on ends
 
         // p (a point of the road `roadHalfWidth` wide there) is over the footprint or less than `before` metres ahead of it
         bool Covers(TrackGen::V2 p, float roadHalfWidth, float before) const
@@ -533,7 +666,7 @@ private:
         }
     };
 
-    static JumpBox Box(const TrackGen::Build& b, const TrackGen::JumpPreview& jump, int dir)
+    static JumpBox Box(const TrackGen::Build& b, const Components::Track& track, const TrackGen::JumpPreview& jump, int dir)
     {
         JumpBox box;
         box.sample = Nearest(b, jump.centre);
@@ -545,6 +678,9 @@ private:
         box.start = std::min(a, c);
         box.end = std::max(a, c);
         box.halfWidth = fabsf(TrackGen::Dot(jump.corners[3] - jump.centre, TrackGen::Left(jump.dir)));
+        uint type = track.jumpType[jump.index];
+        float takeOff = sign > 0.0f ? track.jumpUpLength[jump.index] : track.jumpDownLength[jump.index];
+        box.straightEnd = type == TrackGen::jumpTabletop || type == TrackGen::jumpSteps ? std::min(box.start + takeOff, box.end) : box.end;
         return box;
     }
 
@@ -569,11 +705,16 @@ private:
         ImGui::TextColored(GameStyle::gold, "AI driving (I to stop): %s", status);
         ImGui::Text("speed %5.1f / %5.1f m/s   offset %+5.2f m", speed, targetSpeed, offset);
         ImGui::Text("throttle %+5.2f   steering %+5.2f", throttle, steering);
-        for (Setting& setting : settings)
-        {
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::SliderFloat(setting.name, setting.value, setting.min, setting.max, setting.format);
-        }
+        if (ImGui::Checkbox("adaptive (slow -> fast)", &adaptive) && !adaptive && adaptStarted)
+            StopAdapt();
+        if (adaptive)
+            ImGui::Text("blend %.3f / ceiling %.3f   last crash: %s at %.1f m", blend, ceiling, crashWhy, crashAt);
+        else
+            for (Setting& setting : settings)
+            {
+                ImGui::SetNextItemWidth(220.0f);
+                ImGui::SliderFloat(setting.name, setting.value, setting.min, setting.max, setting.format);
+            }
         GameStyle::PopFont(font);
         ImGui::End();
     }
