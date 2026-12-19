@@ -42,6 +42,7 @@ public:
         GameWindow::Register(&carHud);
         GameWindow::Register(&gameMenu);
         GameWindow::Register(&carPicker);
+        aiDriver.On();
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear

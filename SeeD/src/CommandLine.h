@@ -8,6 +8,8 @@
 //   -allocTrace=count           call sites of the allocations in <count> frames, once assets settle (AllocTrace.h)
 //   -openAllWindows             editor shown with every window open (UI.h)
 //   -rcBench*                   the RC test bench's scripted runs (RCTestBench.h)
+//   -aiDrive[=seconds]          play with the AI driving the car, laps logged, quit after <seconds> (AIDriver.h)
+//   -aiSet=name=value,...       the AI driver's tuning at launch, names as in its panel (AIDriver.h)
 struct CommandLine
 {
     std::string project;
