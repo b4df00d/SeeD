@@ -8,9 +8,16 @@
 class GameOptions
 {
 public:
-    // Chase camera zoom: FollowCamera::fovMin / fovMax of the player's camera, in degrees.
+    // Chase camera zoom: FollowCamera::distanceMin / fovMin and distanceMax / fovMax of the
+    // player's camera, in metres and degrees.
+    float chaseDistanceNear = 0.0f;
     float chaseFovNear = 90.0f;
+    float chaseDistanceFar = 15.0f;
     float chaseFovFar = 30.0f;
+    // Driver view: FollowCamera::leadTime (seconds), leadZoom and leadSmoothTime (seconds).
+    float chaseLeadTime = 0.3f;
+    float chaseLeadZoom = 1.0f;
+    float chaseLeadSmooth = 0.15f;
 
     // Arrow keys: seconds for throttle / steering to ramp from 0 to full (Systems::Driver). 0 is instant.
     float keyThrottleRamp = 0.25f;
@@ -26,8 +33,13 @@ public:
         float value;
         while (f >> key >> value)
         {
-            if (key == "chaseFovNear") chaseFovNear = value;
+            if (key == "chaseDistanceNear") chaseDistanceNear = value;
+            else if (key == "chaseFovNear") chaseFovNear = value;
+            else if (key == "chaseDistanceFar") chaseDistanceFar = value;
             else if (key == "chaseFovFar") chaseFovFar = value;
+            else if (key == "chaseLeadTime") chaseLeadTime = value;
+            else if (key == "chaseLeadZoom") chaseLeadZoom = value;
+            else if (key == "chaseLeadSmooth") chaseLeadSmooth = value;
             else if (key == "keyThrottleRamp") keyThrottleRamp = value;
             else if (key == "keySteeringRamp") keySteeringRamp = value;
 #ifdef _DEBUG
@@ -48,8 +60,13 @@ public:
         if (!cam.IsValid() || !cam.Has<Components::FollowCamera>())
             return;
         Components::FollowCamera& follow = cam.Get<Components::FollowCamera>();
+        follow.distanceMin = chaseDistanceNear;
         follow.fovMin = chaseFovNear;
+        follow.distanceMax = chaseDistanceFar;
         follow.fovMax = chaseFovFar;
+        follow.leadTime = chaseLeadTime;
+        follow.leadZoom = chaseLeadZoom;
+        follow.leadSmoothTime = chaseLeadSmooth;
     }
 
     void Save()
@@ -60,8 +77,13 @@ public:
             IOs::Log("Game options: cannot write {}", filePath.c_str());
             return;
         }
+        f << "chaseDistanceNear " << chaseDistanceNear << "\n";
         f << "chaseFovNear " << chaseFovNear << "\n";
+        f << "chaseDistanceFar " << chaseDistanceFar << "\n";
         f << "chaseFovFar " << chaseFovFar << "\n";
+        f << "chaseLeadTime " << chaseLeadTime << "\n";
+        f << "chaseLeadZoom " << chaseLeadZoom << "\n";
+        f << "chaseLeadSmooth " << chaseLeadSmooth << "\n";
         f << "keyThrottleRamp " << keyThrottleRamp << "\n";
         f << "keySteeringRamp " << keySteeringRamp << "\n";
     }

@@ -22,8 +22,15 @@ public:
         bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
         ImGui::TextColored(GameStyle::dim, "Chase camera zoom");
-        Slider("Car near", &gameOptions.chaseFovNear, 10.0f, 120.0f, "%.0f deg", "Field of view when the car is close to the camera.");
-        Slider("Car far", &gameOptions.chaseFovFar, 10.0f, 120.0f, "%.0f deg", "Field of view when the car is far from the camera: lower zooms in.");
+        DistanceFov("Car near", &gameOptions.chaseDistanceNear, &gameOptions.chaseFovNear,
+                    "Field of view when the car is at this distance from the camera, or closer.");
+        DistanceFov("Car far", &gameOptions.chaseDistanceFar, &gameOptions.chaseFovFar,
+                    "Field of view when the car is at this distance from the camera, or further: lower zooms in.");
+
+        ImGui::TextColored(GameStyle::dim, "Driver view");
+        Slider("Lead", &gameOptions.chaseLeadTime, 0.0f, 1.0f, "%.2f s", "How far ahead of the car the camera aims, in seconds of its speed. 0 aims at the car.");
+        Slider("Lead zoom", &gameOptions.chaseLeadZoom, 0.0f, 2.0f, "%.2f", "How much the view widens with the lead: 0 not at all, 1 keeps the car as far from the edge of the screen as without it.");
+        Slider("Lead smoothing", &gameOptions.chaseLeadSmooth, 0.0f, 1.0f, "%.2f s", "How long the car's speed is averaged before it moves the lead and the zoom: higher is calmer, lower reacts faster.");
 
         ImGui::TextColored(GameStyle::dim, "Keyboard");
         Slider("Throttle ramp", &gameOptions.keyThrottleRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full throttle, and to let it go. 0 is instant.");
@@ -34,13 +41,26 @@ public:
     }
 
 private:
-    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip)
+    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = 260.0f)
     {
-        ImGui::SetNextItemWidth(260.0f);
+        ImGui::SetNextItemWidth(width);
         ImGui::SliderFloat(label, value, min, max, format);
         ImGui::SetItemTooltip("%s", tooltip);
         if (ImGui::IsItemDeactivatedAfterEdit())
             gameOptions.Save();
+    }
+
+    // One line: the distance, then the fov at that distance, then the label.
+    static void DistanceFov(const char* label, float* distance, float* fov, const char* tooltip)
+    {
+        float width = (260.0f - ImGui::GetStyle().ItemInnerSpacing.x) * 0.5f;
+        ImGui::PushID(label);
+        Slider("##distance", distance, 0.0f, 50.0f, "%.1f m", tooltip, width);
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+        Slider("##fov", fov, 10.0f, 120.0f, "%.0f deg", tooltip, width);
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextUnformatted(label);
+        ImGui::PopID();
     }
 };
 GameOptionsWindow gameOptionsWindow;

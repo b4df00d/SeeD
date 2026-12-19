@@ -193,6 +193,9 @@ knownComponents.push_back(
 			{ "fovMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMax), sizeof(Components::FollowCamera::fovMax), "vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
 			{ "onboardSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardSmoothTime), sizeof(Components::FollowCamera::onboardSmoothTime), "seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)" },
 			{ "onboardLevel", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardLevel), sizeof(Components::FollowCamera::onboardLevel), "how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)" },
+			{ "leadTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadTime), sizeof(Components::FollowCamera::leadTime), "seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
+			{ "leadZoom", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadZoom), sizeof(Components::FollowCamera::leadZoom), "how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)" },
+			{ "leadSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadSmoothTime), sizeof(Components::FollowCamera::leadSmoothTime), "seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
 		}
  	}); 
 // World.h

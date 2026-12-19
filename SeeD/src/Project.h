@@ -34,6 +34,7 @@ public:
     // .seed never holds it -- this line does. Line:
     //   followCamera <present> <mode> <distance> <height> <lookAtHeight> <smoothTime>
     //                <fovByDistance> <distanceMin> <distanceMax> <fovMin> <fovMax>
+    //                <onboardSmoothTime> <onboardLevel> <leadTime> <leadZoom> <leadSmoothTime>
     // A project without the line gets the component with its defaults; present = 0 is a camera
     // whose FollowCamera was deleted in the editor.
     bool hasFollowCamera = true;
@@ -213,7 +214,8 @@ public:
           << " " << followCamera.lookAtHeight << " " << followCamera.smoothTime
           << " " << (followCamera.fovByDistance ? 1 : 0) << " " << followCamera.distanceMin << " " << followCamera.distanceMax
           << " " << followCamera.fovMin << " " << followCamera.fovMax
-          << " " << followCamera.onboardSmoothTime << " " << followCamera.onboardLevel << "\n";
+          << " " << followCamera.onboardSmoothTime << " " << followCamera.onboardLevel
+          << " " << followCamera.leadTime << " " << followCamera.leadZoom << " " << followCamera.leadSmoothTime << "\n";
 
         f << "shaderStatsCsv " << (options.shaderStatsCsv ? 1 : 0) << "\n";
         f << "playerSystem " << (options.playerSystem ? 1 : 0) << "\n";
@@ -405,6 +407,15 @@ private:
                         fc.onboardSmoothTime = onboardSmoothTime;
                         fc.onboardLevel = onboardLevel;
                     }
+                    float leadTime, leadZoom;                  // and later
+                    if (ss >> leadTime >> leadZoom)
+                    {
+                        fc.leadTime = leadTime;
+                        fc.leadZoom = leadZoom;
+                    }
+                    float leadSmoothTime;
+                    if (ss >> leadSmoothTime)
+                        fc.leadSmoothTime = leadSmoothTime;
                     fc.mode = mode < (uint)Components::FollowCamera::Mode::count
                         ? (Components::FollowCamera::Mode)mode : Components::FollowCamera::Mode::follow;
                     hasFollowCamera = present != 0;

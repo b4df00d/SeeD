@@ -379,6 +379,11 @@ namespace Components
         // through a spring, like a gimbal on the mount, and can keep the horizon level.
         float onboardSmoothTime = 0.08f; // seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)
         float onboardLevel = 0.5f;       // how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)
+        // targetOnly: the aim leads the car by its velocity, and the fov opens by the angle that
+        // lead takes from the camera, so a fast car still has room ahead of it on screen.
+        float leadTime = 0.3f;  // seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
+        float leadZoom = 1.0f;  // how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)
+        float leadSmoothTime = 0.15f; // seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
     };
     struct Prefab : ComponentBase<Prefab>
     {
@@ -1978,6 +1983,13 @@ namespace Systems
         float3 driverSpot = float3(0);
         bool hasDriverSpot = false;
         float3 chaseCarPosition = float3(0);      // the followed car's origin this frame, for the zoom
+        // The car's velocity, from its position frame to frame through a spring
+        // (FollowCamera::leadSmoothTime): the physics step and the frame do not line up, so the raw
+        // difference jitters. Feeds FollowCamera::leadTime.
+        float3 chaseCarVelocity = float3(0);
+        float3 chaseCarVelocityRate = float3(0);
+        float3 chaseCarLastPosition = float3(0);
+        float chaseLeadAngle = 0.0f;              // radians between the car and the led aim, seen from the camera
         // FollowCamera::fovByDistance overwrites Camera::fovY while it drives it; the authored value
         // is kept here and put back the frame it stops, so the zoom never sticks to the free camera.
         bool fovDriven = false;
@@ -2130,6 +2142,8 @@ namespace Systems
             float4x4 carMatrix = ComputeWorldMatrix(target);
             float3 carPosition = carMatrix[3].xyz;
             chaseCarPosition = carPosition;
+            UpdateCarVelocity(carPosition, chaseEntity != packed, follow.leadSmoothTime);
+            chaseLeadAngle = 0.0f;
 
             // Yaw only. Letting the rig inherit the car's pitch and roll is what turns a chase
             // camera into a washing machine the first time the car lands on its side.
@@ -2140,7 +2154,9 @@ namespace Systems
             float scale = chaseCameraTarget.scale.load(std::memory_order_relaxed);
             float3 desiredPosition = carPosition - carForward * (follow.distance * scale)
                                                  + float3(0, follow.height * scale, 0);
-            float3 desiredLookAt = carPosition + float3(0, follow.lookAtHeight * scale, 0);
+            float3 carLookAt = carPosition + float3(0, follow.lookAtHeight * scale, 0);
+            float3 desiredLookAt = mode == Components::FollowCamera::Mode::targetOnly
+                ? carLookAt + chaseCarVelocity * follow.leadTime : carLookAt;
 
             if (mode == Components::FollowCamera::Mode::onboard)
             {
@@ -2227,7 +2243,36 @@ namespace Systems
                 return true;   // sitting on the target; keep last frame's rotation rather than NaN it
 
             trans.rotation = LookRotation(toTarget * (1.0f / toTargetLength));
+            if (mode == Components::FollowCamera::Mode::targetOnly)
+                chaseLeadAngle = AngleBetween(toTarget, carLookAt - chasePosition);
             return true;
+        }
+
+        void UpdateCarVelocity(float3 carPosition, bool cut, float smoothTime)
+        {
+            float dt = engineTime.deltaSeconds;
+            if (cut || dt <= 0.0f)
+            {
+                if (cut)
+                {
+                    chaseCarVelocity = float3(0);
+                    chaseCarVelocityRate = float3(0);
+                }
+                chaseCarLastPosition = carPosition;
+                return;
+            }
+            float3 velocity = (carPosition - chaseCarLastPosition) * (1.0f / dt);
+            chaseCarLastPosition = carPosition;
+            SmoothDamp(chaseCarVelocity, chaseCarVelocityRate, velocity, smoothTime, dt);
+        }
+
+        static float AngleBetween(float3 a, float3 b)
+        {
+            float lengths = (float)length(a) * (float)length(b);
+            if (lengths < 1.0e-8f)
+                return 0.0f;
+            float c = (float)dot(a, b) / lengths;
+            return acosf(c < -1.0f ? -1.0f : (c > 1.0f ? 1.0f : c));
         }
 
         // A vector given in the frame of the axes right / up / forward, in their space.
@@ -2314,6 +2359,8 @@ namespace Systems
 
         // FollowCamera::fovByDistance: fovMax at distanceMin, fovMin at distanceMax, linear and
         // clamped, from the camera's final position this frame (after the springs) to the car.
+        // targetOnly then opens it by leadZoom times the lead's angle on each side, so the car
+        // keeps its distance to the trailing edge of the screen.
         // On board the Camera's own fovY is used.
         void UpdateChaseFov(bool chasing)
         {
@@ -2341,7 +2388,8 @@ namespace Systems
             float range = follow.distanceMax - follow.distanceMin;
             float t = range > 1.0e-4f ? (distance - follow.distanceMin) / range : (distance >= follow.distanceMax ? 1.0f : 0.0f);
             t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            float fov = follow.fovMin + (follow.fovMax - follow.fovMin) * t;
+            const float toDegrees = 180.0f / 3.14159265f;
+            float fov = follow.fovMin + (follow.fovMax - follow.fovMin) * t + 2.0f * follow.leadZoom * chaseLeadAngle * toDegrees;
             cam.fovY = fov < 1.0f ? 1.0f : (fov > 170.0f ? 170.0f : fov);   // a 0 or 180 fov is a degenerate projection
         }
 
