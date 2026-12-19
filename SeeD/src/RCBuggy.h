@@ -2458,8 +2458,8 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
 }
 
 // Forward-declared in Physic.h, called by Jolt (OnContactValidate) on its workers with every body
-// locked -- reads the two bodies only. Rejects a tire cylinder's contact when its normal says
-// "ground under the tire" relative to the chassis: the tire model already carries that contact
+// locked -- reads the two bodies only. Rejects a tire cylinder's contact when the surface it touches
+// is "ground under the tire" relative to the chassis: the tire model already carries that contact
 // through its own cast, with suspension and slip. The same tire against a wall, a curb face,
 // another car, or the floor while the car is on its side / upside down stays a rigid contact.
 JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Body& body2, JPH::RVec3Arg baseOffset, const JPH::CollideShapeResult& result)
@@ -2469,15 +2469,19 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     if (!isBuggy(body1) && !isBuggy(body2))
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
 
-    // A tire contact is kept only when it is clearly NOT the tire model's: its normal is not
-    // "ground" relative to the chassis, AND it touches the tire above its lower quarter. The second
-    // test matters: a tire sitting a few mm in the floor also touches every active edge it rolls
+    // A tire contact is kept only when it is clearly NOT the tire model's: the surface it touches is
+    // not "ground" relative to the chassis, AND it touches the tire above its lower quarter.
+    // The surface's own normal, not the contact's: a tire landing 20 mm deep in a flat floor gets an
+    // EPA axis out through its flat side (along the axle) -- kept as a wall, that hit took a landing
+    // car from 8 to 1.5 m/s in one frame and flipped it (2026-12-19, AI driver runs).
+    // The second test matters: a tire sitting a few mm in the floor also touches every active edge it rolls
     // over (jump crests, seams, the foot of a ramp), and EPA's normal there is sideways or forward
     // -- a rigid contact on that is a kick out of nowhere. A wall, another car, or the floor when
     // the car is on its side or on its roof touches the tire at mid height or above.
     // Which part of a buggy the hit is on (-1 = not a buggy's), and whether to drop it.
     CollisionDebug& dbg = collisionDebug;
-    auto judge = [&](const JPH::Body& b, const JPH::SubShapeID& subShape, JPH::Vec3Arg pushOut, JPH::Vec3Arg point, bool& reject) -> int
+    auto judge = [&](const JPH::Body& b, const JPH::SubShapeID& subShape, JPH::Vec3Arg point,
+                     const JPH::Body& other, const JPH::SubShapeID& otherSubShape, JPH::Vec3Arg otherPoint, bool& reject) -> int
     {
         reject = false;
         if (!b.IsDynamic())
@@ -2500,7 +2504,8 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
             return partTire;
         }
         JPH::Vec3 up = b.GetRotation() * JPH::Vec3::sAxisY();
-        if (dbg.tireGroundFilter.load(std::memory_order_relaxed) && pushOut.Dot(up) > groundMinUp)
+        JPH::Vec3 surface = other.GetWorldSpaceSurfaceNormal(otherSubShape, baseOffset + otherPoint);
+        if (dbg.tireGroundFilter.load(std::memory_order_relaxed) && surface.Dot(up) > groundMinUp)
         {
             reject = true;
             return partTire;
@@ -2519,8 +2524,8 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     // mPenetrationAxis moves shape 2 out of shape 1: body 2 is pushed along it, body 1 against it.
     JPH::Vec3 axis = result.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     bool reject1, reject2;
-    int part1 = judge(body1, result.mSubShapeID1, -axis, result.mContactPointOn1, reject1);
-    int part2 = judge(body2, result.mSubShapeID2, axis, result.mContactPointOn2, reject2);
+    int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, body2, result.mSubShapeID2, result.mContactPointOn2, reject1);
+    int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, body1, result.mSubShapeID1, result.mContactPointOn1, reject2);
     bool reject = reject1 || reject2;
     if (part1 >= 0) dbg.Record(part1, !reject, result.mPenetrationDepth);
     if (part2 >= 0) dbg.Record(part2, !reject, result.mPenetrationDepth);
