@@ -257,28 +257,24 @@ struct ShaderBucketDebugEntry
 // material is dirty again (UpdateMaterials), so shifting index assignment across frames would leave
 // untouched materials silently pointing at the wrong bucket.
 //
-// Meshlet counts are maintained INCREMENTALLY (added on an instance's first load, subtracted on
-// release -- see AddInstanceContribution/ReleaseInstanceContribution), NOT recomputed from a
-// per-frame scan: UpdateInstances skips loaded-and-not-dirty instances for performance, so a naive
-// "sum what ran this frame" total would silently undercount once instances settle into the
-// non-dirty steady state.
+// Bucket sizes are kept per (bucket, mesh) pair as an instance count, set each time UpdateInstances
+// uploads an instance and cleared on release (SetInstanceContribution/ReleaseInstanceContribution),
+// NOT recomputed from a per-frame instance scan: UpdateInstances skips loaded-and-not-dirty
+// instances. The meshlet count is read from the mesh at snapshot time, so a mesh reloaded in its
+// slot with more meshlets (a track rebuild rewrites its meshes under the same name) resizes the
+// bucket at once; a count captured at first load would leave it short, and CullingMeshlets would
+// drop the meshlets past the end.
 class ShaderBucketRegistry
 {
     std::mutex lock;
     std::unordered_map<assetID, uint> bucketIndex;         // assetID -> stable bucket index
     std::vector<assetID> bucketShaderAssetId;               // index -> assetID
     std::vector<bool> bucketDoubleSided;                    // index -> sidedness (same shader can back two buckets)
-    // std::deque, not std::vector: std::atomic is non-movable/non-copyable so a vector could never
-    // grow past its first allocation, and deque additionally guarantees push/emplace_back at the
-    // end never invalidates references to existing elements -- required here since callers look up
-    // a bucket's atomic once (under lock) and may keep using that reference afterward.
-    std::deque<std::atomic<uint32_t>> bucketMeshletCounts;  // index -> current live meshlet count
-    // instance -> (bucketIndex, meshletCount) it added on first load, so release can subtract
-    // exactly that back out.
-    std::unordered_map<World::Entity, std::pair<uint, uint>> instanceContribution;
+    std::vector<std::unordered_map<uint, uint>> bucketMeshes; // index -> mesh storage index -> instance count
+    std::unordered_map<World::Entity, std::pair<uint, uint>> instanceContribution; // instance -> (bucket, mesh storage index)
 
-    // Caller must hold lock. Shared by GetOrRegister and AddInstanceContribution so lookup-or-register
-    // and any follow-up counter mutation happen under a single critical section.
+    // Caller must hold lock. Shared by GetOrRegister and SetInstanceContribution so lookup-or-register
+    // and any follow-up count change happen under a single critical section.
     // A bucket is one (shader, sidedness) pair: the sidedness picks the PSO cull mode and whether
     // culling.hlsl may cone-cull its meshlets, so the two can't share a draw.
     uint GetOrRegister_NoLock(assetID shaderId, bool doubleSided)
@@ -293,8 +289,40 @@ class ShaderBucketRegistry
         bucketIndex[key] = index;
         bucketShaderAssetId.push_back(shaderId);
         bucketDoubleSided.push_back(doubleSided);
-        bucketMeshletCounts.emplace_back(0u);
+        bucketMeshes.emplace_back();
         return index;
+    }
+
+    // Caller must hold lock.
+    void Remove_NoLock(uint bucket, uint meshIndex)
+    {
+        auto& meshes = bucketMeshes[bucket];
+        auto it = meshes.find(meshIndex);
+        if (it == meshes.end())
+            return;
+        if (--it->second == 0)
+            meshes.erase(it);
+    }
+
+    // The most meshlets any LOD of the mesh can emit: CullingInstances may pick any of them.
+    static uint MaxLodMeshlets(const std::unordered_map<uint, Mesh>& meshes, uint meshIndex)
+    {
+        auto it = meshes.find(meshIndex);
+        if (it == meshes.end())
+            return 0;
+        uint count = 0;
+        for (uint i = 0; i < it->second.lodCount; i++)
+            count = std::max(count, it->second.LODs[i].meshletCount);
+        return count;
+    }
+
+    // Caller must hold lock.
+    uint BucketMeshlets_NoLock(uint bucket, const std::unordered_map<uint, Mesh>& meshes)
+    {
+        uint total = 0;
+        for (auto& [meshIndex, instances] : bucketMeshes[bucket])
+            total += instances * MaxLodMeshlets(meshes, meshIndex);
+        return total;
     }
 
 public:
@@ -306,50 +334,47 @@ public:
         return GetOrRegister_NoLock(shaderId, doubleSided);
     }
 
-    // Registers (first-load only) this instance's meshlet-count contribution to its shader's
-    // bucket, and records exactly what was added so ReleaseInstanceContribution can undo it
-    // precisely. Everything happens under one lock so the bucket lookup/registration and the
-    // counter increment are atomic with respect to each other and to concurrent releases.
-    void AddInstanceContribution(World::Entity entity, assetID shaderId, bool doubleSided, uint meshletCount)
+    // Records which bucket and mesh this instance draws with, moving it if either changed since
+    // its last upload (a mesh or material swap on a loaded instance).
+    void SetInstanceContribution(World::Entity entity, assetID shaderId, bool doubleSided, uint meshIndex)
     {
         std::lock_guard<std::mutex> lk(lock);
         uint bucket = GetOrRegister_NoLock(shaderId, doubleSided);
-        bucketMeshletCounts[bucket].fetch_add(meshletCount, std::memory_order_relaxed);
-        instanceContribution[entity] = { bucket, meshletCount };
+        auto it = instanceContribution.find(entity);
+        if (it != instanceContribution.end())
+        {
+            if (it->second == std::pair<uint, uint>{ bucket, meshIndex })
+                return;
+            Remove_NoLock(it->second.first, it->second.second);
+        }
+        bucketMeshes[bucket][meshIndex]++;
+        instanceContribution[entity] = { bucket, meshIndex };
     }
 
-    // Undo exactly the meshlet-count contribution an instance added on its first load, so a
-    // released instance's shader bucket shrinks back down instead of leaking a stale over-large
-    // count into next frame's buffer sizing.
     void ReleaseInstanceContribution(World::Entity entity)
     {
         std::lock_guard<std::mutex> lk(lock);
         auto it = instanceContribution.find(entity);
         if (it == instanceContribution.end())
             return;
-        uint bucket = it->second.first;
-        uint meshletCount = it->second.second;
-        if (bucket < bucketMeshletCounts.size())
-            bucketMeshletCounts[bucket].fetch_sub(meshletCount, std::memory_order_relaxed);
+        Remove_NoLock(it->second.first, it->second.second);
         instanceContribution.erase(it);
     }
 
-    // Exclusive prefix-sum the persistent, incrementally-maintained per-bucket meshlet counts (see
-    // AddInstanceContribution/ReleaseInstanceContribution -- NOT a per-frame instance scan, which
-    // would silently undercount once instances settle into the loaded-and-not-dirty steady state)
-    // into per-bucket base offsets for the single shared meshletsCulledArgs buffer, and snapshot
-    // (shaderAssetId, baseOffset, meshletCount) per bucket for GBuffers::Render to iterate. O(bucket
-    // count), not O(instance count). Returns the total meshlet count across every bucket.
-    uint BuildFrameSnapshot(StructuredUploadBuffer<uint>& offsets, std::vector<ShaderBucketInfo>& buckets)
+    // Exclusive prefix-sum of the per-bucket meshlet counts into per-bucket base offsets for the
+    // single shared meshletsCulledArgs buffer, and snapshot (shaderAssetId, baseOffset, meshletCount)
+    // per bucket for GBuffers::Render to iterate. O(distinct (bucket, mesh) pairs), not O(instance
+    // count). Returns the total meshlet count across every bucket.
+    uint BuildFrameSnapshot(StructuredUploadBuffer<uint>& offsets, std::vector<ShaderBucketInfo>& buckets, const std::unordered_map<uint, Mesh>& meshes)
     {
         std::lock_guard<std::mutex> lk(lock);
-        uint bucketCount = (uint)bucketMeshletCounts.size();
+        uint bucketCount = (uint)bucketMeshes.size();
         offsets.Clear();
         buckets.clear();
         uint totalMeshlets = 0;
         for (uint b = 0; b < bucketCount; b++)
         {
-            uint count = bucketMeshletCounts[b].load(std::memory_order_relaxed);
+            uint count = BucketMeshlets_NoLock(b, meshes);
             offsets.Add(totalMeshlets); // exclusive prefix sum
             ShaderBucketInfo info;
             info.shaderAssetId = bucketShaderAssetId[b];
@@ -365,27 +390,20 @@ public:
         return totalMeshlets;
     }
 
-    // Debug-UI-only snapshot of every bucket's live state, including per-bucket instance count
-    // (instanceContribution is only ever as large as the currently-loaded instance count, so
-    // this O(bucket count + instance count) walk is fine for an opt-in, not-every-frame window --
-    // unlike BuildFrameSnapshot, which runs unconditionally every frame and must stay O(bucket count)).
-    std::vector<ShaderBucketDebugEntry> GetDebugStats()
+    // Debug-UI-only snapshot of every bucket's live state.
+    std::vector<ShaderBucketDebugEntry> GetDebugStats(const std::unordered_map<uint, Mesh>& meshes)
     {
         std::lock_guard<std::mutex> lk(lock);
-        uint bucketCount = (uint)bucketMeshletCounts.size();
+        uint bucketCount = (uint)bucketMeshes.size();
         std::vector<ShaderBucketDebugEntry> result(bucketCount);
         for (uint b = 0; b < bucketCount; b++)
         {
             result[b].shaderAssetId = bucketShaderAssetId[b];
             result[b].bucketIndex = b;
-            result[b].meshletCount = bucketMeshletCounts[b].load(std::memory_order_relaxed);
+            result[b].meshletCount = BucketMeshlets_NoLock(b, meshes);
             result[b].instanceCount = 0;
-        }
-        for (auto& kv : instanceContribution)
-        {
-            uint bucket = kv.second.first;
-            if (bucket < result.size())
-                result[bucket].instanceCount++;
+            for (auto& [meshIndex, instances] : bucketMeshes[b])
+                result[b].instanceCount += instances;
         }
         return result;
     }
@@ -1584,10 +1602,47 @@ public:
         buildMeshDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|BuildMeshDispatch");
         instancePrefixShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\culling.hlsl|InstancePrefix");
     }
+
+#ifndef SEED_DEPLOY
+    uint readBackBuckets = 0;
+    uint droppedLogged = 0;
+
+    // Meshlets that passed culling but had no room left in their bucket (BuildMeshDispatchArgs clamps
+    // each bucket's draw to its capacity): wanted (meshletsCounter) minus drawn (meshDispatchArgs),
+    // read back from an earlier frame, logged when it changes.
+    void LogDroppedMeshlets(View* view)
+    {
+        if (readBackBuckets == 0)
+            return;
+        uint* wanted = nullptr;
+        HLSL::MeshDispatchArgs* drawn = nullptr;
+        view->viewContext.meshletsCounter.ReadBackMap((void**)&wanted);
+        view->viewContext.meshDispatchArgs.ReadBackMap((void**)&drawn);
+        uint dropped = 0;
+        for (uint b = 0; b < readBackBuckets; b++)
+            dropped += wanted[b] > drawn[b].meshletCount ? wanted[b] - drawn[b].meshletCount : 0;
+        view->viewContext.meshDispatchArgs.ReadBackUnMap();
+        view->viewContext.meshletsCounter.ReadBackUnMap();
+        if (dropped != droppedLogged)
+            IOs::Log("Culling: {} visible meshlets dropped, their shader bucket is too small", dropped);
+        droppedLogged = dropped;
+    }
+
+    void ReadBackDrawCounts(View* view)
+    {
+        uint counters = view->viewContext.meshletsCounter.ReadBack(commandBuffer.Get());
+        uint args = view->viewContext.meshDispatchArgs.ReadBack(commandBuffer.Get());
+        readBackBuckets = std::min({ counters, args, (uint)view->viewWorld.shaderBuckets.size() });
+    }
+#endif
+
     void Render(View* view) override
     {
         ZoneScoped;
         Open();
+#ifndef SEED_DEPLOY
+        LogDroppedMeshlets(view);
+#endif
 
         view->viewContext.instancesCulledArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
         // the culled lists are read by the GBuffer mesh shaders (SRV), only meshDispatchArgs is an indirect argument
@@ -1675,6 +1730,10 @@ public:
             commandBuffer->SetCompute(buildMeshDispatch, commonResourcesIndicesAddress, viewContextAddress);
             commandBuffer->cmd->Dispatch(buildMeshDispatch.DispatchX((uint)view->viewWorld.shaderBuckets.size()), 1, 1);
         }
+
+#ifndef SEED_DEPLOY
+        ReadBackDrawCounts(view);
+#endif
 
         // unconditional (was inside the sort branch): the frame-start transition above always assumes this state
         view->viewContext.meshletsCulledArgsSorted.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -3798,12 +3857,6 @@ public:
                             effectiveMesh = &overrideIt->second;
                     }
 
-                    // Captured before the flag is set below: true only the frame this instance
-                    // actually transitions from not-loaded to loaded (not on a later dirty-refresh
-                    // of an already-loaded instance) -- the exact point the plan calls out for
-                    // hooking the incremental shader-bucket meshlet-count contribution.
-                    bool firstLoad = !loaded;
-
                     state.flags |= Components::State::Flags::loaded;
 
                     // everything should be loaded to be able to draw the instance
@@ -3836,17 +3889,7 @@ public:
                     viewWorld.instances.AddOrUpdate(ent, instance);
                     localMeshletCount += effectiveMesh->LODs[0].meshletCount;
 
-                    if (firstLoad)
-                    {
-                        // This instance's meshlets weren't previously counted in any shader bucket
-                        // -- record the exact amount so release can subtract precisely this much
-                        // back out later (Instance's RemoveCallback -> ShaderBucketRegistry::
-                        // ReleaseInstanceContribution, wired in ViewWorld::On()). Not hit again on
-                        // later dirty-refresh frames, so in-place mesh/material mutation of an
-                        // already-loaded instance is a known, documented limitation (doesn't happen
-                        // anywhere in the codebase today).
-                        viewWorld.shaderBucketRegistry.AddInstanceContribution(ent, shaderCmp.id, materialCmp.doubleSided, effectiveMesh->LODs[0].meshletCount);
-                    }
+                    viewWorld.shaderBucketRegistry.SetInstanceContribution(ent, shaderCmp.id, materialCmp.doubleSided, effectiveMesh->storageIndex);
 
                     // instanceDirty is consumed exactly here (this is its only reader): clear it so
                     // an instance edited once (gizmo, terrain node pool reuse) is re-uploaded once,
@@ -4383,7 +4426,7 @@ public:
                 // See ShaderBucketRegistry::BuildFrameSnapshot: NOT viewWorld.meshletsCount, which
                 // only sums instances touched *this* frame and would silently undercount once
                 // instances settle into the loaded-and-not-dirty steady state.
-                uint totalMeshlets = this->viewWorld.shaderBucketRegistry.BuildFrameSnapshot(this->viewWorld.shaderBucketOffsets.Get(), this->viewWorld.shaderBuckets);
+                uint totalMeshlets = this->viewWorld.shaderBucketRegistry.BuildFrameSnapshot(this->viewWorld.shaderBucketOffsets.Get(), this->viewWorld.shaderBuckets, assetLibrary.meshLoader.storage.allMeshes);
 
                 this->viewContext.meshletsCulledArgs.Resize(totalMeshlets);
                 this->viewContext.meshletsCulledArgsSorted.Resize(totalMeshlets);
@@ -4767,7 +4810,7 @@ public:
         // Snapshot under the registry's own lock (see ShaderBucketRegistry::GetDebugStats) --
         // separate from BuildFrameSnapshot, which the render loop uses every frame and must
         // stay minimal, so this window carries its own (slightly heavier) per-bucket walk.
-        std::vector<ShaderBucketDebugEntry> stats = renderer.mainView.viewWorld.shaderBucketRegistry.GetDebugStats();
+        std::vector<ShaderBucketDebugEntry> stats = renderer.mainView.viewWorld.shaderBucketRegistry.GetDebugStats(assetLibrary.meshLoader.storage.allMeshes);
 
         uint totalMeshlets = 0;
         uint totalInstances = 0;
