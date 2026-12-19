@@ -42,6 +42,7 @@ public:
         GameWindow::Register(&carHud);
         GameWindow::Register(&gameMenu);
         GameWindow::Register(&carPicker);
+        GameWindow::Register(&gameOptionsWindow);
         aiDriver.On();
         // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer). Before
         // the systems that hook into it (TrackBuilder's carpet shape, RC buggy).

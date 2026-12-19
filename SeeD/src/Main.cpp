@@ -136,6 +136,7 @@ EngineState engineState;
 #include "Project.h"
 #include "CarPicker.h"     // after RCBuggy.h, Driver.h and Project.h
 #include "RCTestBench.h"     // after Project.h (project dir), Driver.h (autopilot) and CarPicker.h (scripted picks)
+#include "GameOptions.h"     // after World.h: overrides components of the player camera
 #include "GameMenu.h"     // after Track.h and RCBuggy.h: opens their editor windows
 #include "AIDriver.h"     // after Track.h and Driver.h: drives the player's car (I)
 #include "Engine.h"
@@ -176,6 +177,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     ios.window.windowInstance = hInstance;
 
     project.Load(projectArg);
+    gameOptions.Load(project.SceneAbs("gameOptions.txt"));
     project.Setup();
     project.SetupRenderSettings();
 

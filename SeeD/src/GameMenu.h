@@ -1,14 +1,61 @@
 #pragma once
 
+// In-game window (a GameWindow, UI.h), opened from the game menu: the player's options (GameOptions.h),
+// saved as soon as one is changed. Open or not, it applies them every frame.
+class GameOptionsWindow : public GameWindow
+{
+public:
+    bool isOpen = false;
+
+    void Update() override
+    {
+        gameOptions.Apply();
+        if (!isOpen)
+            return;
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 24.0f, viewport->WorkPos.y + 100.0f), ImGuiCond_Appearing);
+        if (!ImGui::Begin("Options##game", &isOpen, GameWindow::baseFlags | ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::End();
+            return;
+        }
+        bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
+
+        ImGui::TextColored(GameStyle::dim, "Chase camera zoom");
+        Slider("Car near", &gameOptions.chaseFovNear, 10.0f, 120.0f, "%.0f deg", "Field of view when the car is close to the camera.");
+        Slider("Car far", &gameOptions.chaseFovFar, 10.0f, 120.0f, "%.0f deg", "Field of view when the car is far from the camera: lower zooms in.");
+
+        ImGui::TextColored(GameStyle::dim, "Keyboard");
+        Slider("Throttle ramp", &gameOptions.keyThrottleRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full throttle, and to let it go. 0 is instant.");
+        Slider("Steering ramp", &gameOptions.keySteeringRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full lock, and to come back to centre. 0 is instant.");
+
+        GameStyle::PopFont(font);
+        ImGui::End();
+    }
+
+private:
+    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip)
+    {
+        ImGui::SetNextItemWidth(260.0f);
+        ImGui::SliderFloat(label, value, min, max, format);
+        ImGui::SetItemTooltip("%s", tooltip);
+        if (ImGui::IsItemDeactivatedAfterEdit())
+            gameOptions.Save();
+    }
+};
+GameOptionsWindow gameOptionsWindow;
+
 // In-game HUD (a GameWindow, UI.h), top left: a row of icon buttons.
 //   Exit        quits the game (to be replaced by a main menu)
 //   Cars        opens / closes the car picker (CarPicker.h)
 //   Car setup   shows the editor with the RC Setup window (RCBuggy.h) open
 //   Track setup same with the Track Editor (Track.h), on the selected track or else the first one
+//   Options     opens / closes the game options (GameOptionsWindow above)
 //   Camera      cycles the chase camera (FollowCamera on the player's camera): follow -> targetOnly
 //               (the driver's view; Systems::Player puts the camera back on the driver's spot)
 //               -> onboard (on the car's camera mount) -> follow
-// Only one of the two setup windows is open at a time: each button closes the other.
+// Only one of the two setup windows is open at a time: each button closes the other. Cars and Options
+// share their spot under the menu the same way.
 // The icons are drawn with ImDrawList (no icon font), so they scale with the button size.
 class GameMenu : public GameWindow
 {
@@ -32,7 +79,17 @@ public:
             engineState.quitRequested = true;
         ImGui::SameLine();
         if (IconButton("cars", Icon::Cars, "Cars"))
+        {
+            gameOptionsWindow.isOpen = false;
             carPicker.Toggle();
+        }
+        ImGui::SameLine();
+        if (IconButton("options", Icon::Options, "Options"))
+        {
+            if (carPicker.isOpen)
+                carPicker.Toggle();
+            gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
+        }
         ImGui::SameLine();
         // the two setup windows share the middle of the screen: opening one closes the other
         if (IconButton("car", Icon::CarSetup, "Car setup"))
@@ -89,7 +146,7 @@ private:
         }
     }
 
-    enum class Icon { Exit, Cars, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
+    enum class Icon { Exit, Cars, Options, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
     static constexpr float pi = 3.14159265f;
 
     static bool IconButton(const char* id, Icon icon, const char* tooltip)
@@ -133,6 +190,18 @@ private:
                 ImVec2 w(c.x + side * r, bodyBottom);
                 dl->AddCircleFilled(w, r * 0.38f, bgOpaque, 16);
                 dl->AddCircle(w, r * 0.38f, col, 16, t);
+            }
+            break;
+        }
+        case Icon::Options:
+        {
+            // three sliders: a line each, with its knob at a different place
+            const float knobs[3] = { 0.35f, -0.45f, 0.1f };
+            for (int i = 0; i < 3; i++)
+            {
+                float y = c.y + (i - 1) * r * 0.8f;
+                dl->AddLine(ImVec2(c.x - r * 1.1f, y), ImVec2(c.x + r * 1.1f, y), col, t * 0.7f);
+                dl->AddCircleFilled(ImVec2(c.x + knobs[i] * r * 1.1f, y), r * 0.26f, col, 12);
             }
             break;
         }

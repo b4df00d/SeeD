@@ -16,6 +16,13 @@ namespace Systems
 
         bool wasPlaying = false;
 
+        // The arrow keys ramp each axis toward -1, 0 or 1 instead of jumping: seconds from 0 to full,
+        // the same back to 0. 0 is instant. Set by the player's options (GameOptions.h).
+        float keyThrottleRampTime = 0.25f;
+        float keySteeringRampTime = 0.15f;
+        float keyThrottle = 0.0f;
+        float keySteering = 0.0f;
+
         // Every car ResetVehicle teleported this frame (player, and later AI / network drivers going
         // through the same function). Cleared at the start of Update, read by systems that
         // runAfter Driver -- Systems::LapTimer voids the lap of a car that was reset.
@@ -155,6 +162,8 @@ namespace Systems
                         SetInput(vehicle, 0.0f, 0.0f);
                     wasPlaying = false;
                 }
+                keyThrottle = 0.0f;
+                keySteering = 0.0f;
                 PublishChaseTarget(World::Entity());
                 return;
             }
@@ -181,12 +190,11 @@ namespace Systems
             if (keys.pressed[VK_R] || pad.reset || fellOff)
                 ResetVehicle(vehicle);
 
-            float throttle = 0.0f;
-            if (keys.down[VK_UP])    throttle += 1.0f;
-            if (keys.down[VK_DOWN])  throttle -= 1.0f;
-            float steering = 0.0f;
-            if (keys.down[VK_RIGHT]) steering += 1.0f;
-            if (keys.down[VK_LEFT])  steering -= 1.0f;
+            float dt = engineTime.deltaSeconds;
+            keyThrottle = Ramp(keyThrottle, KeyAxis(keys, VK_DOWN, VK_UP), keyThrottleRampTime, dt);
+            keySteering = Ramp(keySteering, KeyAxis(keys, VK_LEFT, VK_RIGHT), keySteeringRampTime, dt);
+            float throttle = keyThrottle;
+            float steering = keySteering;
 
             // A game controller / RC radio (IOs::controller), analog. The keyboard wins on each axis
             // while one of its keys is held.
@@ -197,6 +205,19 @@ namespace Systems
             }
 
             SetInput(vehicle, throttle, steering);
+        }
+
+        static float KeyAxis(const IOs::Keys& keys, int negative, int positive)
+        {
+            return (keys.down[positive] ? 1.0f : 0.0f) - (keys.down[negative] ? 1.0f : 0.0f);
+        }
+
+        static float Ramp(float value, float target, float rampTime, float dt)
+        {
+            if (rampTime <= 0.0f)
+                return target;
+            float step = dt / rampTime;
+            return std::clamp(target, value - step, value + step);
         }
     };
 }
