@@ -7,7 +7,8 @@
 // Outside Deploy, a .rcsetup whose header comments name its visual, relative to the project,
 //   # visual: Source\Lego\LandRover42110_RC.fbx
 // gets a Refresh button: RC Setup's "Load setup..." then "Load visual..." (RCBuggy.h) on the driven
-// car, which is then saved as <name>.seed. Deploy ships no Source, only the prefabs.
+// car, which is then saved as <name>.seed. Picking a car whose prefab is older than its setup or visual
+// refreshes it the same way. Deploy ships no Source, only the prefabs.
 // While it is open the camera orbits the car (Systems::Player::orbit): left drag turns, wheel zooms.
 class CarPicker : public GameWindow
 {
@@ -74,7 +75,7 @@ public:
     {
         Scan();
         World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
-        for (const Car& c : cars)
+        for (Car& c : cars)
             if (c.name == name && car.IsValid() && !c.prefab.empty())
             {
                 Pick(car, c);
@@ -136,7 +137,7 @@ private:
         }
     }
 
-    void Pick(World::Entity car, const Car& c)
+    void Pick(World::Entity car, Car& c)
     {
         World::LoadResult loaded = world.Load(project.SceneAbs(c.prefab));
         World::Entity next = loaded.root;
@@ -174,9 +175,25 @@ private:
         picked = next;
         pickedName = c.name;
         status = "";
+#ifndef SEED_DEPLOY
+        if (Stale(c))
+            Refresh(next, c);
+#endif
     }
 
 #ifndef SEED_DEPLOY
+    // The prefab is older than its setup or its visual: one of them was edited since it was saved.
+    bool Stale(const Car& c)
+    {
+        namespace fs = std::filesystem;
+        if (c.setup.empty())
+            return false;
+        std::error_code ec;
+        auto time = [&](const String& file) { return fs::last_write_time(fs::path(project.SceneAbs(file).c_str()), ec); };
+        fs::file_time_type prefab = time(c.prefab);
+        return time(c.setup) > prefab || time(c.visual) > prefab;
+    }
+
     void Refresh(World::Entity car, Car& c)
     {
         String report;
