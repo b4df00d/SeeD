@@ -2620,7 +2620,7 @@ void RCBuggySim::Manager::On()
 {
     world.GetSystem<Physics>().physicsSystem.SetContactListener(&rcBuggyContactListener);
     world.GetSystem<Physics>().physicsSystem.SetSimShapeFilter(&rcBuggyShapeFilter);
-    world.GetSystem<Physics>().shapeOverride = RCBuggyChassisShape;
+    world.GetSystem<Physics>().shapeOverrides.push_back(RCBuggyChassisShape);
 }
 
 void RCBuggySim::Manager::Off()
@@ -2629,7 +2629,7 @@ void RCBuggySim::Manager::Off()
     Shutdown();
     world.GetSystem<Physics>().physicsSystem.SetContactListener(nullptr);
     world.GetSystem<Physics>().physicsSystem.SetSimShapeFilter(nullptr);
-    world.GetSystem<Physics>().shapeOverride = nullptr;
+    world.GetSystem<Physics>().RemoveShapeOverride(RCBuggyChassisShape);
 }
 
 // =================================================================================================

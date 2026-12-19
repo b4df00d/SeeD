@@ -43,6 +43,10 @@ public:
         GameWindow::Register(&gameMenu);
         GameWindow::Register(&carPicker);
         aiDriver.On();
+        // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer). Before
+        // the systems that hook into it (TrackBuilder's carpet shape, RC buggy).
+        world.Register(physics);
+        world.Register(physicsStep);
         // Exclusive systems, chained in this order: streaming first, then the track pieces built on
         // top of it -- all before the parallel phase, so their static bodies are synced the frame
         // they appear
@@ -51,9 +55,6 @@ public:
         world.Register(terrainStreaming);
         trackBuilder.runAfter = { &terrainStreaming };
         world.Register(trackBuilder);
-        // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer)
-        world.Register(physics);
-        world.Register(physicsStep);
         rcBuggyManager.runAfter = { &physics };
         world.Register(rcBuggyManager);
         calibration.On();

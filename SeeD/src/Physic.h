@@ -28,7 +28,7 @@ namespace Components
 
     struct CollisionShape : ComponentBase<CollisionShape>
     {
-        uint   shapeType = 0;          // 0 = Box, 1 = Sphere, 2 = Capsule, 3 = Cylinder, 4 = ConvexHull, 5 = Mesh, 6 = None (only the child colliders). On an entity WITHOUT a RigidBody, the shape joins the nearest ancestor's body as a compound part.
+        uint   shapeType = 0;          // 0 = Box, 1 = Sphere, 2 = Capsule, 3 = Cylinder, 4 = ConvexHull, 5 = Mesh, 6 = None (only the child colliders), 7 = Custom (built by a system, Physics::shapeOverrides). On an entity WITHOUT a RigidBody, the shape joins the nearest ancestor's body as a compound part.
         Handle<Mesh> mesh;             // shapeType 4/5 only
         float3 halfExtent;             // Box: half size on each axis. Sphere: .x = radius. Capsule/Cylinder: .x = radius, .y = half height of the cylindrical section (a capsule's total height is 2*(.y + .x)).
         float3 offset;                 // shape origin relative to the entity Transform (Jolt rotates around the shape's center of mass)
@@ -297,10 +297,12 @@ struct Physics : Systems::SystemBase
     PhysicsBroadPhaseLayerInterface broadPhaseLayerInterface;
     PhysicsObjectVsBroadPhaseLayerFilter objectVsBroadPhaseLayerFilter;
     PhysicsObjectLayerPairFilter objectLayerPairFilter;
-    // A system that builds its own collider for some entities sets this (RC buggy chassis compound,
-    // RCBuggy.h): true with outShape filled = use it, already placed in the entity frame (offset
-    // included); false = build the CollisionShape as usual.
-    std::function<bool(World::Entity ent, const Components::CollisionShape& collisionShape, float convexRadius, JPH::ShapeRefC& outShape)> shapeOverride;
+    // Systems that build their own collider for some entities add one (RC buggy chassis compound,
+    // RCBuggy.h; track carpet height field, Track.h): true with outShape filled = use it, already placed
+    // in the entity frame (offset included); false = not theirs.
+    using ShapeOverride = bool (*)(World::Entity ent, const Components::CollisionShape& collisionShape, float convexRadius, JPH::ShapeRefC& outShape);
+    std::vector<ShapeOverride> shapeOverrides;
+    void RemoveShapeOverride(ShapeOverride o) { shapeOverrides.erase(std::remove(shapeOverrides.begin(), shapeOverrides.end(), o), shapeOverrides.end()); }
     JPH::PhysicsSystem physicsSystem;
 
     struct BodyRecord
@@ -1239,8 +1241,11 @@ private:
         // Capsule/Cylinder = .x radius, .y half height of the CYLINDRICAL section (Jolt's convention -- a capsule's total height is 2 * (halfExtent.y + halfExtent.x)).
         JPH::ShapeRefC shape;
         JPH::ShapeSettings::ShapeResult shapeResult;
-        const bool chassisCompound = shapeOverride && shapeOverride(ent, collisionShape, convexRadius, shape);
-        if (!chassisCompound)
+        bool overridden = false;
+        for (ShapeOverride o : shapeOverrides)
+            if (!overridden)
+                overridden = o(ent, collisionShape, convexRadius, shape);
+        if (!overridden)
         switch (collisionShape.shapeType)
         {
         case 0:
@@ -1298,7 +1303,7 @@ private:
                 collisionShape.offset[axis] = 0.0f;
             hasOffset |= collisionShape.offset[axis] != 0.0f;
         }
-        if (hasOffset && !chassisCompound)
+        if (hasOffset && !overridden)
         {
             JPH::ShapeSettings::ShapeResult offsetResult = JPH::RotatedTranslatedShapeSettings(JPH::Vec3(collisionShape.offset[0], collisionShape.offset[1], collisionShape.offset[2]), JPH::Quat::sIdentity(), shape).Create();
             if (offsetResult.HasError())

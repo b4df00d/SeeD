@@ -3447,13 +3447,8 @@ public:
                     }
                     ImGui::SetItemTooltip("Lap start/finish gate: drive through it along its local +Z (the arrow) while playing.\nThe lap timer HUD shows up in play mode.");
                     if (ImGui::MenuItem("Track"))
-                    {
-                        World::Entity track = MakeTrack();
-                        editorState.selectedObject = track;
-                        editorState.dirtyHierarchy = true;
-                        trackEditorWindow.Edit(track, TrackEditorWindow::Mode::draw);
-                    }
-                    ImGui::SetItemTooltip("RC track generator: draw the centerline in the Track Editor, the road, walls, curbs,\nfloor, jumps, colliders and lap timer gate are generated around it (Track.h).");
+                        trackEditorWindow.AskNewTrack();
+                    ImGui::SetItemTooltip("RC track generator: choose the carpet strips, then draw the centerline on them in the Track Editor;\nwalls, curbs, jumps, colliders and lap timer gate are generated around it (Track.h).");
                     if (ImGui::MenuItem("Gym"))
                     {
                         World::Entity gym = MakeGym();

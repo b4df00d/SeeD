@@ -6,7 +6,7 @@
 //    every generation setting and the material handles. A track is one entity, and one .seed
 //    (File > Save prefab on it pulls the materials and their textures along through the handles).
 //  - Systems::TrackBuilder regenerates the geometry whenever the component changes (debounced):
-//    road, borders or shared cell walls, curbs or marker discs, floor, start line, jumps. Each piece
+//    carpet strips, borders or shared cell walls, curbs or marker discs, start line, jumps. Each piece
 //    is a TRANSIENT child entity of the track (Instance + static mesh collider), never saved: a
 //    loaded track rebuilds itself. A transient StartLine child feeds the lap timer (LapTimer.h).
 //  - TrackEditorWindow: a top-down 2D editor (draw, move, insert and delete points, place jumps).
@@ -40,7 +40,6 @@ namespace Components
         bool autoCorners = true;                       // round every clicked corner so the road never folds
         float cornerRadius = 1.0f;                     // min centerline radius, raised to half width + border + clearance @drag(0.01, 0.1, 50) @format(%.2f m)
         float step = 0.25f;                             // sample step along the centerline @drag(0.005, 0.05, 2) @format(%.3f m)
-        float roadHeight = 0.002f;                       // road surface above the floor @drag(0.0005, 0, 0.1) @format(%.4f m)
         float uvTile = 1.0f;                           // metres per UV tile @drag(0.01, 0.01, 20) @format(%.2f m)
         float sectionLength = 10.0f;                    // road / border meshes are cut every sectionLength metres @drag(0.1, 1, 100) @format(%.1f m)
         // ---- borders and walls @group(Borders and walls)
@@ -67,9 +66,13 @@ namespace Components
         float discGap = 0.0f; // edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping) @drag(0.005, -0.5, 1) @format(%.3f m) @showIf(curbStyle==1)
         float discOffset = 0.0f; // outer disc edge relative to the road edge (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==1)
         uint discSegments = 16; // @range(6, 64) @showIf(curbStyle==1)
-        // ---- floor, start line, physics @group(Floor and physics, closed)
-        bool floorCarpet = true;
-        float floorMargin = 1.0f; // @drag(0.05, 0, 50) @format(%.2f m)
+        // ---- carpet area: strips of carpet laid side by side along local X, centred on the track's origin.
+        //      They are the only ground (road material): the track is drawn inside them. @group(Carpet area)
+        uint stripCount = 9; // @range(1, 64)
+        float stripWidth = 2.0f; // @drag(0.01, 0.2, 10) @format(%.2f m)
+        float stripLength = 30.0f; // @drag(0.1, 1, 200) @format(%.1f m)
+        float seamTape = 0.05f;                         // width of the tape over each seam between two strips, 0 = none @drag(0.001, 0, 0.5) @format(%.3f m)
+        // ---- start line, physics @group(Start line and physics, closed)
         bool startLine = true; // a white line at the first point, and the lap timer's gate
         bool colliders = true;
         float friction = 0.2f; // @drag(0.01, 0, 2) @format(%.2f)
@@ -91,9 +94,11 @@ namespace Components
         float crackSpacing = 0.35f;                     // size of the cells between cracks @drag(0.005, 0.05, 5) @format(%.2f m) @showIf(surface>=2)
         float jumpWear = 0.004f;                         // depth of the worn spots, mostly at take-offs and landings: dirt erodes, carpet ramps get dents and warps @drag(0.0002, 0, 0.1) @format(%.4f m)
         float jumpWearSize = 0.6f;                      // size of a worn spot @drag(0.005, 0.02, 2) @format(%.3f m)
-        // ---- jumps, placed along the centerline
+        // ---- jumps, placed on a segment of the centerline (from one clicked point to the next)
         uint jumpCount = 0; // @hidden
-        float jumpDistance[TRACK_MAX_JUMPS] = {};    // metres along the centerline from the first point @hidden
+        uint jumpSegment[TRACK_MAX_JUMPS] = {};      // from point jumpSegment to the next one @hidden
+        float jumpAlong[TRACK_MAX_JUMPS] = {};       // 0..1 along that segment @hidden
+        float jumpDistance[TRACK_MAX_JUMPS] = {};    // legacy: metres along the whole centerline, < 0 once the track editor converted it @hidden
         float jumpOffset[TRACK_MAX_JUMPS] = {};      // metres to the left of the centerline @hidden
         uint jumpType[TRACK_MAX_JUMPS] = {};         // 0 tabletop, 1 kicker, 2 double, 3 bump, 4 whoops, 5 steps @hidden
         float jumpWidth[TRACK_MAX_JUMPS] = {};       // 0 = the road width at that point @hidden
@@ -115,7 +120,6 @@ namespace Components
         float removedWallZ[TRACK_MAX_REMOVED_WALLS] = {}; // @hidden
         // ---- materials @group(Materials, closed)
         Handle<Material> roadMaterial;
-        Handle<Material> floorMaterial;
         Handle<Material> borderMaterial;
         Handle<Material> ropeMaterial;
         Handle<Material> curbRedMaterial;
@@ -125,7 +129,7 @@ namespace Components
         // ---- names the generated mesh assets (Track<id>_<piece>), made unique per track by the builder
         uint trackId = 0; // @hidden
         // ---- lap checkpoints (Components::Checkpoint gates, LapTimer.h), every checkpointSpacing metres
-        bool checkpoints = true; // checkpoint gates along the track: a lap only counts when the car went through all of them, in order @group(Floor and physics)
+        bool checkpoints = true; // checkpoint gates along the track: a lap only counts when the car went through all of them, in order @group(Start line and physics)
         float checkpointSpacing = 10.0f; // @drag(0.1, 1, 1000) @format(%.1f m)
         // ---- reference image under the 2D editor (a photo / plan of the real track), track local XZ
         Handle<Texture> referenceImage; // @hidden
@@ -146,7 +150,9 @@ namespace Components
         }
         void ResetJump(uint j)
         {
-            jumpDistance[j] = 0.0f;
+            jumpSegment[j] = 0;
+            jumpAlong[j] = 0.0f;
+            jumpDistance[j] = -1.0f;
             jumpOffset[j] = 0.0f;
             jumpType[j] = 0;
             jumpWidth[j] = 0.0f;
@@ -259,9 +265,9 @@ namespace TrackGen
     enum CurbStyle : uint { curbStripes = 0, curbDiscs = 1 };
     enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpSteps = 5, jumpTypeCount };
     static const char* jumpTypeNames[jumpTypeCount] = { "Tabletop", "Kicker", "Double", "Bump", "Whoops", "Steps" };
-    enum Material : uint { matRoad = 0, matFloor, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
-    static const char* materialNames[matCount] = { "Road", "Floor", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
-    enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner };
+    enum Material : uint { matRoad = 0, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
+    static const char* materialNames[matCount] = { "Road", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
+    enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner, issueOutside };
 
     static constexpr float pi = 3.14159265358979f;
 
@@ -308,6 +314,23 @@ namespace TrackGen
     }
 
     static float BorderWidth(const Components::Track& s) { return s.borderType != borderNone ? s.borderWidth : 0.0f; }
+
+    // The carpet strips' rectangle, track local: strips run along X and stack along Z, centred on the origin.
+    inline void CarpetArea(const Components::Track& s, V2& mn, V2& mx)
+    {
+        V2 half = { 0.5f * std::max(s.stripLength, 1.0f), 0.5f * std::max(s.stripCount, 1u) * std::max(s.stripWidth, 0.2f) };
+        mn = -half;
+        mx = half;
+    }
+    // p moved inside the carpet, far enough from its edges for a road of widthMul x trackWidth and its borders.
+    inline V2 InsideCarpet(const Components::Track& s, V2 p, float widthMul)
+    {
+        V2 mn, mx;
+        CarpetArea(s, mn, mx);
+        float m = 0.5f * s.trackWidth * widthMul + BorderWidth(s);
+        V2 inset = { std::min(m, 0.5f * (mx.x - mn.x)), std::min(m, 0.5f * (mx.y - mn.y)) };
+        return { Clamp(p.x, mn.x + inset.x, mx.x - inset.x), Clamp(p.y, mn.y + inset.y, mx.y - inset.y) };
+    }
 
     // ---------------------------------------------------------------------------------------------
     //  Surface relief: smooth noise plus potholes and bumps, all from the track's seed
@@ -706,6 +729,7 @@ namespace TrackGen
         // resampled centerline
         std::vector<V2> pts, tans, nors;
         std::vector<float> hws, curv;
+        std::vector<float> pointArc;        // per clicked point: arc length where the centerline passes it
         bool cyclic = false;
         float ds = 0.0f;
         float total = 0.0f;
@@ -720,8 +744,9 @@ namespace TrackGen
         bool hasStart = false;
         V2 startPos, startDir;
         float startHalfWidth = 0.0f;
-        bool hasFloor = false;
-        V2 floorMin, floorMax;
+        V2 areaMin, areaMax;                // the carpet strips
+        std::vector<float> carpetHeights;   // their collider: carpetSamples^2 heights over areaMin..areaMax, one Jolt height field (no seams)
+        uint carpetSamples = 0;
         std::vector<Issue> issues;
         double milliseconds = 0.0;
         // geometry
@@ -843,11 +868,16 @@ namespace TrackGen
     }
 
     // Turns a clicked polyline into a drivable path made of straights and arcs.
+    // pointDense: per clicked point, the dense index where the path passes it (the middle of its corner arc).
     static void RoundedPoly(const std::vector<V2>& P, const std::vector<float>& rad, bool cyclic, const Components::Track& s,
-                            std::vector<V2>& dense, std::vector<float>& drad, std::vector<V2>& issues)
+                            std::vector<V2>& dense, std::vector<float>& drad, std::vector<int>& pointDense, std::vector<V2>& issues)
     {
         std::vector<Circle> circ = CornerCircles(P, rad, cyclic, s);
+        int n = (int)P.size();
         int m = (int)circ.size();
+        pointDense.resize(n);
+        for (int i = 0; i < n; i++)
+            pointDense[i] = i;
         int nseg = cyclic ? m : m - 1;
         struct Tangent { V2 P1, P2, t; };
         std::vector<Tangent> tang;
@@ -878,17 +908,29 @@ namespace TrackGen
                 drad.push_back(r0 * (1.0f - f) + r1 * f);
             }
         };
+        // the clicked points of a (merged) circle are spread evenly over its arc
+        auto markPoints = [&](const Circle& c, int steps)
+        {
+            int k0 = (int)dense.size();
+            int points = (c.last - c.first + n) % n + 1;
+            for (int q = 0; q < points; q++)
+                pointDense[(c.first + q) % n] = k0 + (int)roundf(steps * (q + 0.5f) / points);
+        };
         auto addArc = [&](int i)
         {
             const Circle& c = circ[i];
             if (c.s == 0 || c.R <= 0.0f)
+            {
+                markPoints(c, 0);
                 return;
+            }
             V2 tIn = tang[(i - 1 + nseg) % nseg].t, tOut = tang[i % nseg].t;
             float ang = atan2f(Cross(tIn, tOut), Dot(tIn, tOut));
             if (c.s * ang < 0.0f)
                 ang = fabsf(ang) < pi / 2 ? 0.0f : ang + c.s * 2.0f * pi;
             V2 u0 = -Left(tIn) * (float)c.s;
             int steps = std::max(1, (int)(fabsf(ang) * c.R / 0.05f));
+            markPoints(c, steps);
             for (int k = 0; k <= steps; k++)
             {
                 dense.push_back(c.C + Rot(u0, ang * k / steps) * c.R);
@@ -909,12 +951,14 @@ namespace TrackGen
         }
         else
         {
+            addArc(0);
             addLine(0, 0.0f, 1.0f);
             for (int i = 1; i < m - 1; i++)
             {
                 addArc(i);
                 addLine(i, 0.0f, 1.0f);
             }
+            addArc(m - 1);
             dense.push_back(tang.back().P2);
             drad.push_back(circ.back().rad);
         }
@@ -930,6 +974,7 @@ namespace TrackGen
         uint count = std::min(s.pointCount, (uint)TRACK_MAX_POINTS);
         std::vector<V2> P;
         std::vector<float> rr;
+        std::vector<uint> source;   // clicked point index of each P
         for (uint i = 0; i < count; i++)
         {
             V2 v = { s.pointX[i], s.pointZ[i] };
@@ -938,6 +983,7 @@ namespace TrackGen
             if (!P.empty() && Length(v - P.back()) < 1e-4f)
                 continue;
             P.push_back(v);
+            source.push_back(i);
             float w = s.pointWidth[i];
             rr.push_back(IsFinite(w) && w > 0.0f && w < 100.0f ? w : 1.0f);
         }
@@ -946,6 +992,7 @@ namespace TrackGen
         {
             P.pop_back();
             rr.pop_back();
+            source.pop_back();
         }
         if (P.size() < 2)
             return false;
@@ -954,22 +1001,28 @@ namespace TrackGen
 
         std::vector<V2> dense;
         std::vector<float> drad;
+        std::vector<int> pointDense;
         if (s.autoCorners && (P.size() >= 3 || !cyclic))
-            RoundedPoly(P, rr, cyclic, s, dense, drad, cornerIssues);
+            RoundedPoly(P, rr, cyclic, s, dense, drad, pointDense, cornerIssues);
         else
         {
             dense = P;
             drad = rr;
+            for (int i = 0; i < (int)P.size(); i++)
+                pointDense.push_back(i);
         }
 
         std::vector<V2> pts;
         std::vector<float> rads;
+        std::vector<uint> denseToPts(dense.size());
         for (uint i = 0; i < (uint)dense.size(); i++)
         {
-            if (!pts.empty() && Length(dense[i] - pts.back()) < 1e-6f)
-                continue;
-            pts.push_back(dense[i]);
-            rads.push_back(drad[i]);
+            if (pts.empty() || Length(dense[i] - pts.back()) >= 1e-6f)
+            {
+                pts.push_back(dense[i]);
+                rads.push_back(drad[i]);
+            }
+            denseToPts[i] = (uint)pts.size() - 1;
         }
         if (pts.size() < 2)
             return false;
@@ -984,6 +1037,14 @@ namespace TrackGen
         float total = cum.back();
         if (total < 1e-4f)
             return false;
+
+        // skipped clicked points (invalid, duplicates) sit where the previous kept one does
+        b.pointArc.assign(count, -1.0f);
+        for (uint q = 0; q < (uint)P.size(); q++)
+            b.pointArc[source[q]] = fmodf(cum[denseToPts[std::min(pointDense[q], (int)dense.size() - 1)]], total);
+        for (uint i = 0; i < count; i++)
+            if (b.pointArc[i] < 0.0f)
+                b.pointArc[i] = i > 0 ? b.pointArc[i - 1] : b.pointArc[source[0]];
 
         int samples = std::max(8, (int)roundf(total / std::max(s.step, 0.01f)));
         float ds = total / samples;
@@ -1513,6 +1574,21 @@ namespace TrackGen
                             tpar[c] = t;
                         }
                     }
+                }
+            }
+            // the carpet's edge bounds the cells: past it (less half a border) the field reads as outside
+            V2 amn, amx;
+            CarpetArea(s, amn, amx);
+            float e = 0.5f * border;
+            for (int i = 0; i < ny; i++)
+            {
+                float py = y0 + i * h;
+                for (int j = 0; j < nx; j++)
+                {
+                    float px = x0 + j * h;
+                    float out = std::max({ amn.x + e - px, px - (amx.x - e), amn.y + e - py, py - (amx.y - e) });
+                    size_t c = (size_t)i * nx + j;
+                    best[c] = std::max(best[c], W + out);
                 }
             }
             label.assign(cells, 0.0f);
@@ -2103,6 +2179,55 @@ namespace TrackGen
         return u;
     }
 
+    // Start arc length and length of the centerline from clicked point i to the next one.
+    static void SegmentSpan(const Build& b, uint i, float& a0, float& span)
+    {
+        uint n = (uint)b.pointArc.size();
+        a0 = b.pointArc[i];
+        span = b.pointArc[(i + 1) % n] - a0;
+        if (b.cyclic && span < 0.0f)
+            span += b.total;
+    }
+    static uint SegmentCount(const Build& b)
+    {
+        uint n = (uint)b.pointArc.size();
+        return n < 2 ? 0 : b.cyclic ? n : n - 1;
+    }
+
+    // Arc length of jump j along the centerline.
+    static float JumpArc(const Build& b, const Components::Track& s, uint j)
+    {
+        if (s.jumpDistance[j] >= 0.0f)
+            return s.jumpDistance[j];
+        uint segs = SegmentCount(b);
+        if (segs == 0)
+            return 0.0f;
+        float a0, span;
+        SegmentSpan(b, std::min(s.jumpSegment[j], segs - 1), a0, span);
+        return a0 + Clamp(s.jumpAlong[j], 0.0f, 1.0f) * span;
+    }
+
+    // The segment and fraction along it of arc length u.
+    static void ArcToSegment(const Build& b, float u, uint& segment, float& along)
+    {
+        segment = 0;
+        along = 0.0f;
+        for (uint i = 0; i < SegmentCount(b); i++)
+        {
+            float a0, span;
+            SegmentSpan(b, i, a0, span);
+            float d = u - a0;
+            if (b.cyclic)
+                d = fmodf(fmodf(d, b.total) + b.total, b.total);
+            if (d >= 0.0f && d <= span + 1e-4f)
+            {
+                segment = i;
+                along = span > 0.0f ? Clamp(d / span, 0.0f, 1.0f) : 0.0f;
+                return;
+            }
+        }
+    }
+
     // Where jump j sits: centre, its axes (reversed jumps point backwards) and half width.
     static bool JumpFrame(const Build& b, const Components::Track& s, uint j, V2& c, V2& Tj, V2& Nj, float& w)
     {
@@ -2110,7 +2235,7 @@ namespace TrackGen
             return false;
         V2 p, T;
         float hw;
-        FrameAt(b, s.jumpDistance[j], p, T, hw);
+        FrameAt(b, JumpArc(b, s, j), p, T, hw);
         V2 N = Left(T);
         c = p + N * s.jumpOffset[j];
         Tj = s.jumpReverse[j] ? -T : T;
@@ -2143,6 +2268,52 @@ namespace TrackGen
     }
 
     // The wall nearest to p, if closer than reach, else -1.
+    // Cuts every wall into equal open chunks of at most maxLength, so they can be removed one by one.
+    // Cuts fall inside a segment: both sides end square to the same direction and meet exactly.
+    static std::vector<Polyline> SplitWalls(const std::vector<Polyline>& walls, float maxLength)
+    {
+        std::vector<Polyline> out;
+        for (const Polyline& w : walls)
+        {
+            std::vector<V2> pts = w.pts;
+            if (w.closed && !pts.empty())
+                pts.push_back(pts[0]);
+            float total = 0.0f;
+            for (uint i = 1; i < (uint)pts.size(); i++)
+                total += Length(pts[i] - pts[i - 1]);
+            uint chunks = std::max(1u, (uint)ceilf(total / maxLength));
+            if (chunks == 1 || pts.size() < 2)
+            {
+                out.push_back(w);
+                continue;
+            }
+            float len = total / chunks, along = 0.0f;
+            Polyline chunk;
+            chunk.pts.push_back(pts[0]);
+            for (uint i = 1; i < (uint)pts.size(); i++)
+            {
+                V2 a = pts[i - 1], b = pts[i];
+                float segL = Length(b - a), at = 0.0f;
+                while (along + (segL - at) > len && segL > 1e-9f)
+                {
+                    at += len - along;
+                    V2 cut = Lerp(a, b, at / segL);
+                    chunk.pts.push_back(cut);
+                    out.push_back(chunk);
+                    chunk.pts = { cut };
+                    along = 0.0f;
+                }
+                along += segL - at;
+                chunk.pts.push_back(b);
+            }
+            if (chunk.pts.size() >= 2 && along > 1e-4f)
+                out.push_back(chunk);
+            else if (!out.empty())
+                out.back().pts.back() = pts.back();    // rounding left a sliver: the last chunk ends on the wall's end
+        }
+        return out;
+    }
+
     static int NearestWall(const std::vector<Polyline>& walls, V2 p, float reach)
     {
         int found = -1;
@@ -2160,6 +2331,7 @@ namespace TrackGen
 
     // A removal point keeps hold of its wall while the track is edited, within this distance.
     static const float removedWallReach = 0.5f;
+    static const float wallChunkLength = 4.0f;    // walls are cut into chunks of at most this, each removable by hand
 
     static std::vector<bool> RemovedWalls(const Components::Track& s, const std::vector<Polyline>& walls)
     {
@@ -2189,7 +2361,6 @@ namespace TrackGen
         ComputeCurvature(b);
         uint n = (uint)b.pts.size();
         float tile = std::max(s.uvTile, 0.01f);
-        float rz = s.roadHeight;
         bool cyclic = b.cyclic;
         float ds = b.ds;
         uint nseg = cyclic ? n : n - 1;
@@ -2219,21 +2390,23 @@ namespace TrackGen
             cells->Init(b, s, border, s.wallResolution * (opt.preview ? 2.0f : 1.0f));
         }
 
-        // ---- the ground: the road's bounds plus the floor margin (and the cell walls' reach)
-        V2 mn = { big, big }, mx = { -big, -big };
+        // ---- the ground: the carpet strips; the road must stay on them
+        CarpetArea(s, b.areaMin, b.areaMax);
+        V2 groundMin = b.areaMin, groundMax = b.areaMax;
         float roadArea = 0.0f;
         for (uint i = 0; i < n; i++)
         {
-            V2 l = b.pts[i] + b.nors[i] * b.hws[i], r = b.pts[i] - b.nors[i] * b.hws[i];
-            mn = { std::min({ mn.x, l.x, r.x }), std::min({ mn.y, l.y, r.y }) };
-            mx = { std::max({ mx.x, l.x, r.x }), std::max({ mx.y, l.y, r.y }) };
             roadArea += 2.0f * b.hws[i] * ds;
+            for (int side : { 1, -1 })
+            {
+                V2 e = b.pts[i] + b.nors[i] * (side * (b.hws[i] + border));
+                if (e.x < groundMin.x || e.x > groundMax.x || e.y < groundMin.y || e.y > groundMax.y)
+                    issues.Add(e, issueOutside, "The road leaves the carpet - move the points inside");
+            }
         }
-        float mg = s.floorMargin + border + (cells ? cells->W + 0.5f * border : 0.0f);
-        V2 groundMin = { mn.x - mg, mn.y - mg }, groundMax = { mx.x + mg, mx.y + mg };
 
-        // ---- surface relief, shared by the road and the floor: waviness everywhere; potholes, bumps
-        //      and cracks on dirt, scattered over the whole ground at the road's density
+        // ---- surface relief of the ground: waviness everywhere; potholes, bumps and cracks on dirt,
+        //      scattered over the whole ground at the road's density
         float fine = std::max(s.surfaceResolution, 0.005f);
         Relief relief;
         relief.seed = Hash(s.surfaceSeed);
@@ -2275,55 +2448,6 @@ namespace TrackGen
                     p.y += relief.At({ p.x, p.z });
         };
 
-        // ---- road surface (smooth, top-down planar UVs: seamless across sections): roadHeight above the
-        //      ground, a grid of about surfaceResolution when it has relief; skirts close both edges.
-        float maxHw = 0.0f;
-        for (float hw : b.hws)
-            maxHw = std::max(maxHw, hw);
-        uint cols = std::max(1u, std::min((uint)ceilf(2.0f * maxHw / res), 512u));
-        uint sub = std::max(1u, std::min((uint)ceilf(ds / res), 64u));
-        uint stride = cols + 3;                         // cols + 1 across, then the two skirt bottoms
-        for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
-        {
-            std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
-            Piece piece;
-            piece.name = std::format("Road_S{:02}", sec);
-            MeshSet& ms = piece.mesh;
-            std::vector<V2> rowNormal;
-            for (uint a = 0; a < (uint)idxs.size(); a++)
-            {
-                int i0 = idxs[a], i1 = idxs[std::min(a + 1, (uint)idxs.size() - 1)];
-                for (uint k = 0; k < (a + 1 < (uint)idxs.size() ? sub : 1u); k++)
-                {
-                    float t = (float)k / sub;
-                    V2 p = Lerp(b.pts[i0], b.pts[i1], t);
-                    V2 N = Normalize(Lerp(b.nors[i0], b.nors[i1], t));
-                    float hw = b.hws[i0] + (b.hws[i1] - b.hws[i0]) * t;
-                    for (uint col = 0; col <= cols; col++)
-                        ms.Add(Ground(p + N * (hw * (1.0f - 2.0f * col / cols)), rz));
-                    ms.Add(Ground(p + N * hw, 0.0f));
-                    ms.Add(Ground(p - N * hw, 0.0f));
-                    rowNormal.push_back(N);
-                }
-            }
-            drape(ms);
-            auto uvOf = [&](uint v) { return V2{ ms.pos[v].x / tile, ms.pos[v].z / tile }; };
-            auto quad = [&](uint a, uint b, uint c, uint d, int group, V3 hint)
-            {
-                ms.AddQuad(a, b, c, d, uvOf(a), uvOf(b), uvOf(c), uvOf(d), matRoad, group, hint);
-            };
-            for (uint r = 0; r + 1 < (uint)rowNormal.size(); r++)
-            {
-                uint v = r * stride, w = v + stride;
-                for (uint col = 0; col < cols; col++)
-                    quad(v + col, v + col + 1, w + col + 1, w + col, 1, up);
-                quad(v + cols + 1, v, w, w + cols + 1, 0, Flat(rowNormal[r]));                           // skirts
-                quad(v + cols + 2, v + cols, w + cols, w + cols + 2, 0, Flat(-rowNormal[r]));
-            }
-            if (opt.meshes)
-                b.pieces.push_back(std::move(piece));
-        }
-
         // ---- borders: shared cell walls, or battens / rope following both road edges
         if (s.borderType != borderNone)
         {
@@ -2334,6 +2458,7 @@ namespace TrackGen
             if (cells)
             {
                 cells->Extract((int)s.wallSmooth, s.clearance, b.walls, issues);
+                b.walls = SplitWalls(b.walls, wallChunkLength);
                 b.wallRemoved = RemovedWalls(s, b.walls);
                 if (opt.meshes)
                     for (uint k = 0; k < (uint)b.walls.size(); k++)
@@ -2533,7 +2658,7 @@ namespace TrackGen
                 piece.collider = false;
                 MeshSet& ms = piece.mesh;
                 // A checkered strip across the road, two rows of ~10 cm squares (white: the CurbWhite
-                // material, black: Rope), raised 3 mm above the road so it never z-fights with it.
+                // material, black: Rope), raised 3 mm above the carpet so it never z-fights with it.
                 int cols = std::max(2, (int)roundf(2.0f * hw / 0.1f));
                 float sq = 2.0f * hw / cols;
                 for (int row = 0; row < 2; row++)
@@ -2546,8 +2671,8 @@ namespace TrackGen
                         uint lo[4], hi[4];
                         for (int k = 0; k < 4; k++)
                         {
-                            lo[k] = ms.Add(Ground(c[k], rz - 0.001f));
-                            hi[k] = ms.Add(Ground(c[k], rz + 0.003f));
+                            lo[k] = ms.Add(Ground(c[k], -0.001f));
+                            hi[k] = ms.Add(Ground(c[k], 0.003f));
                         }
                         ms.AddQuad(hi[0], hi[1], hi[2], hi[3], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, up);
                         V3 sideHint[4] = { Flat(-N), Flat(T), Flat(N), Flat(-T) };
@@ -2562,77 +2687,55 @@ namespace TrackGen
             }
         }
 
-        // ---- floor: the ground around the road, in tiles of about 8 m when it has relief. Under the road
-        //      it sinks 1 cm, so the two grids never cross where they do not share vertices.
-        if (s.floorCarpet && mn.x < big * 0.5f)
+        // ---- carpet: one mesh per strip, and a strip of tape over each seam. They share their edges and never
+        //      overlap. A grid of about surfaceResolution when the ground has relief.
+        if (opt.meshes)
         {
-            b.hasFloor = true;
-            b.floorMin = groundMin;
-            b.floorMax = groundMax;
-            if (opt.meshes)
+            uint strips = std::max(s.stripCount, 1u);
+            float width = (groundMax.y - groundMin.y) / strips;
+            float tape = Clamp(s.seamTape, 0.0f, 0.5f * width);
+            uint gx = std::max(1u, std::min((uint)ceilf((groundMax.x - groundMin.x) / res), 4096u));
+            auto band = [&](std::string name, float y0, float y1, uint mat)
             {
-                V2 size = groundMax - groundMin;
-                uint gx = std::max(1u, std::min((uint)ceilf(size.x / res), 4096u)), gy = std::max(1u, std::min((uint)ceilf(size.y / res), 4096u));
-                V2 cell = { size.x / gx, size.y / gy };
-                auto at = [&](uint i, uint j) { return V2{ groundMin.x + cell.x * i, groundMin.y + cell.y * j }; };
-                std::vector<uint8_t> under((gx + 1) * (gy + 1), 0);
-                if (!relief.Flat())
-                    for (uint i = 0; i < nseg; i++)
+                Piece piece;
+                piece.name = std::move(name);
+                piece.collider = false;
+                MeshSet& ms = piece.mesh;
+                uint gy = std::max(1u, std::min((uint)ceilf((y1 - y0) / res), 4096u));
+                for (uint y = 0; y <= gy; y++)
+                    for (uint x = 0; x <= gx; x++)
+                        ms.Add(Ground({ groundMin.x + (groundMax.x - groundMin.x) * x / gx, y0 + (y1 - y0) * y / gy }, 0.0f));
+                drape(ms);
+                auto uvOf = [&](uint k) { return V2{ ms.pos[k].x / tile, ms.pos[k].z / tile }; };
+                for (uint y = 0; y < gy; y++)
+                    for (uint x = 0; x < gx; x++)
                     {
-                        uint i1 = (i + 1) % n;
-                        float h0 = b.hws[i] - res, h1 = b.hws[i1] - res;
-                        if (h0 <= 0.0f || h1 <= 0.0f)
-                            continue;
-                        V2 q[4] = { b.pts[i] + b.nors[i] * h0, b.pts[i] - b.nors[i] * h0, b.pts[i1] - b.nors[i1] * h1, b.pts[i1] + b.nors[i1] * h1 };
-                        V2 lo = q[0], hi = q[0];
-                        for (V2 c : q)
-                        {
-                            lo = { std::min(lo.x, c.x), std::min(lo.y, c.y) };
-                            hi = { std::max(hi.x, c.x), std::max(hi.y, c.y) };
-                        }
-                        uint x0 = (uint)Clamp(ceilf((lo.x - groundMin.x) / cell.x), 0.0f, (float)gx), x1 = (uint)Clamp(floorf((hi.x - groundMin.x) / cell.x), 0.0f, (float)gx);
-                        uint y0 = (uint)Clamp(ceilf((lo.y - groundMin.y) / cell.y), 0.0f, (float)gy), y1 = (uint)Clamp(floorf((hi.y - groundMin.y) / cell.y), 0.0f, (float)gy);
-                        for (uint y = y0; y <= y1; y++)
-                            for (uint x = x0; x <= x1; x++)
-                            {
-                                V2 v = at(x, y);
-                                bool pos = true, neg = true;
-                                for (int k = 0; k < 4; k++)
-                                {
-                                    float c = Cross(q[(k + 1) % 4] - q[k], v - q[k]);
-                                    pos &= c >= 0.0f;
-                                    neg &= c <= 0.0f;
-                                }
-                                if (pos || neg)
-                                    under[y * (gx + 1) + x] = 1;
-                            }
+                        uint a = y * (gx + 1) + x, c = a + gx + 1;
+                        ms.AddQuad(a, a + 1, c + 1, c, uvOf(a), uvOf(a + 1), uvOf(c + 1), uvOf(c), mat, relief.Flat() ? 0 : 1, up);
                     }
-                uint tileCells = relief.Flat() ? 4096u : std::max(1u, (uint)(8.0f / res));
-                for (uint ty = 0; ty * tileCells < gy; ty++)
-                    for (uint tx = 0; tx * tileCells < gx; tx++)
-                    {
-                        uint ax = tx * tileCells, bx = std::min(gx, ax + tileCells), ay = ty * tileCells, by = std::min(gy, ay + tileCells);
-                        Piece piece;
-                        piece.name = relief.Flat() ? std::string("Floor") : std::format("Floor_{:02}_{:02}", tx, ty);
-                        MeshSet& ms = piece.mesh;
-                        for (uint y = ay; y <= by; y++)
-                            for (uint x = ax; x <= bx; x++)
-                            {
-                                V2 v = at(x, y);
-                                ms.Add(Ground(v, under[y * (gx + 1) + x] ? -0.01f : 0.0f));
-                            }
-                        drape(ms);
-                        uint w = bx - ax + 1;
-                        auto uvOf = [&](uint k) { return V2{ ms.pos[k].x / tile, ms.pos[k].z / tile }; };
-                        for (uint y = 0; y < by - ay; y++)
-                            for (uint x = 0; x < bx - ax; x++)
-                            {
-                                uint a = y * w + x, c = a + w;
-                                ms.AddQuad(a, a + 1, c + 1, c, uvOf(a), uvOf(a + 1), uvOf(c + 1), uvOf(c), matFloor, relief.Flat() ? 0 : 1, up);
-                            }
-                        b.pieces.push_back(std::move(piece));
-                    }
+                b.pieces.push_back(std::move(piece));
+            };
+            float y0 = groundMin.y;
+            for (uint k = 0; k < strips; k++)
+            {
+                bool last = k + 1 == strips;
+                float seam = groundMin.y + width * (k + 1);
+                float y1 = last ? groundMax.y : seam - 0.5f * tape;
+                band(std::format("Strip_{:02}", k), y0, y1, matRoad);
+                y0 = last ? y1 : seam + 0.5f * tape;
+                if (!last && tape > 0.0f)
+                    band(std::format("Tape_{:02}", k), y1, y0, matTape);
             }
+
+            V2 size = groundMax - groundMin;
+            uint n = relief.Flat() ? 4 : std::min((uint)ceilf(std::max(size.x, size.y) / fine) + 1, 4096u);
+            n = std::max((n + 1) & ~1u, 4u);   // a whole number of Jolt's 2 x 2 blocks
+            b.carpetSamples = n;
+            b.carpetHeights.assign(n * n, 0.0f);
+            if (!relief.Flat())
+                for (uint y = 0; y < n; y++)
+                    for (uint x = 0; x < n; x++)
+                        b.carpetHeights[y * n + x] = relief.At({ groundMin.x + size.x * x / (n - 1), groundMin.y + size.y * y / (n - 1) });
         }
 
         // ---- jumps
@@ -3125,7 +3228,6 @@ static Components::Handle<Components::Material> TrackMaterial(const Components::
     switch (material)
     {
     case TrackGen::matRoad: return t.roadMaterial;
-    case TrackGen::matFloor: return t.floorMaterial;
     case TrackGen::matBorder: return t.borderMaterial;
     case TrackGen::matRope: return t.ropeMaterial;
     case TrackGen::matCurbRed: return t.curbRedMaterial;
@@ -3182,6 +3284,7 @@ namespace Systems
             std::vector<EntityBase> pieces;     // children with a Parent (instances, colliders, gates, lights)
             std::vector<EntityBase> hulls;      // child colliders below a piece's hull body (SpawnHulls)
             std::vector<EntityBase> meshes;     // their transient Mesh entities
+            World::Entity carpet = entityInvalid;   // the piece colliding as the carpet height field (TrackCarpetShape)
             std::shared_ptr<TrackGen::Build> build;
             bool forceRebuild = false;
             bool builtPreview = false;
@@ -3201,10 +3304,8 @@ namespace Systems
         std::mt19937 rng{ std::random_device{}() };
 
         TrackBuilder() { phase = Phase::exclusive; }
-        void Off() override
-        {
-            records.clear();
-        }
+        void On() override;
+        void Off() override;
 
         // One record per owner AND kind: an entity can carry both a Track and a Gym, and each keeps
         // its own pieces (sharing one record made them release and rebuild each other every frame).
@@ -3254,6 +3355,7 @@ namespace Systems
             rec.pieces.clear();
             rec.hulls.clear();
             rec.meshes.clear();
+            rec.carpet = entityInvalid;
         }
 
         // The pieces still exist and are still parented to their owner (a scene clear/reload can
@@ -3321,7 +3423,7 @@ namespace Systems
             e.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
         }
 
-        // shapeType 4 = convex hull, 5 = mesh, 6 = none (the child colliders only)
+        // shapeType 4 = convex hull, 5 = mesh, 6 = none (the child colliders only), 7 = custom (the carpet)
         static void SetMeshShape(World::Entity e, uint shapeType, World::Entity meshEnt)
         {
             auto& shape = e.Get<Components::CollisionShape>();
@@ -3452,8 +3554,16 @@ namespace Systems
             uint written = SpawnPieces(owner, rec, "Track", t.trackId, TrackGen::matCount, TrackGen::materialNames,
                                        [&](uint m) { return TrackMaterial(t, m); }, t.colliders, t.friction, TrackGen::matTape);
 
-            // the lap timer's gates (LapTimer.h): you drive through them along their local +Z
             const TrackGen::Build& b = *rec.build;
+            if (t.colliders && b.carpetSamples > 0)
+            {
+                rec.carpet = MakeChild(owner, Components::RigidBody::mask | Components::CollisionShape::mask, {}, quaternion::identity());
+                SetStaticBody(rec.carpet, t.friction);
+                SetMeshShape(rec.carpet, 7, World::Entity());
+                rec.pieces.push_back(rec.carpet);
+            }
+
+            // the lap timer's gates (LapTimer.h): you drive through them along their local +Z
             // the gates reach under the floor: a car's reference point dips below it (suspension, jumps)
             const float gateBelow = 0.3f;
             if (b.hasStart)
@@ -3589,9 +3699,48 @@ namespace Systems
             for (const TrackGen::Polyline& w : b.walls)
                 for (TrackGen::V2 p : w.pts)
                     grow(p);
+            grow(b.areaMin);
+            grow(b.areaMax);
             return mn.x < mx.x;
         }
     };
+}
+
+// Physics::shapeOverrides: a track's carpet collider, one height field over all its strips, so a tire
+// never meets the seams between them (separate meshes leave active edges there).
+static bool TrackCarpetShape(World::Entity ent, const Components::CollisionShape& shape, float, JPH::ShapeRefC& outShape)
+{
+    if (shape.shapeType != 7)
+        return false;
+    for (auto& [key, rec] : world.GetSystem<Systems::TrackBuilder>().records)
+    {
+        if (!(rec.carpet == ent) || !rec.build || rec.build->carpetSamples == 0)
+            continue;
+        const TrackGen::Build& b = *rec.build;
+        float steps = (float)(b.carpetSamples - 1);
+        JPH::Vec3 offset(b.areaMin.x, 0.0f, b.areaMin.y);
+        JPH::Vec3 scale((b.areaMax.x - b.areaMin.x) / steps, 1.0f, (b.areaMax.y - b.areaMin.y) / steps);
+        JPH::ShapeSettings::ShapeResult result = JPH::HeightFieldShapeSettings(b.carpetHeights.data(), offset, scale, b.carpetSamples).Create();
+        if (result.HasError())
+        {
+            IOs::Log("Track: carpet height field failed ({})", result.GetError().c_str());
+            return false;
+        }
+        outShape = result.Get();
+        return true;
+    }
+    return false;
+}
+
+void Systems::TrackBuilder::On()
+{
+    world.GetSystem<Physics>().shapeOverrides.push_back(TrackCarpetShape);
+}
+
+void Systems::TrackBuilder::Off()
+{
+    world.GetSystem<Physics>().RemoveShapeOverride(TrackCarpetShape);
+    records.clear();
 }
 
 // =================================================================================================
@@ -3619,7 +3768,9 @@ static Components::Handle<Components::Texture> TrackTexture(const char* file)
     return assetLibrary.textureLoader.ImportByName(file);
 }
 
-static World::Entity MakeTrack()
+// A new track on stripCount strips of carpet, stripWidth x stripLength each. Its materials are the ones
+// tuned on the RC project's track (2026-12-18).
+static World::Entity MakeTrack(uint stripCount, float stripWidth, float stripLength)
 {
     World::Entity ent;
     ent.Make(Components::Track::mask | Components::Transform::mask, "Track");
@@ -3639,36 +3790,51 @@ static World::Entity MakeTrack()
         shader = Components::Handle<Components::Shader>{ shaderEnt };
     }
 
-    // colours and roughness of the add-on (linear)
-    Components::Handle<Components::Material> road = MakeTrackMaterial("Track Road", shader, float3(0.106f, 0.134f, 0.191f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> floor = MakeTrackMaterial("Track Floor", shader, float3(0.075f, 0.094f, 0.131f), 0.9f, 0.0f);
+    // linear colours
+    Components::Handle<Components::Material> road = MakeTrackMaterial("Track Road", shader, float3(0.665f, 0.665f, 0.665f), 0.959f, 0.0f);
     Components::Handle<Components::Material> border = MakeTrackMaterial("Track Border", shader, float3(0.90f, 0.90f, 0.88f), 0.15f, 0.0f);
-    Components::Handle<Components::Material> rope = MakeTrackMaterial("Track Rope", shader, float3(0.05f, 0.05f, 0.05f), 0.9f, 0.0f);
+    Components::Handle<Components::Material> rope = MakeTrackMaterial("Track Rope", shader, float3(0.106f, 0.085f, 0.0445f), 0.9f, 0.0f);
     Components::Handle<Components::Material> curbRed = MakeTrackMaterial("Track Curb Red", shader, float3(0.85f, 0.08f, 0.06f), 0.9f, 0.0f);
     Components::Handle<Components::Material> curbWhite = MakeTrackMaterial("Track Curb White", shader, float3(0.92f, 0.92f, 0.92f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> disc = MakeTrackMaterial("Track Disc", shader, float3(1.0f, 0.36f, 0.02f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> tape = MakeTrackMaterial("Track Tape", shader, float3(0.62f, 0.63f, 0.65f), 0.25f, 0.6f);
+    Components::Handle<Components::Material> disc = MakeTrackMaterial("Track Disc", shader, float3(1.0f, 0.36f, 0.02f), 0.548f, 0.0f);
+    Components::Handle<Components::Material> tape = MakeTrackMaterial("Track Tape", shader, float3(0.134f, 0.134f, 0.134f), 0.568f, 0.6f);
 
-    // carpets: the texture replaces the colour (base colour = texture x factor)
-    struct Carpet { Components::Handle<Components::Material> mat; const char* albedo; const char* normal; };
-    for (Carpet c : { Carpet{ road, "RC_Road_Albedo.png", "RC_Road_Normal.png" }, Carpet{ floor, "RC_Floor_Albedo.png", "RC_Floor_Normal.png" } })
+    // the carpet: the add-on's texture (Tools/TrackBuilder, when in the import path) darkened by the base
+    // colour, rough fibres and a dark blue fuzz. Without the texture, its average colour instead.
     {
-        Components::Handle<Components::Texture> albedo = TrackTexture(c.albedo);
-        Components::Handle<Components::Texture> normal = TrackTexture(c.normal);
-        auto& m = c.mat.Get();
+        auto& m = road.Get();
+        Components::Handle<Components::Texture> albedo = TrackTexture("RC_Road_Albedo.png");
+        Components::Handle<Components::Texture> normal = TrackTexture("RC_Road_Normal.png");
         if (albedo.IsValid())
-        {
             m.baseColorTexture = albedo;
-            m.baseColor = float3(1.0f, 1.0f, 1.0f);
-        }
+        else
+            m.baseColor = m.baseColor * float3(0.075f, 0.094f, 0.131f);
         if (normal.IsValid())
             m.normalTexture = normal;
+        m.baseDiffuseRoughness = 1.0f;
+        m.fuzzWeight = 0.88f;
+        m.fuzzColor = float3(0.0f, 0.0342f, 0.0961f);
+        m.fuzzRoughness = 0.368f;
+    }
+    {
+        auto& m = disc.Get();
+        m.baseDiffuseRoughness = 1.0f;
+        m.subsurfaceWeight = 0.112f;
+        m.subsurfaceColor = float3(1.0f, 0.743f, 0.498f);
+    }
+    {
+        auto& m = tape.Get();
+        m.specularColor = float3(0.115f, 0.115f, 0.115f);
+        m.fuzzColor = float3(0.197f, 0.197f, 0.197f);
+        m.fuzzRoughness = 0.656f;
     }
 
     auto& t = ent.Get<Components::Track>();
     t = Components::Track{};
+    t.stripCount = stripCount;
+    t.stripWidth = stripWidth;
+    t.stripLength = stripLength;
     t.roadMaterial = road;
-    t.floorMaterial = floor;
     t.borderMaterial = border;
     t.ropeMaterial = rope;
     t.curbRedMaterial = curbRed;
@@ -3796,6 +3962,7 @@ public:
     bool frameRequested = true;
 
     int hoverPoint = -1, dragPoint = -1;
+    bool pickFirstPoint = false;    // "Make first point": the next point clicked becomes the first
     int hoverJump = -1, dragJump = -1;
     int hoverWall = -1;
     float dragJumpOffset = 0.0f;    // jump distance minus the mouse's arc when the drag started
@@ -3860,6 +4027,18 @@ public:
 
     std::vector<Components::Track> undo;    // whole-component snapshots, only the shape is restored
 
+    // New > Track: asks for the carpet area first, then creates the track and starts drawing it.
+    bool newTrackRequested = false;
+    uint newStripCount = 9;
+    float newStripWidth = 2.0f;
+    float newStripLength = 30.0f;
+    void AskNewTrack()
+    {
+        newTrackRequested = true;
+        Open();
+    }
+    void DrawNewTrackDialog();
+
     void Edit(World::Entity track, Mode m)
     {
         target = track;
@@ -3871,8 +4050,8 @@ public:
 
     bool KeyEvent() override
     {
-        // Esc ends a drawing (the track stays open) instead of deselecting / quitting the engine.
-        if (isOpen && mode == Mode::draw && ios.keys.pressed[VK_ESCAPE])
+        // Esc ends a drawing (the track stays open) or a point pick instead of deselecting / quitting the engine.
+        if (isOpen && (mode == Mode::draw || pickFirstPoint) && ios.keys.pressed[VK_ESCAPE])
         {
             escapeRequested = true;
             return true;
@@ -3897,6 +4076,8 @@ public:
         memcpy(t.pointWidth, u.pointWidth, sizeof(t.pointWidth));
         t.closed = u.closed;
         t.jumpCount = u.jumpCount;
+        memcpy(t.jumpSegment, u.jumpSegment, sizeof(t.jumpSegment));
+        memcpy(t.jumpAlong, u.jumpAlong, sizeof(t.jumpAlong));
         memcpy(t.jumpDistance, u.jumpDistance, sizeof(t.jumpDistance));
         memcpy(t.jumpOffset, u.jumpOffset, sizeof(t.jumpOffset));
         t.removedWallCount = u.removedWallCount;
@@ -3906,27 +4087,83 @@ public:
     }
 
     // Scales the point positions by `f` around the points' bounding-box centre, so the track
-    // stays where it is. Jump distances are arc lengths: they scale with it. Road width does not.
-    void ScalePoints(Components::Track& t, float f)
+    // stays where it is. Jumps stay at their place on their segment. Road width does not scale.
+    // The centre of the points' bounding box.
+    static TrackGen::V2 PointsCentre(const Components::Track& t, uint count)
     {
-        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
-        if (count == 0)
-            return;
-        PushUndo(t);
         float mnx = t.pointX[0], mxx = mnx, mnz = t.pointZ[0], mxz = mnz;
         for (uint i = 1; i < count; i++)
         {
             mnx = std::min(mnx, t.pointX[i]); mxx = std::max(mxx, t.pointX[i]);
             mnz = std::min(mnz, t.pointZ[i]); mxz = std::max(mxz, t.pointZ[i]);
         }
-        float cx = 0.5f * (mnx + mxx), cz = 0.5f * (mnz + mxz);
+        return { 0.5f * (mnx + mxx), 0.5f * (mnz + mxz) };
+    }
+
+    // Moves the whole track (points, removed walls, reference image) so the points are centred on the carpet.
+    void CentreOnCarpet(Components::Track& t)
+    {
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        if (count == 0)
+            return;
+        PushUndo(t);
+        TrackGen::V2 c = PointsCentre(t, count);
         for (uint i = 0; i < count; i++)
         {
-            t.pointX[i] = cx + (t.pointX[i] - cx) * f;
-            t.pointZ[i] = cz + (t.pointZ[i] - cz) * f;
+            t.pointX[i] -= c.x;
+            t.pointZ[i] -= c.y;
         }
-        for (uint j = 0; j < std::min(t.jumpCount, (uint)TRACK_MAX_JUMPS); j++)
-            t.jumpDistance[j] *= f;
+        for (uint i = 0; i < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); i++)
+        {
+            t.removedWallX[i] -= c.x;
+            t.removedWallZ[i] -= c.y;
+        }
+        t.referenceX -= c.x;
+        t.referenceZ -= c.y;
+        frameRequested = true;
+    }
+
+    // Around the carpet's centre: turns the whole track 180 degrees (sx = sz = -1) or mirrors it left-right
+    // (sx = -1, sz = 1). The reference image turns with it; a mirrored photo would no longer match, so it stays.
+    void Flip(Components::Track& t, float sx, float sz)
+    {
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        if (count == 0)
+            return;
+        PushUndo(t);
+        for (uint i = 0; i < count; i++)
+        {
+            t.pointX[i] *= sx;
+            t.pointZ[i] *= sz;
+        }
+        for (uint i = 0; i < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); i++)
+        {
+            t.removedWallX[i] *= sx;
+            t.removedWallZ[i] *= sz;
+        }
+        if (sx == sz)
+        {
+            t.referenceX *= sx;
+            t.referenceZ *= sz;
+            t.referenceRotation = fmodf(t.referenceRotation + 180.0f, 360.0f);
+        }
+        frameRequested = true;
+    }
+
+    void ScalePoints(Components::Track& t, float f)
+    {
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        if (count == 0)
+            return;
+        PushUndo(t);
+        TrackGen::V2 centre = PointsCentre(t, count);
+        float cx = centre.x, cz = centre.y;
+        for (uint i = 0; i < count; i++)
+        {
+            TrackGen::V2 p = TrackGen::InsideCarpet(t, { cx + (t.pointX[i] - cx) * f, cz + (t.pointZ[i] - cz) * f }, t.pointWidth[i]);
+            t.pointX[i] = p.x;
+            t.pointZ[i] = p.y;
+        }
     }
 
     ImVec2 canvasPos, canvasSize;
@@ -3947,11 +4184,10 @@ public:
         auto grow = [&](TrackGen::V2 p) { mn = { std::min(mn.x, p.x), std::min(mn.y, p.y) }; mx = { std::max(mx.x, p.x), std::max(mx.y, p.y) }; };
         for (uint i = 0; i < std::min(t.pointCount, (uint)TRACK_MAX_POINTS); i++)
             grow({ t.pointX[i], t.pointZ[i] });
-        if (preview && preview->hasFloor)
-        {
-            grow(preview->floorMin);
-            grow(preview->floorMax);
-        }
+        TrackGen::V2 amn, amx;
+        TrackGen::CarpetArea(t, amn, amx);
+        grow(amn);
+        grow(amx);
         if (mn.x > TrackGen::big * 0.5f)
         {
             viewCenter = { 0.0f, 0.0f };
@@ -4029,8 +4265,21 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
         t.jumpType[j] = (uint)type;
         t.ApplyJumpTypeDefaults(j);
     }
-    ImGui::DragFloat("distance", &t.jumpDistance[j], 0.05f, 0.0f, 10000.0f, "%.2f m");
-    ImGui::SetItemTooltip("Along the centerline from the first point.");
+    if (t.jumpDistance[j] >= 0.0f)
+        ImGui::TextDisabled("at %.2f m: open the track editor to place it on a segment", t.jumpDistance[j]);
+    else
+    {
+        uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+        int segs = t.closed && count >= 3 ? (int)count : std::max((int)count - 1, 1);
+        int segment = (int)t.jumpSegment[j];
+        if (ImGui::SliderInt("segment", &segment, 0, segs - 1))
+            t.jumpSegment[j] = (uint)segment;
+        ImGui::SetItemTooltip("From point %d to point %d.", segment, (segment + 1) % std::max((int)count, 1));
+        float percent = t.jumpAlong[j] * 100.0f;
+        if (ImGui::DragFloat("position", &percent, 0.2f, 0.0f, 100.0f, "%.1f %%", ImGuiSliderFlags_AlwaysClamp))
+            t.jumpAlong[j] = percent / 100.0f;
+        ImGui::SetItemTooltip("Along the segment, from its first point.");
+    }
     ImGui::DragFloat("offset", &t.jumpOffset[j], 0.01f, -50.0f, 50.0f, "%.2f m");
     ImGui::SetItemTooltip("To the left of the centerline.");
     ImGui::DragFloat("width", &t.jumpWidth[j], 0.01f, 0.0f, 50.0f, t.jumpWidth[j] > 0.0f ? "%.2f m" : "road width");
@@ -4102,6 +4351,7 @@ static void TrackDeleteJump(Components::Track& t, uint index)
 {
     for (uint j = index; j + 1 < t.jumpCount; j++)
     {
+        t.jumpSegment[j] = t.jumpSegment[j + 1]; t.jumpAlong[j] = t.jumpAlong[j + 1];
         t.jumpDistance[j] = t.jumpDistance[j + 1]; t.jumpOffset[j] = t.jumpOffset[j + 1]; t.jumpType[j] = t.jumpType[j + 1];
         t.jumpWidth[j] = t.jumpWidth[j + 1]; t.jumpHeight[j] = t.jumpHeight[j + 1]; t.jumpUpLength[j] = t.jumpUpLength[j + 1];
         t.jumpTopLength[j] = t.jumpTopLength[j + 1]; t.jumpDownLength[j] = t.jumpDownLength[j + 1]; t.jumpGap[j] = t.jumpGap[j + 1];
@@ -4114,10 +4364,86 @@ static void TrackDeleteJump(Components::Track& t, uint index)
     t.ResetJump(t.jumpCount);
 }
 
+// Jumps keep their place when a point splits or merges their segment. The split is measured on the
+// straight lines between the clicked points, close enough to the rounded centerline for an edit.
+static float TrackChordFraction(TrackGen::V2 a, TrackGen::V2 p, TrackGen::V2 c)
+{
+    TrackGen::V2 d = c - a;
+    float L2 = TrackGen::Dot(d, d);
+    return L2 > 1e-12f ? TrackGen::Clamp(TrackGen::Dot(p - a, d) / L2, 0.01f, 0.99f) : 0.5f;
+}
+static void TrackSplitJumpSegment(Components::Track& t, uint at, TrackGen::V2 p)
+{
+    uint n = t.pointCount;
+    if (n == 0)
+        return;
+    uint split = (at + n - 1) % n;
+    float f = TrackChordFraction({ t.pointX[split], t.pointZ[split] }, p, { t.pointX[at % n], t.pointZ[at % n] });
+    for (uint j = 0; j < t.jumpCount; j++)
+    {
+        if (at > 0 && t.jumpSegment[j] == split)
+        {
+            if (t.jumpAlong[j] < f)
+                t.jumpAlong[j] /= f;
+            else
+            {
+                t.jumpSegment[j]++;
+                t.jumpAlong[j] = (t.jumpAlong[j] - f) / (1.0f - f);
+            }
+        }
+        else if (t.jumpSegment[j] >= at)
+            t.jumpSegment[j]++;
+    }
+}
+// A closed loop starts at point `first` from now on (the start line moves there); jumps keep their place.
+static void TrackMakeFirstPoint(Components::Track& t, uint first)
+{
+    uint n = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
+    if (first == 0 || first >= n)
+        return;
+    std::rotate(t.pointX, t.pointX + first, t.pointX + n);
+    std::rotate(t.pointZ, t.pointZ + first, t.pointZ + n);
+    std::rotate(t.pointWidth, t.pointWidth + first, t.pointWidth + n);
+    for (uint j = 0; j < std::min(t.jumpCount, (uint)TRACK_MAX_JUMPS); j++)
+        t.jumpSegment[j] = (t.jumpSegment[j] + n - first) % n;
+}
+static void TrackMergeJumpSegments(Components::Track& t, uint at)
+{
+    uint n = t.pointCount;
+    bool cyclic = t.closed && n >= 3;
+    bool hasBefore = cyclic || at > 0, hasAfter = cyclic || at + 1 < n;
+    uint before = (at + n - 1) % n;
+    TrackGen::V2 a = { t.pointX[before], t.pointZ[before] }, p = { t.pointX[at], t.pointZ[at] }, c = { t.pointX[(at + 1) % n], t.pointZ[(at + 1) % n] };
+    float la = TrackGen::Length(p - a), lc = TrackGen::Length(c - p);
+    float f = la + lc > 1e-6f ? la / (la + lc) : 0.5f;
+    for (uint j = 0; j < t.jumpCount; j++)
+    {
+        uint& seg = t.jumpSegment[j];
+        float& along = t.jumpAlong[j];
+        if (hasBefore && hasAfter && seg == before)
+            along *= f;
+        else if (hasBefore && hasAfter && seg == at)
+        {
+            seg = before;
+            along = f + along * (1.0f - f);
+        }
+        else if (!hasBefore && seg == at)
+            along = 0.0f;                                   // first point removed: onto the new start
+        else if (!hasAfter && seg == before)
+        {
+            seg = before > 0 ? before - 1 : 0;              // last point removed: onto the new end
+            along = 1.0f;
+        }
+        if (seg > at)
+            seg--;
+    }
+}
+
 static void TrackInsertPoint(Components::Track& t, uint at, TrackGen::V2 p, float width)
 {
     if (t.pointCount >= TRACK_MAX_POINTS || at > t.pointCount)
         return;
+    TrackSplitJumpSegment(t, at, p);
     for (uint i = t.pointCount; i > at; i--)
     {
         t.pointX[i] = t.pointX[i - 1];
@@ -4134,6 +4460,7 @@ static void TrackDeletePoint(Components::Track& t, uint at)
 {
     if (at >= t.pointCount)
         return;
+    TrackMergeJumpSegments(t, at);
     for (uint i = at; i + 1 < t.pointCount; i++)
     {
         t.pointX[i] = t.pointX[i + 1];
@@ -4168,6 +4495,7 @@ void TrackEditorWindow::Update()
         ImGui::End();
         return;
     }
+    DrawNewTrackDialog();
     if (target == entityInvalid)
     {
         ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");
@@ -4191,6 +4519,35 @@ void TrackEditorWindow::Update()
         ImGui::EndTable();
     }
     ImGui::End();
+}
+
+void TrackEditorWindow::DrawNewTrackDialog()
+{
+    if (newTrackRequested)
+    {
+        ImGui::OpenPopup("New track");
+        newTrackRequested = false;
+    }
+    if (!ImGui::BeginPopupModal("New track", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextUnformatted("The carpet: strips laid side by side. The track is drawn on them.");
+    uint one = 1, most = 64;
+    ImGui::DragScalar("strips", ImGuiDataType_U32, &newStripCount, 0.1f, &one, &most);
+    ImGui::DragFloat("strip width", &newStripWidth, 0.01f, 0.2f, 10.0f, "%.2f m");
+    ImGui::DragFloat("strip length", &newStripLength, 0.1f, 1.0f, 200.0f, "%.1f m");
+    ImGui::TextDisabled("Carpet area: %.1f x %.1f m", newStripLength, newStripCount * newStripWidth);
+    if (ImGui::Button("Create"))
+    {
+        World::Entity track = MakeTrack(newStripCount, newStripWidth, newStripLength);
+        editorState.selectedObject = track;
+        editorState.dirtyHierarchy = true;
+        Edit(track, Mode::draw);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
@@ -4238,6 +4595,17 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     ImGui::SameLine();
     ImGui::TextDisabled("%u / %u points", t.pointCount, TRACK_MAX_POINTS);
 
+    ImGui::BeginDisabled(!t.closed || t.pointCount < 3);
+    if (ImGui::Button(pickFirstPoint ? "Click a point... (Esc)" : "Make first point"))
+    {
+        pickFirstPoint = !pickFirstPoint;
+        mode = Mode::edit;
+    }
+    ImGui::SetItemTooltip("Then click a point: the loop starts there, so the start line moves to it. Jumps keep their place.");
+    ImGui::EndDisabled();
+    if (!t.closed)
+        pickFirstPoint = false;
+
     ImGui::BeginDisabled(t.pointCount == 0);
     if (ImGui::Button("Scale -0.1"))
         ScalePoints(t, 0.9f);
@@ -4246,6 +4614,18 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     if (ImGui::Button("Scale +0.1"))
         ScalePoints(t, 1.1f);
     ImGui::SetItemTooltip("Grows the point positions by 10%% around the track's centre (jumps follow, road width stays).");
+    ImGui::SameLine();
+    if (ImGui::Button("Centre on carpet"))
+        CentreOnCarpet(t);
+    ImGui::SetItemTooltip("Moves the whole track so its points are centred on the carpet strips.");
+    ImGui::SameLine();
+    if (ImGui::Button("Turn 180"))
+        Flip(t, -1.0f, -1.0f);
+    ImGui::SetItemTooltip("Turns the whole track half a turn around the carpet's centre (the reference image turns with it).");
+    ImGui::SameLine();
+    if (ImGui::Button("Mirror"))
+        Flip(t, -1.0f, 1.0f);
+    ImGui::SetItemTooltip("Mirrors the whole track left-right around the carpet's centre: left turns become right turns.\nThe reference image stays as it is.");
     ImGui::EndDisabled();
 
     if (ImGui::Button("Frame"))
@@ -4331,10 +4711,10 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         ImGui::SetItemTooltip("Width of the image in metres: scale it until a known distance on the photo matches the grid.");
         ImGui::DragFloat("rotation", &t.referenceRotation, 0.25f, -360.0f, 360.0f, "%.1f deg");
         ImGui::SliderFloat("opacity", &t.referenceOpacity, 0.0f, 1.0f);
-        if (ImGui::Button("Centre on track") && preview && preview->ok && preview->hasFloor)
+        if (ImGui::Button("Centre on track") && preview && preview->ok)
         {
-            t.referenceX = 0.5f * (preview->floorMin.x + preview->floorMax.x);
-            t.referenceZ = 0.5f * (preview->floorMin.y + preview->floorMax.y);
+            t.referenceX = 0.5f * (preview->areaMin.x + preview->areaMax.x);
+            t.referenceZ = 0.5f * (preview->areaMin.y + preview->areaMax.y);
         }
     }
 
@@ -4344,7 +4724,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         {
             ImGui::PushID((int)j);
             char label[64];
-            snprintf(label, sizeof(label), "%u %s at %.1f m", j, TrackGen::jumpTypeNames[std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1)], t.jumpDistance[j]);
+            snprintf(label, sizeof(label), "%u %s, segment %u at %.0f%%", j, TrackGen::jumpTypeNames[std::min(t.jumpType[j], (uint)TrackGen::jumpTypeCount - 1)], t.jumpSegment[j], t.jumpAlong[j] * 100.0f);
             if (ImGui::Selectable(label, selectedJump == (int)j))
                 selectedJump = (int)j;
             ImGui::PopID();
@@ -4408,6 +4788,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
             drawPoint = last + V2{ cosf(a), sinf(a) } * L;
         }
     }
+    drawPoint = TrackGen::InsideCarpet(t, drawPoint, count > 0 ? t.pointWidth[count - 1] : 1.0f);
     bool nearFirst = false;
     if (mode == Mode::draw && count >= 3)
     {
@@ -4479,8 +4860,27 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
 
     // ---- generated layout
     const Build* b = preview.get();
-    if (b && b->hasFloor)
-        dl->AddRect(ToScreen(b->floorMin), ToScreen(b->floorMax), IM_COL32(80, 90, 110, 255));
+    // jumps saved in metres along the whole centerline move onto their segment
+    if (b && b->ok && b->pointArc.size() == std::min(t.pointCount, (uint)TRACK_MAX_POINTS))
+        for (uint j = 0; j < t.jumpCount; j++)
+            if (t.jumpDistance[j] >= 0.0f)
+            {
+                ArcToSegment(*b, t.jumpDistance[j], t.jumpSegment[j], t.jumpAlong[j]);
+                t.jumpDistance[j] = -1.0f;
+            }
+    {
+        // the carpet strips and their seams: the track is drawn inside
+        V2 amn, amx;
+        TrackGen::CarpetArea(t, amn, amx);
+        dl->AddRectFilled(ToScreen({ amn.x, amx.y }), ToScreen({ amx.x, amn.y }), IM_COL32(70, 95, 140, 45));
+        uint strips = std::max(t.stripCount, 1u);
+        for (uint k = 1; k < strips; k++)
+        {
+            float y = amn.y + (amx.y - amn.y) * k / strips;
+            dl->AddLine(ToScreen({ amn.x, y }), ToScreen({ amx.x, y }), IM_COL32(60, 70, 88, 255), 1.0f);
+        }
+        dl->AddRect(ToScreen({ amn.x, amx.y }), ToScreen({ amx.x, amn.y }), IM_COL32(90, 105, 130, 255));
+    }
     if (b && b->ok)
     {
         uint n = (uint)b->pts.size();
@@ -4700,9 +5100,18 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
         break;
 
     case Mode::edit:
+        if (escapeRequested)
+            pickFirstPoint = false;
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
-            if (hoverPoint >= 0)
+            if (hoverPoint >= 0 && pickFirstPoint)
+            {
+                PushUndo(t);
+                TrackMakeFirstPoint(t, (uint)hoverPoint);
+                pickFirstPoint = false;
+                hoverPoint = -1;
+            }
+            else if (hoverPoint >= 0)
             {
                 PushUndo(t);
                 dragPoint = hoverPoint;
@@ -4723,6 +5132,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 V2 p = mouse;
                 if (io.KeyCtrl)   // snap to 10 cm
                     p = { roundf(p.x * 10.0f) / 10.0f, roundf(p.y * 10.0f) / 10.0f };
+                p = TrackGen::InsideCarpet(t, p, t.pointWidth[dragPoint]);
                 t.pointX[dragPoint] = p.x;
                 t.pointZ[dragPoint] = p.y;
             }
@@ -4751,7 +5161,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 // mouse is really dragged (undo is pushed then, not for a plain selection click)
                 selectedJump = hoverJump;
                 dragJump = hoverJump;
-                dragJumpOffset = t.jumpDistance[hoverJump] - NearestArc(*b, mouse);
+                dragJumpOffset = JumpArc(*b, t, (uint)hoverJump) - NearestArc(*b, mouse);
                 dragJumpMoved = false;
             }
             else if (t.jumpCount < TRACK_MAX_JUMPS)
@@ -4759,7 +5169,7 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                 PushUndo(t);
                 uint j = t.jumpCount++;
                 t.ResetJump(j);
-                t.jumpDistance[j] = NearestArc(*b, mouse);
+                ArcToSegment(*b, NearestArc(*b, mouse), t.jumpSegment[j], t.jumpAlong[j]);
                 selectedJump = (int)j;
                 dragJump = (int)j;
                 dragJumpOffset = 0.0f;
@@ -4778,11 +5188,10 @@ void TrackEditorWindow::DrawCanvas(World::Entity trackEnt, Components::Track& t)
                         dragJumpMoved = true;
                     }
                     float d = NearestArc(*b, mouse) + dragJumpOffset;
-                    if (b->cyclic && b->total > 0.0f)
-                        d = fmodf(fmodf(d, b->total) + b->total, b->total);
-                    else
+                    if (!b->cyclic)
                         d = Clamp(d, 0.0f, b->total);
-                    t.jumpDistance[dragJump] = d;
+                    ArcToSegment(*b, d, t.jumpSegment[dragJump], t.jumpAlong[dragJump]);
+                    t.jumpDistance[dragJump] = -1.0f;
                 }
             }
             else
@@ -4938,7 +5347,7 @@ struct TrackGizmo3D
         };
 
         // the last built layout: road edges
-        float h = t.roadHeight + 0.01f;
+        float h = 0.01f;
         if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
         {
             const Build& b = *rec->build;
@@ -5068,6 +5477,7 @@ struct TrackGizmo3D
                     V2 p = mouseLocal;
                     if (io.KeyCtrl)   // snap to 10 cm
                         p = { roundf(p.x * 10.0f) / 10.0f, roundf(p.y * 10.0f) / 10.0f };
+                    p = TrackGen::InsideCarpet(t, p, t.pointWidth[dragPoint]);
                     t.pointX[dragPoint] = p.x;
                     t.pointZ[dragPoint] = p.y;
                 }
