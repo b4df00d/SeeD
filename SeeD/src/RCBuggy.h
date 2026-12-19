@@ -285,9 +285,9 @@ namespace RCBuggySim
         std::atomic<bool> tireGroundFilter = true;      // drop tire contacts whose normal is "ground"
         std::atomic<bool> tireHeightFilter = true;      // drop tire contacts below -0.5 r
         std::atomic<bool> edgeRemoval = true;           // Jolt enhanced internal edge removal
-        // Tub + skids collide only while the car is flipping (Runtime::UpdateColliderGate): on its
-        // wheels the tire model carries the car and the rigid chassis contacts only add rogue hits.
-        std::atomic<bool> autoGate = true;
+        // On: tub + skids collide only while the car is flipping (Runtime::UpdateColliderGate).
+        // Off (default since the landing-force fix): every collider is active at all times.
+        std::atomic<bool> autoGate = false;
         std::atomic<float> gateTiltDeg = 50.0f;         // on above this tilt from world up, tires or not
         std::atomic<float> gateHoldTime = 0.25f;        // s, stays on this long after the condition clears
         // shape parameters: need a collider rebuild (button)
@@ -307,6 +307,11 @@ namespace RCBuggySim
         JPH::uint lastKept[partCount] = {}, lastDropped[partCount] = {}, lastTouching[partCount] = {};
         float lastDeepest[partCount] = {}, peakDeepest[partCount] = {};
         float lastGap[partCount] = {};                          // +inf = no speculative contact
+        // the same, floor contacts left out (Record)
+        std::atomic<JPH::uint> wallTouching[partCount] = {};
+        std::atomic<JPH::uint> wallNearest[partCount] = { noGap, noGap, noGap };
+        JPH::uint lastWallTouching[partCount] = {};
+        float lastWallGap[partCount] = {};
 
         // The kept tub / skid contact that most opposes the car's motion this frame: closing =
         // push-out . chassis velocity (m/s, < 0 = pushes against the motion). A floor contact under
@@ -321,24 +326,39 @@ namespace RCBuggySim
         }
         JPH::uint peakTouching[partCount] = {};
 
-        void Record(int part, bool keep, float depth)
+        // floor: the touched surface is ground relative to the chassis (groundMinUp), the car resting
+        // or landing on it. The wall counters leave those out.
+        void Record(int part, bool keep, bool floor, float depth)
         {
             (keep ? kept : dropped)[part].fetch_add(1, std::memory_order_relaxed);
             if (!keep || !(depth > -1.0f))
                 return;
+            if (depth > 0.0f)
+                StoreMax(deepest[part], depth);
+            RecordContact(touching[part], nearest[part], depth);
+            if (!floor)
+                RecordContact(wallTouching[part], wallNearest[part], depth);
+        }
+        static void RecordContact(std::atomic<JPH::uint>& touchCount, std::atomic<JPH::uint>& gapBits, float depth)
+        {
+            if (depth > 0.0f)
+                touchCount.fetch_add(1, std::memory_order_relaxed);
+            else
+                StoreMin(gapBits, -depth);
+        }
+        static void StoreMin(std::atomic<JPH::uint>& v, float f)
+        {
             JPH::uint bits;
-            if (depth <= 0.0f)
-            {
-                float gap = -depth;
-                memcpy(&bits, &gap, 4);
-                JPH::uint cur = nearest[part].load(std::memory_order_relaxed);
-                while (bits < cur && !nearest[part].compare_exchange_weak(cur, bits, std::memory_order_relaxed)) {}
-                return;
-            }
-            touching[part].fetch_add(1, std::memory_order_relaxed);
-            memcpy(&bits, &depth, 4);
-            JPH::uint cur = deepest[part].load(std::memory_order_relaxed);
-            while (bits > cur && !deepest[part].compare_exchange_weak(cur, bits, std::memory_order_relaxed)) {}
+            memcpy(&bits, &f, 4);
+            JPH::uint cur = v.load(std::memory_order_relaxed);
+            while (bits < cur && !v.compare_exchange_weak(cur, bits, std::memory_order_relaxed)) {}
+        }
+        static void StoreMax(std::atomic<JPH::uint>& v, float f)
+        {
+            JPH::uint bits;
+            memcpy(&bits, &f, 4);
+            JPH::uint cur = v.load(std::memory_order_relaxed);
+            while (bits > cur && !v.compare_exchange_weak(cur, bits, std::memory_order_relaxed)) {}
         }
         void EndFrame()
         {
@@ -351,6 +371,9 @@ namespace RCBuggySim
                 memcpy(&lastDeepest[p], &bits, 4);
                 bits = nearest[p].exchange(noGap, std::memory_order_relaxed);
                 memcpy(&lastGap[p], &bits, 4);
+                lastWallTouching[p] = wallTouching[p].exchange(0, std::memory_order_relaxed);
+                bits = wallNearest[p].exchange(noGap, std::memory_order_relaxed);
+                memcpy(&lastWallGap[p], &bits, 4);
                 if (lastDeepest[p] > peakDeepest[p]) peakDeepest[p] = lastDeepest[p];
                 if (lastTouching[p] > peakTouching[p]) peakTouching[p] = lastTouching[p];
             }
@@ -2481,9 +2504,10 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     // Which part of a buggy the hit is on (-1 = not a buggy's), and whether to drop it.
     CollisionDebug& dbg = collisionDebug;
     auto judge = [&](const JPH::Body& b, const JPH::SubShapeID& subShape, JPH::Vec3Arg point,
-                     const JPH::Body& other, const JPH::SubShapeID& otherSubShape, JPH::Vec3Arg otherPoint, bool& reject) -> int
+                     const JPH::Body& other, const JPH::SubShapeID& otherSubShape, JPH::Vec3Arg otherPoint, bool& reject, bool& floor) -> int
     {
         reject = false;
+        floor = false;
         if (!b.IsDynamic())
             return -1;
         const JPH::MutableCompoundShape* compound = ChassisCompound(b.GetShape());
@@ -2491,21 +2515,22 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
             return -1;
         JPH::uint64 tag = b.GetShape()->GetSubShapeUserData(subShape);
         JPH::uint64 kind = tag & ~JPH::uint64(0xFF);
+        if (kind != tubShapeTag && kind != skidShapeTag && kind != wheelShapeTag)
+            return -1;
+        JPH::Vec3 up = b.GetRotation() * JPH::Vec3::sAxisY();
+        JPH::Vec3 surface = other.GetWorldSpaceSurfaceNormal(otherSubShape, baseOffset + otherPoint);
+        floor = surface.Dot(up) > groundMinUp;
         // gated tub / skid shapes never get here: RCBuggyShapeFilter skips them before Jolt collides them
         if (kind == tubShapeTag)
             return partTub;
         if (kind == skidShapeTag)
             return partSkid;
-        if (kind != wheelShapeTag)
-            return -1;
         if (!dbg.enabled[partTire].load(std::memory_order_relaxed))
         {
             reject = true;
             return partTire;
         }
-        JPH::Vec3 up = b.GetRotation() * JPH::Vec3::sAxisY();
-        JPH::Vec3 surface = other.GetWorldSpaceSurfaceNormal(otherSubShape, baseOffset + otherPoint);
-        if (dbg.tireGroundFilter.load(std::memory_order_relaxed) && surface.Dot(up) > groundMinUp)
+        if (dbg.tireGroundFilter.load(std::memory_order_relaxed) && floor)
         {
             reject = true;
             return partTire;
@@ -2523,12 +2548,12 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     };
     // mPenetrationAxis moves shape 2 out of shape 1: body 2 is pushed along it, body 1 against it.
     JPH::Vec3 axis = result.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
-    bool reject1, reject2;
-    int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, body2, result.mSubShapeID2, result.mContactPointOn2, reject1);
-    int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, body1, result.mSubShapeID1, result.mContactPointOn1, reject2);
+    bool reject1, reject2, floor1, floor2;
+    int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, body2, result.mSubShapeID2, result.mContactPointOn2, reject1, floor1);
+    int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, body1, result.mSubShapeID1, result.mContactPointOn1, reject2, floor2);
     bool reject = reject1 || reject2;
-    if (part1 >= 0) dbg.Record(part1, !reject, result.mPenetrationDepth);
-    if (part2 >= 0) dbg.Record(part2, !reject, result.mPenetrationDepth);
+    if (part1 >= 0) dbg.Record(part1, !reject, floor1, result.mPenetrationDepth);
+    if (part2 >= 0) dbg.Record(part2, !reject, floor2, result.mPenetrationDepth);
     if (!reject)
         for (int side = 0; side < 2; side++)
         {

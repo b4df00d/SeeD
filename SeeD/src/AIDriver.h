@@ -236,7 +236,8 @@ private:
     }
 
     // A rigid contact on the tires or the tub, as the collision code counted them last frame: walls,
-    // another car, the car on its side. The tire model's own ground contacts are not in it.
+    // another car, the car on its side. Floor contacts (the tire model's ground, the tub bottoming
+    // out on a landing) are not in it.
     // Penetrating, or speculative within `wallGap`: Jolt often stops a hit before the shapes overlap.
     // The counts are for every car together: one car on track for now.
     static constexpr float wallGap = 0.002f;    // m
@@ -244,10 +245,10 @@ private:
     static const char* TouchesWall()
     {
         const RCBuggySim::CollisionDebug& d = RCBuggySim::collisionDebug;
-        if (d.lastTouching[RCBuggySim::partTire] > 0) return "tire";
-        if (d.lastTouching[RCBuggySim::partTub] > 0) return "tub";
-        if (d.lastGap[RCBuggySim::partTire] < wallGap) return "tire (near)";
-        if (d.lastGap[RCBuggySim::partTub] < wallGap) return "tub (near)";
+        if (d.lastWallTouching[RCBuggySim::partTire] > 0) return "tire";
+        if (d.lastWallTouching[RCBuggySim::partTub] > 0) return "tub";
+        if (d.lastWallGap[RCBuggySim::partTire] < wallGap) return "tire (near)";
+        if (d.lastWallGap[RCBuggySim::partTub] < wallGap) return "tub (near)";
         return nullptr;
     }
 
