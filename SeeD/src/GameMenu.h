@@ -2,6 +2,8 @@
 
 // In-game window (a GameWindow, UI.h), opened from the game menu: the player's options (GameOptions.h),
 // saved as soon as one is changed. Open or not, it applies them every frame.
+namespace RCBuggy
+{
 class GameOptionsWindow : public GameWindow
 {
 public:
@@ -72,7 +74,7 @@ GameOptionsWindow gameOptionsWindow;
 //   Track editor opens / closes the game's track editor (GameTrackEditor.h)
 //   Options     opens / closes the game options (GameOptionsWindow above)
 //   Camera      cycles the chase camera (FollowCamera on the player's camera): follow -> targetOnly
-//               (the driver's view; Systems::Player puts the camera back on the driver's spot)
+//               (the driver's view; RCBuggy::Player puts the camera back on the driver's spot)
 //               -> onboard (on the car's camera mount) -> follow
 // Only one of the car setup and track editor windows is open at a time: each button closes the other. Cars and Options
 // share their spot under the menu the same way.
@@ -96,7 +98,7 @@ public:
         }
 
         if (IconButton("exit", Icon::Exit, "Exit"))
-            engineState.quitRequested = true;
+            engine->Quit();
         ImGui::SameLine();
         if (IconButton("cars", Icon::Cars, "Cars"))
         {
@@ -143,7 +145,7 @@ private:
     void CameraButton()
     {
         using Mode = Components::FollowCamera::Mode;
-        World::Entity cam = world.HasSystem<Systems::Player>() ? world.GetSystem<Systems::Player>().camera : World::Entity();
+        World::Entity cam = world.HasSystem<Systems::FlyCamera>() ? world.GetSystem<Systems::FlyCamera>().camera : World::Entity();
         if (!cam.IsValid())
             return;
         bool has = cam.Has<Components::FollowCamera>();
@@ -280,3 +282,4 @@ private:
     }
 };
 GameMenu gameMenu;
+}

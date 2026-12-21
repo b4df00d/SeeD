@@ -10,7 +10,7 @@ The user's Tracy captures stay the reference for anything you can't script; this
 
 ## 1. Mark the code
 
-`CPU_PROFILE("name")` ([CpuProfile.h](../../../SeeD/src/CpuProfile.h)) is a Tracy zone that also times its scope.
+`CPU_PROFILE("name")` ([Profiling.h](../../../SeeD/src/Profiling.h)) is a Tracy zone that also times its scope.
 Put one at the top of each block you want timed:
 
 ```cpp
@@ -30,7 +30,7 @@ Put one at the top of each block you want timed:
 
 ### Without markers: every frame task
 
-`-profileTasks` on the command line times every task of the frame graph by its Taskflow name (`task <name>` lines, Tasks.h).
+`-profileTasks` on the command line times every task of the frame graph by its Taskflow name (`task <name>` lines, Profiling.h).
 Start there to see which task holds a spike, then mark inside it. Read it with care:
 - tasks nest (`task Editor` contains every editor window), so their times overlap;
 - `task (unnamed)` sums every unnamed task of the frame, parallel chunks included: it can exceed the frame time.
@@ -94,4 +94,4 @@ Keep a small analysis script in the scratchpad (spike frames, medians) and reuse
 ## 6. Clean up
 
 Take the markers out when the investigation is done, unless the user wants one kept (keep those as `ZoneScopedN`
-if they are only useful in Tracy). Leave `CpuProfile.h` itself in place. Commit nothing unless asked.
+if they are only useful in Tracy). Leave `Profiling.h` itself in place. Commit nothing unless asked.

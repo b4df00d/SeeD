@@ -17,7 +17,7 @@ wait for a fresh result, and read the effect — without rebuilding or relaunchi
    - exe:        `x64\Release\SeeD.exe "G:\Work\CaveSeedProj\Cave.seedproj"`  (repo-root output tree)
    - working dir: `SeeD\`  (so `src\Shaders\` and `..\assetLibrary.txt` resolve)
 3. It writes **`shaderStats.csv`** at the repo root every ~0.5 s. Toggle with
-   `options.shaderStatsCsv` (Main.cpp). Release is the meaningful config — Debug compiles
+   the project's `shaderStatsCsv` (`shaderStats.writeCsv`). Release is the meaningful config — Debug compiles
    shaders with `-Od`, so its stats/timings are misleading.
 
 ## The optimize loop (and how it knows a fresh result is ready)
@@ -77,7 +77,7 @@ zone,queue,gpu_ms_avg,gpu_ms_min,gpu_ms_max
 - `ShaderStatsCollector` (Loading.h) — collects per-pass compile results + `WriteCsv()`.
 - `ShaderLoader::Compile` / `ShaderReflection` (Loading.h) — feed stats/errors per stage.
 - `Profiler::ResetSamples()` (GPU.h) — clears the timing ring on reload.
-- `Engine::Loop` (Main.cpp) — detects reloads, resets timings, throttled CSV write.
+- `Engine::Loop` (Engine.h) — detects reloads, resets timings, throttled CSV write.
 - Reload-storm fix: `AssetLibrary::LoadAsset` shader failure branch (Loading.h) records the
   edited file's timestamp on the last-good shader so a broken save doesn't recompile every frame.
 

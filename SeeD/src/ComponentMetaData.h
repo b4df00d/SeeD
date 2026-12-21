@@ -177,115 +177,6 @@ knownComponents.push_back(
 			{ "proj", PropertyTypes::_float4x4, NULL, 1, offsetof(Components::Camera, proj), sizeof(Components::Camera::proj) },
 		}
  	}); 
-// World.h
-knownComponents.push_back(
- 	{ "FollowCamera", Components::FollowCamera::mask, nullptr, alignof(Components::FollowCamera), 
- 		{
-			{ "mode", PropertyTypes::_raw, NULL, 1, offsetof(Components::FollowCamera, mode), sizeof(Components::FollowCamera::mode), "follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. onboard: the camera rides on the car's mount; WASD and left drag move the mount, in the car's frame. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly, onboard)" },
-			{ "distance", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distance), sizeof(Components::FollowCamera::distance), "behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)" },
-			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, height), sizeof(Components::FollowCamera::height), "above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)" },
-			{ "lookAtHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, lookAtHeight), sizeof(Components::FollowCamera::lookAtHeight), "where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)" },
-			{ "smoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, smoothTime), sizeof(Components::FollowCamera::smoothTime), "seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)" },
-			{ "fovByDistance", PropertyTypes::_bool, NULL, 1, offsetof(Components::FollowCamera, fovByDistance), sizeof(Components::FollowCamera::fovByDistance), "drive the Camera's fovY from the camera-to-car distance while following" },
-			{ "distanceMin", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distanceMin), sizeof(Components::FollowCamera::distanceMin), "camera-to-car distance where the fov reaches fovMin @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)" },
-			{ "distanceMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distanceMax), sizeof(Components::FollowCamera::distanceMax), "camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)" },
-			{ "fovMin", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMin), sizeof(Components::FollowCamera::fovMin), "vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
-			{ "fovMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMax), sizeof(Components::FollowCamera::fovMax), "vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
-			{ "onboardSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardSmoothTime), sizeof(Components::FollowCamera::onboardSmoothTime), "seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)" },
-			{ "onboardLevel", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardLevel), sizeof(Components::FollowCamera::onboardLevel), "how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)" },
-			{ "leadTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadTime), sizeof(Components::FollowCamera::leadTime), "seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
-			{ "leadZoom", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadZoom), sizeof(Components::FollowCamera::leadZoom), "how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)" },
-			{ "leadSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadSmoothTime), sizeof(Components::FollowCamera::leadSmoothTime), "seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
-		}
- 	}); 
-// World.h
-knownComponents.push_back(
- 	{ "Prefab", Components::Prefab::mask, nullptr, alignof(Components::Prefab), 
- 		{
-			{ "file", PropertyTypes::_raw, NULL, ECS_PREFAB_PATH, offsetof(Components::Prefab, file), sizeof(Components::Prefab::file), "@text" },
-			{ "loadDistance", PropertyTypes::_float, NULL, 1, offsetof(Components::Prefab, loadDistance), sizeof(Components::Prefab::loadDistance), "@drag(0.5, 0, 100000)" },
-		}
- 	}); 
-// World.h
-knownComponents.push_back(
- 	{ "RenderSettingsVolume", Components::RenderSettingsVolume::mask, nullptr, alignof(Components::RenderSettingsVolume), 
- 		{
-			{ "shape", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, shape), sizeof(Components::RenderSettingsVolume::shape), "Box: OBB from the Transform. Global: unbound @enum(Box, Sphere, Global)" },
-			{ "radius", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, radius), sizeof(Components::RenderSettingsVolume::radius), "sphere radius @drag(0.1, 0, 100000) @showIf(shape==1)" },
-			{ "blendDistance", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, blendDistance), sizeof(Components::RenderSettingsVolume::blendDistance), "outward falloff band in world units @drag(0.1, 0, 100000) @showIf(shape!=2)" },
-			{ "priority", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, priority), sizeof(Components::RenderSettingsVolume::priority), "higher = applied last = wins on overlap @drag(0.1)" },
-			{ "overrides", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, overrides), sizeof(Components::RenderSettingsVolume::overrides), "@overrides" },
-			{ "fogScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogScattering), sizeof(Components::RenderSettingsVolume::fogScattering), "@group(Fog)  1/m @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "fogAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAbsorption), sizeof(Components::RenderSettingsVolume::fogAbsorption), "1/m @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "specialNear", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, specialNear), sizeof(Components::RenderSettingsVolume::specialNear), "view distance (m) of the first froxel slice @range(0.1, 1) @log @format(%.6f)" },
-			{ "heightFalloff", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, heightFalloff), sizeof(Components::RenderSettingsVolume::heightFalloff), "1/m above fogHeight @range(0, 0.2) @log @format(%.6f)" },
-			{ "noiseFrequency", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseFrequency), sizeof(Components::RenderSettingsVolume::noiseFrequency), "@range(0.001, 2) @log @format(%.6f)" },
-			{ "noiseThresholdLow", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseThresholdLow), sizeof(Components::RenderSettingsVolume::noiseThresholdLow), "@range(0, 1) @format(%.6f)" },
-			{ "noiseThresholdHigh", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseThresholdHigh), sizeof(Components::RenderSettingsVolume::noiseThresholdHigh), "@range(0, 1) @format(%.6f)" },
-			{ "animationSpeed", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, animationSpeed), sizeof(Components::RenderSettingsVolume::animationSpeed), "@range(0, 0.0001) @log @format(%.6f)" },
-			{ "expoMul", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, expoMul), sizeof(Components::RenderSettingsVolume::expoMul), "@group(Exposition)  @range(0, 16) @format(%.6f)" },
-			{ "expoAdd", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, expoAdd), sizeof(Components::RenderSettingsVolume::expoAdd), "@range(-1, 1) @format(%.6f)" },
-			{ "P", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, P), sizeof(Components::RenderSettingsVolume::P), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "a", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, a), sizeof(Components::RenderSettingsVolume::a), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "m", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, m), sizeof(Components::RenderSettingsVolume::m), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "l", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, l), sizeof(Components::RenderSettingsVolume::l), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "c", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, c), sizeof(Components::RenderSettingsVolume::c), "Gran Turismo curve @range(0, 3) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "b", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, b), sizeof(Components::RenderSettingsVolume::b), "Gran Turismo curve @range(0, 1) @format(%.6f) @showIf(tonemapper==1)" },
-			{ "tonemapper", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, tonemapper), sizeof(Components::RenderSettingsVolume::tonemapper), "HLSL::Tonemapper*, not blended: the strongest-weighted volume wins @enum(None (clamp), Gran Turismo, ACES (Narkowicz), AgX, AgX Punchy, Khronos PBR Neutral)" },
-			{ "planetRadius", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, planetRadius), sizeof(Components::RenderSettingsVolume::planetRadius), "@group(Sky Atmosphere)  km @range(100, 100000) @log @format(%.6f)" },
-			{ "atmosphereHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, atmosphereHeight), sizeof(Components::RenderSettingsVolume::atmosphereHeight), "km @range(1, 1000) @log @format(%.6f)" },
-			{ "rayleighScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, rayleighScattering), sizeof(Components::RenderSettingsVolume::rayleighScattering), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "rayleighScaleHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, rayleighScaleHeight), sizeof(Components::RenderSettingsVolume::rayleighScaleHeight), "km @range(0.1, 100) @log @format(%.6f)" },
-			{ "mieScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, mieScattering), sizeof(Components::RenderSettingsVolume::mieScattering), "1/km, Angstrom-like: haze scatters more in blue @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "mieAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, mieAbsorption), sizeof(Components::RenderSettingsVolume::mieAbsorption), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "mieScaleHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, mieScaleHeight), sizeof(Components::RenderSettingsVolume::mieScaleHeight), "km @range(0.1, 100) @log @format(%.6f)" },
-			{ "mieAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, mieAnisotropy), sizeof(Components::RenderSettingsVolume::mieAnisotropy), "@range(-0.99, 0.99) @format(%.6f)" },
-			{ "ozoneAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, ozoneAbsorption), sizeof(Components::RenderSettingsVolume::ozoneAbsorption), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
-			{ "groundAlbedo", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, groundAlbedo), sizeof(Components::RenderSettingsVolume::groundAlbedo), "@drag(0.01, 0, 1) @format(%.6f)" },
-			{ "fogAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAnisotropy), sizeof(Components::RenderSettingsVolume::fogAnisotropy), "@group(Fog)  Henyey-Greenstein g @range(-0.99, 0.99) @format(%.6f)" },
-			{ "fogHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogHeight), sizeof(Components::RenderSettingsVolume::fogHeight), "world y (m) below which the density is full @range(-1000, 10000) @format(%.6f)" },
-			{ "fogDensity", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogDensity), sizeof(Components::RenderSettingsVolume::fogDensity), "multiplies the height/noise density; 0: no local fog unless a volume asks for it @range(0, 100) @log @format(%.6f)" },
-			{ "skyLuminanceFactor", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, skyLuminanceFactor), sizeof(Components::RenderSettingsVolume::skyLuminanceFactor), "sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky @drag(0.01, 0, 10) @format(%.6f) @group(Sky Atmosphere)" },
-		}
- 	}); 
-// World.h
-knownComponents.push_back(
- 	{ "FogVolume", Components::FogVolume::mask, nullptr, alignof(Components::FogVolume), 
- 		{
-			{ "color", PropertyTypes::_float3, NULL, 1, offsetof(Components::FogVolume, color), sizeof(Components::FogVolume::color), "single-scattering albedo: scatters color, absorbs 1 - color @color" },
-			{ "density", PropertyTypes::_float, NULL, 1, offsetof(Components::FogVolume, density), sizeof(Components::FogVolume::density), "extinction at the center, 1/m @drag(0.001, 0, 100) @log @format(%.4f)" },
-			{ "radius", PropertyTypes::_float, NULL, 1, offsetof(Components::FogVolume, radius), sizeof(Components::FogVolume::radius), "m @drag(0.1, 0, 100000)" },
-		}
- 	}); 
-// World.h
-knownComponents.push_back(
- 	{ "HazeLayer", Components::HazeLayer::mask, nullptr, alignof(Components::HazeLayer), 
- 		{
-			{ "layer", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, layer), sizeof(Components::HazeLayer::layer), "matched by the material's haze layer (1 .. HLSL::HazeLayerCount - 1) @range(1, 15)" },
-			{ "color", PropertyTypes::_float3, NULL, 1, offsetof(Components::HazeLayer, color), sizeof(Components::HazeLayer::color), "single-scattering albedo: scatters color, absorbs 1 - color @color" },
-			{ "density", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, density), sizeof(Components::HazeLayer::density), "extinction at the surface, 1/m @drag(0.001, 0, 100) @log @format(%.4f)" },
-			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, height), sizeof(Components::HazeLayer::height), "m, falls off as exp(-h / height) above the surface @drag(0.01, 0.01, 100) @log" },
-			{ "slab", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, slab), sizeof(Components::HazeLayer::slab), "m below the top surface still inside the medium (canopy depth) @drag(0.01, 0, 100)" },
-			{ "anisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, anisotropy), sizeof(Components::HazeLayer::anisotropy), "Henyey-Greenstein g @range(-0.99, 0.99)" },
-			{ "wind", PropertyTypes::_float3, NULL, 1, offsetof(Components::HazeLayer, wind), sizeof(Components::HazeLayer::wind), "noise scroll, m/s @drag(0.01)" },
-			{ "noiseFrequency", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseFrequency), sizeof(Components::HazeLayer::noiseFrequency), "1/m @drag(0.01, 0, 100) @log" },
-			{ "noiseThresholdLow", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseThresholdLow), sizeof(Components::HazeLayer::noiseThresholdLow), "@range(0, 1)" },
-			{ "noiseThresholdHigh", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseThresholdHigh), sizeof(Components::HazeLayer::noiseThresholdHigh), "@range(0, 1)" },
-			{ "resolution", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, resolution), sizeof(Components::HazeLayer::resolution), "haze map texels per side, per level (windows of 128 m and 1 km) @values(64, 128, 256, 512, 1024)" },
-			{ "upThreshold", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, upThreshold), sizeof(Components::HazeLayer::upThreshold), "minimum surface normal y to splat; 0 for foliage @range(0, 1)" },
-			{ "blurRadius", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, blurRadius), sizeof(Components::HazeLayer::blurRadius), "texels, averages the sparse splats when accumulated @range(0, 4)" },
-			{ "coverage", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, coverage), sizeof(Components::HazeLayer::coverage), "0..1, multiplies each map texel's coverage @range(0, 1)" },
-		}
- 	}); 
-// World.h
-knownComponents.push_back(
- 	{ "MeshOverride", Components::MeshOverride::mask, nullptr, alignof(Components::MeshOverride), 
- 		{
-			{ "overrideMeshIndex", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, overrideMeshIndex), sizeof(Components::MeshOverride::overrideMeshIndex), "MeshStorage meshIndex namespace (shared with normal Mesh::storageIndex)" },
-			{ "sourceMeshIndex", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, sourceMeshIndex), sizeof(Components::MeshOverride::sourceMeshIndex), "the override's source mesh's storageIndex -- needed to free it back into MeshStorage's per-source recycling list" },
-			{ "dirty", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, dirty), sizeof(Components::MeshOverride::dirty), "needs a vertex re-bake; the owning baking system sets/clears this" },
-		}
- 	}); 
 // LapTimer.h
 knownComponents.push_back(
  	{ "StartLine", Components::StartLine::mask, nullptr, alignof(Components::StartLine), 
@@ -345,6 +236,35 @@ knownComponents.push_back(
 			{ "axis", PropertyTypes::_float3, NULL, 1, offsetof(Components::Constraint, axis), sizeof(Components::Constraint::axis), "hinge rotation axis / slider travel axis, local space" },
 			{ "limitMin", PropertyTypes::_float, NULL, 1, offsetof(Components::Constraint, limitMin), sizeof(Components::Constraint::limitMin), "Hinge: radians. Slider/Distance: meters. min >= max = unlimited." },
 			{ "limitMax", PropertyTypes::_float, NULL, 1, offsetof(Components::Constraint, limitMax), sizeof(Components::Constraint::limitMax) },
+		}
+ 	}); 
+// Player.h
+knownComponents.push_back(
+ 	{ "FollowCamera", Components::FollowCamera::mask, nullptr, alignof(Components::FollowCamera), 
+ 		{
+			{ "mode", PropertyTypes::_raw, NULL, 1, offsetof(Components::FollowCamera, mode), sizeof(Components::FollowCamera::mode), "follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. onboard: the camera rides on the car's mount; WASD and left drag move the mount, in the car's frame. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly, onboard)" },
+			{ "distance", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distance), sizeof(Components::FollowCamera::distance), "behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)" },
+			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, height), sizeof(Components::FollowCamera::height), "above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)" },
+			{ "lookAtHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, lookAtHeight), sizeof(Components::FollowCamera::lookAtHeight), "where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)" },
+			{ "smoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, smoothTime), sizeof(Components::FollowCamera::smoothTime), "seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)" },
+			{ "fovByDistance", PropertyTypes::_bool, NULL, 1, offsetof(Components::FollowCamera, fovByDistance), sizeof(Components::FollowCamera::fovByDistance), "drive the Camera's fovY from the camera-to-car distance while following" },
+			{ "distanceMin", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distanceMin), sizeof(Components::FollowCamera::distanceMin), "camera-to-car distance where the fov reaches fovMin @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)" },
+			{ "distanceMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, distanceMax), sizeof(Components::FollowCamera::distanceMax), "camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)" },
+			{ "fovMin", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMin), sizeof(Components::FollowCamera::fovMin), "vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
+			{ "fovMax", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, fovMax), sizeof(Components::FollowCamera::fovMax), "vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)" },
+			{ "onboardSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardSmoothTime), sizeof(Components::FollowCamera::onboardSmoothTime), "seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)" },
+			{ "onboardLevel", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, onboardLevel), sizeof(Components::FollowCamera::onboardLevel), "how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)" },
+			{ "leadTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadTime), sizeof(Components::FollowCamera::leadTime), "seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
+			{ "leadZoom", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadZoom), sizeof(Components::FollowCamera::leadZoom), "how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)" },
+			{ "leadSmoothTime", PropertyTypes::_float, NULL, 1, offsetof(Components::FollowCamera, leadSmoothTime), sizeof(Components::FollowCamera::leadSmoothTime), "seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)" },
+		}
+ 	}); 
+// PrefabStreaming.h
+knownComponents.push_back(
+ 	{ "Prefab", Components::Prefab::mask, nullptr, alignof(Components::Prefab), 
+ 		{
+			{ "file", PropertyTypes::_raw, NULL, ECS_PREFAB_PATH, offsetof(Components::Prefab, file), sizeof(Components::Prefab::file), "@text" },
+			{ "loadDistance", PropertyTypes::_float, NULL, 1, offsetof(Components::Prefab, loadDistance), sizeof(Components::Prefab::loadDistance), "@drag(0.5, 0, 100000)" },
 		}
  	}); 
 // RCBuggy.h
@@ -469,6 +389,77 @@ knownComponents.push_back(
 			{ "part", PropertyTypes::_uint, NULL, 1, offsetof(Components::RCBuggyPart, part), sizeof(Components::RCBuggyPart::part), "0 wheel, 1 lower arm, 2 caster block / hub carrier, 3 steering block," },
 		}
  	}); 
+// Renderer.h
+knownComponents.push_back(
+ 	{ "RenderSettingsVolume", Components::RenderSettingsVolume::mask, nullptr, alignof(Components::RenderSettingsVolume), 
+ 		{
+			{ "shape", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, shape), sizeof(Components::RenderSettingsVolume::shape), "Box: OBB from the Transform. Global: unbound @enum(Box, Sphere, Global)" },
+			{ "radius", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, radius), sizeof(Components::RenderSettingsVolume::radius), "sphere radius @drag(0.1, 0, 100000) @showIf(shape==1)" },
+			{ "blendDistance", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, blendDistance), sizeof(Components::RenderSettingsVolume::blendDistance), "outward falloff band in world units @drag(0.1, 0, 100000) @showIf(shape!=2)" },
+			{ "priority", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, priority), sizeof(Components::RenderSettingsVolume::priority), "higher = applied last = wins on overlap @drag(0.1)" },
+			{ "overrides", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, overrides), sizeof(Components::RenderSettingsVolume::overrides), "@overrides" },
+			{ "fogScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogScattering), sizeof(Components::RenderSettingsVolume::fogScattering), "@group(Fog)  1/m @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "fogAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAbsorption), sizeof(Components::RenderSettingsVolume::fogAbsorption), "1/m @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "specialNear", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, specialNear), sizeof(Components::RenderSettingsVolume::specialNear), "view distance (m) of the first froxel slice @range(0.1, 1) @log @format(%.6f)" },
+			{ "heightFalloff", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, heightFalloff), sizeof(Components::RenderSettingsVolume::heightFalloff), "1/m above fogHeight @range(0, 0.2) @log @format(%.6f)" },
+			{ "noiseFrequency", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseFrequency), sizeof(Components::RenderSettingsVolume::noiseFrequency), "@range(0.001, 2) @log @format(%.6f)" },
+			{ "noiseThresholdLow", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseThresholdLow), sizeof(Components::RenderSettingsVolume::noiseThresholdLow), "@range(0, 1) @format(%.6f)" },
+			{ "noiseThresholdHigh", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, noiseThresholdHigh), sizeof(Components::RenderSettingsVolume::noiseThresholdHigh), "@range(0, 1) @format(%.6f)" },
+			{ "animationSpeed", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, animationSpeed), sizeof(Components::RenderSettingsVolume::animationSpeed), "@range(0, 0.0001) @log @format(%.6f)" },
+			{ "expoMul", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, expoMul), sizeof(Components::RenderSettingsVolume::expoMul), "@group(Exposition)  @range(0, 16) @format(%.6f)" },
+			{ "expoAdd", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, expoAdd), sizeof(Components::RenderSettingsVolume::expoAdd), "@range(-1, 1) @format(%.6f)" },
+			{ "P", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, P), sizeof(Components::RenderSettingsVolume::P), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "a", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, a), sizeof(Components::RenderSettingsVolume::a), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "m", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, m), sizeof(Components::RenderSettingsVolume::m), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "l", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, l), sizeof(Components::RenderSettingsVolume::l), "Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "c", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, c), sizeof(Components::RenderSettingsVolume::c), "Gran Turismo curve @range(0, 3) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "b", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, b), sizeof(Components::RenderSettingsVolume::b), "Gran Turismo curve @range(0, 1) @format(%.6f) @showIf(tonemapper==1)" },
+			{ "tonemapper", PropertyTypes::_uint, NULL, 1, offsetof(Components::RenderSettingsVolume, tonemapper), sizeof(Components::RenderSettingsVolume::tonemapper), "HLSL::Tonemapper*, not blended: the strongest-weighted volume wins @enum(None (clamp), Gran Turismo, ACES (Narkowicz), AgX, AgX Punchy, Khronos PBR Neutral)" },
+			{ "planetRadius", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, planetRadius), sizeof(Components::RenderSettingsVolume::planetRadius), "@group(Sky Atmosphere)  km @range(100, 100000) @log @format(%.6f)" },
+			{ "atmosphereHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, atmosphereHeight), sizeof(Components::RenderSettingsVolume::atmosphereHeight), "km @range(1, 1000) @log @format(%.6f)" },
+			{ "rayleighScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, rayleighScattering), sizeof(Components::RenderSettingsVolume::rayleighScattering), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "rayleighScaleHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, rayleighScaleHeight), sizeof(Components::RenderSettingsVolume::rayleighScaleHeight), "km @range(0.1, 100) @log @format(%.6f)" },
+			{ "mieScattering", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, mieScattering), sizeof(Components::RenderSettingsVolume::mieScattering), "1/km, Angstrom-like: haze scatters more in blue @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "mieAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, mieAbsorption), sizeof(Components::RenderSettingsVolume::mieAbsorption), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "mieScaleHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, mieScaleHeight), sizeof(Components::RenderSettingsVolume::mieScaleHeight), "km @range(0.1, 100) @log @format(%.6f)" },
+			{ "mieAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, mieAnisotropy), sizeof(Components::RenderSettingsVolume::mieAnisotropy), "@range(-0.99, 0.99) @format(%.6f)" },
+			{ "ozoneAbsorption", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, ozoneAbsorption), sizeof(Components::RenderSettingsVolume::ozoneAbsorption), "1/km @drag(0.0001, 0, 1) @format(%.6f)" },
+			{ "groundAlbedo", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, groundAlbedo), sizeof(Components::RenderSettingsVolume::groundAlbedo), "@drag(0.01, 0, 1) @format(%.6f)" },
+			{ "fogAnisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogAnisotropy), sizeof(Components::RenderSettingsVolume::fogAnisotropy), "@group(Fog)  Henyey-Greenstein g @range(-0.99, 0.99) @format(%.6f)" },
+			{ "fogHeight", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogHeight), sizeof(Components::RenderSettingsVolume::fogHeight), "world y (m) below which the density is full @range(-1000, 10000) @format(%.6f)" },
+			{ "fogDensity", PropertyTypes::_float, NULL, 1, offsetof(Components::RenderSettingsVolume, fogDensity), sizeof(Components::RenderSettingsVolume::fogDensity), "multiplies the height/noise density; 0: no local fog unless a volume asks for it @range(0, 100) @log @format(%.6f)" },
+			{ "skyLuminanceFactor", PropertyTypes::_float3, NULL, 1, offsetof(Components::RenderSettingsVolume, skyLuminanceFactor), sizeof(Components::RenderSettingsVolume::skyLuminanceFactor), "sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky @drag(0.01, 0, 10) @format(%.6f) @group(Sky Atmosphere)" },
+		}
+ 	}); 
+// Renderer.h
+knownComponents.push_back(
+ 	{ "FogVolume", Components::FogVolume::mask, nullptr, alignof(Components::FogVolume), 
+ 		{
+			{ "color", PropertyTypes::_float3, NULL, 1, offsetof(Components::FogVolume, color), sizeof(Components::FogVolume::color), "single-scattering albedo: scatters color, absorbs 1 - color @color" },
+			{ "density", PropertyTypes::_float, NULL, 1, offsetof(Components::FogVolume, density), sizeof(Components::FogVolume::density), "extinction at the center, 1/m @drag(0.001, 0, 100) @log @format(%.4f)" },
+			{ "radius", PropertyTypes::_float, NULL, 1, offsetof(Components::FogVolume, radius), sizeof(Components::FogVolume::radius), "m @drag(0.1, 0, 100000)" },
+		}
+ 	}); 
+// Renderer.h
+knownComponents.push_back(
+ 	{ "HazeLayer", Components::HazeLayer::mask, nullptr, alignof(Components::HazeLayer), 
+ 		{
+			{ "layer", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, layer), sizeof(Components::HazeLayer::layer), "matched by the material's haze layer (1 .. HLSL::HazeLayerCount - 1) @range(1, 15)" },
+			{ "color", PropertyTypes::_float3, NULL, 1, offsetof(Components::HazeLayer, color), sizeof(Components::HazeLayer::color), "single-scattering albedo: scatters color, absorbs 1 - color @color" },
+			{ "density", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, density), sizeof(Components::HazeLayer::density), "extinction at the surface, 1/m @drag(0.001, 0, 100) @log @format(%.4f)" },
+			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, height), sizeof(Components::HazeLayer::height), "m, falls off as exp(-h / height) above the surface @drag(0.01, 0.01, 100) @log" },
+			{ "slab", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, slab), sizeof(Components::HazeLayer::slab), "m below the top surface still inside the medium (canopy depth) @drag(0.01, 0, 100)" },
+			{ "anisotropy", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, anisotropy), sizeof(Components::HazeLayer::anisotropy), "Henyey-Greenstein g @range(-0.99, 0.99)" },
+			{ "wind", PropertyTypes::_float3, NULL, 1, offsetof(Components::HazeLayer, wind), sizeof(Components::HazeLayer::wind), "noise scroll, m/s @drag(0.01)" },
+			{ "noiseFrequency", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseFrequency), sizeof(Components::HazeLayer::noiseFrequency), "1/m @drag(0.01, 0, 100) @log" },
+			{ "noiseThresholdLow", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseThresholdLow), sizeof(Components::HazeLayer::noiseThresholdLow), "@range(0, 1)" },
+			{ "noiseThresholdHigh", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, noiseThresholdHigh), sizeof(Components::HazeLayer::noiseThresholdHigh), "@range(0, 1)" },
+			{ "resolution", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, resolution), sizeof(Components::HazeLayer::resolution), "haze map texels per side, per level (windows of 128 m and 1 km) @values(64, 128, 256, 512, 1024)" },
+			{ "upThreshold", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, upThreshold), sizeof(Components::HazeLayer::upThreshold), "minimum surface normal y to splat; 0 for foliage @range(0, 1)" },
+			{ "blurRadius", PropertyTypes::_uint, NULL, 1, offsetof(Components::HazeLayer, blurRadius), sizeof(Components::HazeLayer::blurRadius), "texels, averages the sparse splats when accumulated @range(0, 4)" },
+			{ "coverage", PropertyTypes::_float, NULL, 1, offsetof(Components::HazeLayer, coverage), sizeof(Components::HazeLayer::coverage), "0..1, multiplies each map texel's coverage @range(0, 1)" },
+		}
+ 	}); 
 // Terrain.h
 knownComponents.push_back(
  	{ "Terrain", Components::Terrain::mask, Components::TerrainPropertyDraw, alignof(Components::Terrain), 
@@ -512,6 +503,15 @@ knownComponents.push_back(
  	{ "TerrainBaking", Components::TerrainBaking::mask, nullptr, alignof(Components::TerrainBaking), 
  		{
 			{ "terrain", PropertyTypes::_Handle, Components::Terrain::mask, 1, offsetof(Components::TerrainBaking, terrain), sizeof(Components::TerrainBaking::terrain) },
+		}
+ 	}); 
+// Terrain.h
+knownComponents.push_back(
+ 	{ "MeshOverride", Components::MeshOverride::mask, nullptr, alignof(Components::MeshOverride), 
+ 		{
+			{ "overrideMeshIndex", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, overrideMeshIndex), sizeof(Components::MeshOverride::overrideMeshIndex), "MeshStorage meshIndex namespace (shared with normal Mesh::storageIndex)" },
+			{ "sourceMeshIndex", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, sourceMeshIndex), sizeof(Components::MeshOverride::sourceMeshIndex), "the override's source mesh's storageIndex -- needed to free it back into MeshStorage's per-source recycling list" },
+			{ "dirty", PropertyTypes::_uint, NULL, 1, offsetof(Components::MeshOverride, dirty), sizeof(Components::MeshOverride::dirty), "needs a vertex re-bake; the owning baking system sets/clears this" },
 		}
  	}); 
 // Track.h

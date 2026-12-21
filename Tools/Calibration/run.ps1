@@ -49,7 +49,7 @@ if (-not $SkipCapture) {
     if (Test-Path $log) { Get-Content $log | ForEach-Object { "  $_" } }
 
     if ($proc.ExitCode -ne 0) {
-        # 3 = timed out waiting for assets, 4 = capture failed or wrong size
+        # 3 = timed out waiting for assets, 4 = capture failed or wrong size, 5 = scene not available
         Write-Host "capture failed, exit code $($proc.ExitCode)" -ForegroundColor Red
         exit $proc.ExitCode
     }

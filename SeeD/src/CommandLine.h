@@ -4,8 +4,8 @@
 // Every engine option given at launch comes from here, never from environment variables.
 // A value with spaces is quoted: "-rcBenchPick=Lego Defender 42110 4WD;Lego Peugeot 9X8 4WD".
 //   -noRT, -noDLSS              the fallbacks of GPUs without raytracing / DLSS (GPU.h)
-//   -profileTasks               time every task of the frame graph (Tasks.h, profile_cpu skill)
-//   -allocTrace=count           call sites of the allocations in <count> frames, once assets settle (AllocTrace.h)
+//   -profileTasks               time every task of the frame graph (Profiling.h, profile_cpu skill)
+//   -allocTrace=count           call sites of the allocations in <count> frames, once assets settle (Profiling.h)
 //   -openAllWindows             editor shown with every window open (UI.h)
 //   -rcBench*                   the RC test bench's scripted runs (RCTestBench.h)
 //   -aiDrive[=seconds]          play with the AI driving the car, laps logged, quit after <seconds> (AIDriver.h)

@@ -1,28 +1,19 @@
+#pragma once
 
-// Owns the ECS systems and brings everything up and down. The other subsystems are globals defined
-// next to their class; the systems are not, they find each other through World::GetSystem<T>.
-// Also builds and runs the frame graph.
+// Brings everything up and down, and builds and runs the frame graph. The subsystems are globals
+// defined next to their class. The ECS systems are not: WinMain declares them after the engine, and
+// each one adds itself to World::systems by construction (SystemBase), in declaration order. The
+// engine knows no system type: it turns that list on and off and schedules it, and the systems find
+// each other through World::GetSystem<T>.
+// Included after the last engine header; a game's files come after it.
 class Engine
 {
 public:
-    Systems::Player player;
-    Systems::Driver driver;
-    Systems::LapTimer lapTimer;
-    Systems::PrefabStreaming prefabStreaming;
-    Systems::TerrainStreaming terrainStreaming;
-    Systems::TrackBuilder trackBuilder;
-    Physics physics;
-    Systems::PhysicsStep physicsStep;
-    RCBuggySim::Manager rcBuggyManager;
-    // the frame graph is built once and re-run (see Tasks.h): these are its persistent sub-graphs
-    tf::Taskflow worldFlow;
-    tf::Taskflow rendererFlow;
-    size_t builtScheduleKey = ~size_t(0);
-
     void On()
     {
         ZoneScoped;
         NameWorkerThreads();
+        CpuProfile::On();
         engineTime.On();
         ios.On();
         world.On();
@@ -32,34 +23,17 @@ public:
         renderer.On(uint2(gpu.backBuffer.Get().GetResource()->GetDesc().Width, gpu.backBuffer.Get().GetResource()->GetDesc().Height));
         ui.On(&ios.window, gpu.device, gpu.swapChain);
 
-        // Parallel systems. Whoever reads or moves a simulated pose runs after the physics sync.
-        player.runAfter = { &physics };
-        driver.runAfter = { &rcBuggyManager };
-        project.SetupPlayer(player);
-        if (options.playerSystem) world.Register(player);
-        world.Register(driver);
-        world.Register(lapTimer);      // after driver: it runsAfter it
-        GameWindow::Register(&carHud);
-        GameWindow::Register(&gameMenu);
-        GameWindow::Register(&carPicker);
-        GameWindow::Register(&gameOptionsWindow);
-        GameWindow::Register(&gameTrackEditor);
-        aiDriver.On();
-        // Physics: the sync (parallel) and the step (afterRender, scheduled by the renderer). Before
-        // the systems that hook into it (TrackBuilder's carpet shape, RC buggy).
-        world.Register(physics);
-        world.Register(physicsStep);
-        // Exclusive systems, chained in this order: streaming first, then the track pieces built on
-        // top of it -- all before the parallel phase, so their static bodies are synced the frame
-        // they appear
-        world.Register(prefabStreaming);
-        terrainStreaming.runAfter = { &prefabStreaming };
-        world.Register(terrainStreaming);
-        trackBuilder.runAfter = { &terrainStreaming };
-        world.Register(trackBuilder);
-        rcBuggyManager.runAfter = { &physics };
-        world.Register(rcBuggyManager);
-        calibration.On();
+        // What the engine runs gets the engine: the windows to play, stop or quit, the systems through SystemBase.
+        for (EditorWindow* window : EditorWindow::guiWindows)
+            window->engine = this;
+        for (GameWindow* window : GameWindow::gameWindows)
+            window->engine = this;
+        for (Systems::SystemBase* system : world.systems)
+        {
+            system->On();
+            if (playing)
+                system->Start();
+        }
     }
 
     void Loop()
@@ -67,7 +41,6 @@ public:
         while (IsRunning())
         {
             ZoneScoped;
-
 
             engineTime.Update();
             gpu.FrameStart();
@@ -80,13 +53,8 @@ public:
             RUN();
 
             shaderStats.Update(assetLibrary.LoadedThisFrame(AssetCatalog::AssetType::shader) > 0);
-
-            calibration.Update(renderer);
             CpuProfile::EndFrame();
             AllocTrace::EndFrame(assetLibrary.IsIdle());
-
-            if (options.stepMotion)
-                Sleep(100);
 
             FrameMark;
         }
@@ -115,6 +83,33 @@ public:
         engineTime.Off();
     }
 
+    // Play mode: every system starts or stops with it (SystemBase::Start / Stop), and the game
+    // windows show only while playing.
+    void Play(bool on)
+    {
+        if (on == playing)
+            return;
+        playing = on;
+        for (Systems::SystemBase* system : world.systems)
+            on ? system->Start() : system->Stop();
+    }
+    bool Playing() const { return playing; }
+
+    // Ends the loop after this frame.
+    void Quit() { quitRequested = true; }
+
+private:
+#ifdef SEED_DEPLOY
+    bool playing = true;    // a deployed game starts in play mode
+#else
+    bool playing = false;
+#endif
+    bool quitRequested = false;
+    // the frame graph is built once and re-run (SysCommonIncludes.h): these are its persistent sub-graphs
+    tf::Taskflow worldFlow;
+    tf::Taskflow rendererFlow;
+    size_t builtScheduleKey = ~size_t(0);
+
     // Everything the frame graph's shape depends on. A system's task reads systems[i] at run time,
     // so only the count matters, not which systems they are.
     size_t ScheduleKey()
@@ -136,7 +131,7 @@ public:
         tf::Task Inputs = taskflow.emplace([]() { ios.Update(); }).name("Inputs");
         tf::Task LoadAssets = taskflow.emplace([]() { assetLibrary.Open(); }).name("Loading"); // immediate loads record in it
         MODULE(WorldModule, worldFlow);
-        tf::Task GameWindows = taskflow.emplace([]() { GameWindow::UpdateWindows(); }).name("GameUI");
+        tf::Task GameWindows = taskflow.emplace([this]() { if (playing) GameWindow::UpdateWindows(); }).name("GameUI");
         tf::Task EditorWindows = taskflow.emplace([]() { EditorWindow::UpdateWindows(); }).name("Editor");
         MODULE(RendererModule, rendererFlow);
 
@@ -181,10 +176,8 @@ public:
 
     bool IsRunning()
     {
-        if (calibration.Finished())
-            return false; // every [calibration] capture is written; quit
-        if (engineState.quitRequested)
-            return false; // the game menu's Exit button (GameMenu.h)
+        if (quitRequested)
+            return false; // Quit: the game menu's Exit button, the end of a calibration or -aiDrive run
 
         bool consumed = false;
         for (auto& window : EditorWindow::guiWindows)
@@ -193,7 +186,7 @@ public:
         }
         for (GameWindow* window : GameWindow::gameWindows)
         {
-            if (consumed || !engineState.playing) break;
+            if (consumed || !playing) break;
             consumed = window->KeyEvent();
         }
 

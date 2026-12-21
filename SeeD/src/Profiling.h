@@ -1,11 +1,116 @@
 #pragma once
 
+// Profiling tools: CPU timings (CpuProfile, CPU_PROFILE) and heap allocations (AllocTrace).
+
+// CPU_PROFILE("name"): a Tracy zone that also times its scope. At the end of every frame that ran a
+// marker, one line per name goes to ..\..\cpuProfile.csv (the repo root, from the working dir x64\<Cfg>\)
+// and to the log:
+//   frame,name,calls,totalMs,maxMs
+// The file starts over with each run. Markers are for an investigation: put them in, measure,
+// take them out (the profile_cpu skill). In Deploy a marker is only the Tracy zone.
+// -profileTasks on the command line also times every task of the frame graph, by its name.
+namespace CpuProfile
+{
+    struct Stat { uint calls = 0; double totalMs = 0, maxMs = 0; };
+
+    inline std::mutex lock;
+    inline std::map<std::string, Stat> frameStats;
+    inline uint frame = 0;
+    inline bool fileStarted = false;
+
+    inline double Milliseconds(LARGE_INTEGER start)
+    {
+        LARGE_INTEGER end, frequency;
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        return double(end.QuadPart - start.QuadPart) * 1000.0 / double(frequency.QuadPart);
+    }
+
+    inline void Add(const std::string& name, double ms)
+    {
+        std::lock_guard<std::mutex> lk(lock);
+        Stat& s = frameStats[name];
+        s.calls++;
+        s.totalMs += ms;
+        s.maxMs = std::max(s.maxMs, ms);
+    }
+
+    struct Scope
+    {
+        const char* name;
+        LARGE_INTEGER start;
+
+        Scope(const char* name) : name(name) { QueryPerformanceCounter(&start); }
+        ~Scope() { Add(name, Milliseconds(start)); }
+    };
+
+    // -profileTasks: every frame task's time, by task name (Add). A worker can run a task inside
+    // another (corun), hence a stack per thread.
+    class TaskTimes : public tf::ObserverInterface
+    {
+    public:
+        void set_up(size_t) override {}
+        void on_entry(tf::WorkerView, tf::TaskView) override
+        {
+            LARGE_INTEGER start;
+            QueryPerformanceCounter(&start);
+            Starts().push_back(start);
+        }
+        void on_exit(tf::WorkerView, tf::TaskView task) override
+        {
+            double ms = Milliseconds(Starts().back());
+            Starts().pop_back();
+            Add(task.name().empty() ? std::string("task (unnamed)") : "task " + task.name(), ms);
+        }
+    private:
+        static std::vector<LARGE_INTEGER>& Starts()
+        {
+            thread_local std::vector<LARGE_INTEGER> starts;
+            return starts;
+        }
+    };
+
+    inline void On()
+    {
+#ifndef SEED_DEPLOY
+        if (commandLine.Has("profileTasks"))
+            executor.make_observer<TaskTimes>();
+#endif
+    }
+
+    inline void EndFrame()
+    {
+        std::lock_guard<std::mutex> lk(lock);
+        frame++;
+        if (frameStats.empty())
+            return;
+        std::ofstream out("..\\..\\cpuProfile.csv", fileStarted ? std::ios::app : std::ios::trunc);
+        if (!fileStarted)
+            out << "frame,name,calls,totalMs,maxMs\n";
+        fileStarted = true;
+        for (auto& [name, s] : frameStats)
+        {
+            out << std::format("{},{},{},{:.3f},{:.3f}\n", frame, name, s.calls, s.totalMs, s.maxMs);
+            IOs::Log("CPU_PROFILE frame {} {}: {} calls, {:.3f} ms (max {:.3f})", frame, name, s.calls, s.totalMs, s.maxMs);
+        }
+        frameStats.clear();
+    }
+}
+
+#define CPU_PROFILE_JOIN2(a, b) a##b
+#define CPU_PROFILE_JOIN(a, b) CPU_PROFILE_JOIN2(a, b)
+#ifdef SEED_DEPLOY
+#define CPU_PROFILE(name) ZoneScopedN(name)
+#else
+#define CPU_PROFILE(name) ZoneScopedN(name); CpuProfile::Scope CPU_PROFILE_JOIN(cpuProfileScope, __LINE__)(name)
+#endif
+
 // Every heap allocation through operator new goes to Tracy (its memory view), and can be traced:
 // -allocTrace=<frame count> (e.g. -allocTrace=200) waits as calibration does before a capture: the
 // asset library idle for idleFramesRequired frames in a row, then warmupFrames more for the rendering
 // to converge. It then records the call stack of every allocation made in the next <frame count>
-// frames, and writes ..\allocTrace.csv (the repo root, from the working
-// dir SeeD\), one line per call site, most frequent first:
+// frames, and writes ..\..\allocTrace.csv (the repo root, from the working
+// dir x64\<Cfg>\), one line per call site, most frequent first:
 //   allocsPerFrame,bytesPerFrame,site,stack
 // site is the first two frames of the stack in SeeD's own sources (a helper such as StringFormat,
 // then its caller); stack the frames from operator new's caller to 3 callers above the site, inlined
@@ -163,7 +268,7 @@ namespace AllocTrace
         std::vector<std::pair<std::string, Line>> sorted(lines.begin(), lines.end());
         std::sort(sorted.begin(), sorted.end(), [](auto& a, auto& b) { return a.second.count > b.second.count; });
 
-        std::ofstream out("..\\allocTrace.csv", std::ios::trunc);
+        std::ofstream out("..\\..\\allocTrace.csv", std::ios::trunc);
         out << "allocsPerFrame,bytesPerFrame,site,stack\n";
         auto quote = [](std::string text) { std::replace(text.begin(), text.end(), '"', '\''); return "\"" + text + "\""; };
         for (auto& [site, line] : sorted)

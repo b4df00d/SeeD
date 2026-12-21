@@ -7,7 +7,7 @@
 // WHAT JOLT DOES. The chassis is an ordinary dynamic Jolt body (RigidBody + CollisionShape on the
 // same entity): Jolt integrates it, collides it with the track, rolls it over, lands it. Each tire
 // finds the ground with a Jolt narrow-phase CYLINDER cast the size of that tire, every physics step.
-// The body's collider is a compound (RCBuggySim::ChassisCompound): rounded tub, nose / tail skids,
+// The body's collider is a compound (RCBuggy::ChassisCompound): rounded tub, nose / tail skids,
 // and the four tires as cylinders that only take the contacts the tire cast does not.
 //
 // WHAT THIS FILE DOES, from a Jolt step listener (so at Jolt's sub-step rate, 10x per frame):
@@ -47,7 +47,7 @@ namespace Components
     // of a colour, the motor in "17.5T Expert") filled with typical numbers.
     struct RCBuggy : ComponentBase<RCBuggy>
     {
-        // ---- driver, -1..1, written by Systems::Driver while playing
+        // ---- driver, -1..1, written by RCBuggy::Driver while playing
         float throttleInput = 0.0f;         // > 0 throttle, < 0 brake, then reverse once stopped (like the ESC)
         float steeringInput = 0.0f;         // > 0 steers right
         uint  fourWheelDrive = 0;           // 0 = 2WD (B7.1), 1 = 4WD (B84.1: front + rear diff on one layshaft)
@@ -168,7 +168,7 @@ namespace Components
 
         // Chassis collider layout (RC Setup > Collision editor), model frame, metres. The tub itself
         // is the CollisionShape box. 0 = auto: the skids are derived from the tub and its rounding
-        // is at least 15 mm (RCBuggySim::ResolveColliderLayout); the editor's first edit writes
+        // is at least 15 mm (RCBuggy::ResolveColliderLayout); the editor's first edit writes
         // everything out and sets 1, from then on exactly these values are used.
         uint   colliderAuthored = 0;
         float  skidRadiusFront = 0.0f;      // capsule radius
@@ -207,8 +207,10 @@ namespace Components
 // Runtime
 // =================================================================================================
 
-namespace RCBuggySim
+namespace RCBuggy
 {
+    using Systems::SystemBase;
+    using Systems::SystemTypeId;
     using RCKin::V3;
     using RCKin::Q;
 
@@ -1862,6 +1864,7 @@ namespace RCBuggySim
     // listener -- per chassis body, and owns the physics contact listener and chassis shape hooks.
     struct Manager : Systems::SystemBase
     {
+        Manager(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, Systems::SystemTypeId<Manager>(), runAfter) {}
         std::unordered_map<uint, Runtime*> cars;           // key = chassis entity id
         // key = chassis BodyID, for the contact filter on Jolt's workers. Rebuilt at the end of Sync;
         // only read during the step, so no lock.
@@ -2263,7 +2266,10 @@ World::Entity RCBuggyFirst(World* world)
     return world->First(Components::RCBuggy::mask);
 }
 
-// The chassis entity's frame is the model frame (the body origin), so the mount is used as is.
+// Where the on-board camera sits on a car, in the car's frame: position in metres, angles = pitch,
+// yaw, roll in degrees (pitch + looks down). Both writable: the onboard mode moves the mount.
+// False when the car has none. Kept on RCBuggyGeometry, so it is saved in the .rcsetup. The chassis
+// entity's frame is the model frame (the body origin), so the mount is used as is.
 bool OnboardCameraMount(World::Entity car, float3*& position, float3*& angles)
 {
     if (!car.Has<Components::RCBuggyGeometry>())
@@ -2345,7 +2351,7 @@ namespace RCBuggyVisual
         struct End { V3 li, ax, lo, ui, uo, w, axle, kpTop, tieIn, tieOut, shockTop, shockBottom, bellPivot, dsInner; };
         auto end = [&](const Components::RCBuggyGeometry& g)
         {
-            using RCBuggySim::ToV3;
+            using RCBuggy::ToV3;
             End e;
             e.li = ToV3(front ? g.frontLowerInner : g.rearLowerInner);
             e.ax = RCKin::Normalize(ToV3(front ? g.frontLowerAxis : g.rearLowerAxis));
@@ -2414,12 +2420,12 @@ void RCBuggySetInput(World::Entity chassis, float throttle, float steering)
     setup.steeringInput = steering;
 }
 
-// Forward-declared in Physic.h, called from Physics::BuildShape. See RCBuggySim::ChassisCompound for
+// Forward-declared in Physic.h, called from Physics::BuildShape. See RCBuggy::ChassisCompound for
 // the layout. Built in the entity (model) frame, CollisionShape::offset included; Physics wraps it in
 // the centre-of-mass override and the scale as for any other shape.
 bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& collisionShape, float convexRadius, JPH::ShapeRefC& outShape)
 {
-    using namespace RCBuggySim;
+    using namespace RCBuggy;
     if (collisionShape.shapeType != 0 || !ent.Has<Components::RCBuggy>() || !ent.Has<Components::RCBuggyGeometry>())
         return false;
 
@@ -2487,7 +2493,7 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
 // another car, or the floor while the car is on its side / upside down stays a rigid contact.
 JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Body& body2, JPH::RVec3Arg baseOffset, const JPH::CollideShapeResult& result)
 {
-    using namespace RCBuggySim;
+    using namespace RCBuggy;
     auto isBuggy = [](const JPH::Body& b) { return b.IsDynamic() && ChassisCompound(b.GetShape()) != nullptr; };
     if (!isBuggy(body1) && !isBuggy(body2))
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
@@ -2584,7 +2590,7 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
 // with the track's friction a skid catching a step edge at speed stopped the car dead.
 void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings)
 {
-    using namespace RCBuggySim;
+    using namespace RCBuggy;
     for (int side = 0; side < 2; side++)
     {
         const JPH::Body& b = side == 0 ? body1 : body2;
@@ -2635,7 +2641,7 @@ public:
 private:
     static bool Wanted(const JPH::Body& b, const JPH::Shape* shape)
     {
-        using namespace RCBuggySim;
+        using namespace RCBuggy;
         JPH::uint64 kind = shape->GetUserData() & ~JPH::uint64(0xFF);
         if ((kind != tubShapeTag && kind != skidShapeTag) || !b.IsDynamic())
             return true;
@@ -2645,15 +2651,15 @@ private:
 };
 RCBuggyShapeFilter rcBuggyShapeFilter;
 
-// Registered after physics (Engine::On), so Jolt is up here and still up in Off.
-void RCBuggySim::Manager::On()
+// Declared after physics in WinMain, so Jolt is up here and still up in Off.
+void RCBuggy::Manager::On()
 {
     world.GetSystem<Physics>().physicsSystem.SetContactListener(&rcBuggyContactListener);
     world.GetSystem<Physics>().physicsSystem.SetSimShapeFilter(&rcBuggyShapeFilter);
     world.GetSystem<Physics>().shapeOverrides.push_back(RCBuggyChassisShape);
 }
 
-void RCBuggySim::Manager::Off()
+void RCBuggy::Manager::Off()
 {
     // step listeners holding body ids: out before physics destroys the bodies
     Shutdown();
@@ -2792,6 +2798,8 @@ namespace RCSetupFile
 void RCTestBenchOpen();     // RCTestBench.h
 Components::RCBuggyGeometry RCBuggyReferenceGeometry();     // below
 
+namespace RCBuggy
+{
 class RCSetupWindow : public EditorWindow
 {
 public:
@@ -2901,7 +2909,7 @@ public:
     // travel: 0 ride height .. 1 full droop; below 0 towards full bump (-1). live: travel measured
     // from where the corner is right now instead of the ride height. steer: the live steering applied.
     // side: the right (+1) or left (-1) corner -- its own live travel and steering, in the right side's frame.
-    static GeoPose PoseOf(const RCBuggySim::Runtime* rt, int end, double travel, bool steer, bool live = false, int side = 1)
+    static GeoPose PoseOf(const RCBuggy::Runtime* rt, int end, double travel, bool steer, bool live = false, int side = 1)
     {
         GeoPose p;
         if (rt == nullptr || !rt->built)
@@ -2909,12 +2917,12 @@ public:
         const RCKin::CornerTable& T = rt->P.end[end].table;
         if (!T.ok || T.samples.empty())
             return p;
-        const RCBuggySim::Corner& corner = rt->corner[end * 2 + (side > 0 ? 1 : 0)];
+        const RCBuggy::Corner& corner = rt->corner[end * 2 + (side > 0 ? 1 : 0)];
         const double base = live && isfinite(corner.theta) ? corner.theta : T.thetaStatic;
         const double theta = base + (travel >= 0.0 ? travel * (T.thetaDroop - base) : -travel * (T.thetaBump - base));
         const double beta = steer ? (corner.side > 0 ? rt->beta : -rt->beta) : 0.0;
-        RCBuggySim::Lookup L;
-        RCBuggySim::Read(T, theta, beta, L);
+        RCBuggy::Lookup L;
+        RCBuggy::Read(T, theta, beta, L);
         p.q[1] = L.armQ;     p.t[1] = L.armT;
         p.q[2] = L.carrierQ; p.t[2] = L.carrierT;
         p.q[3] = L.knuckleQ; p.t[3] = L.knuckleT;
@@ -2924,8 +2932,8 @@ public:
         return p;
     }
 
-    static float Deg(double r) { return (float)(r * 180.0 / RCBuggySim::pi); }
-    static double Rad(float d) { return d * RCBuggySim::pi / 180.0; }
+    static float Deg(double r) { return (float)(r * 180.0 / RCBuggy::pi); }
+    static double Rad(float d) { return d * RCBuggy::pi / 180.0; }
 
     // A direction as two angles, its main axis' sign kept (the rear hinge pins point backwards).
     // main/a/b: component indices; the angles are atan(a / main) and atan(b / main).
@@ -3069,13 +3077,13 @@ public:
     // the setup's tire (width, diameter), not the 3D model's
     static void TireSize(World::Entity car, const Components::RCBuggyGeometry& g, double radius[2], double width[2])
     {
-        radius[0] = RCBuggySim::Pos(g.wheelRadiusFront, 0.0425); radius[1] = RCBuggySim::Pos(g.wheelRadiusRear, 0.0434);
-        width[0] = RCBuggySim::Pos(g.wheelWidthFront, 0.0325); width[1] = RCBuggySim::Pos(g.wheelWidthRear, 0.0517);
+        radius[0] = RCBuggy::Pos(g.wheelRadiusFront, 0.0425); radius[1] = RCBuggy::Pos(g.wheelRadiusRear, 0.0434);
+        width[0] = RCBuggy::Pos(g.wheelWidthFront, 0.0325); width[1] = RCBuggy::Pos(g.wheelWidthRear, 0.0517);
         if (car.Has<Components::RCBuggy>())
             for (int e = 0; e < 2; e++)
             {
-                radius[e] = RCBuggySim::TireRadius(car.Get<Components::RCBuggy>(), e);
-                width[e] = RCBuggySim::TireWidth(car.Get<Components::RCBuggy>(), e);
+                radius[e] = RCBuggy::TireRadius(car.Get<Components::RCBuggy>(), e);
+                width[e] = RCBuggy::TireWidth(car.Get<Components::RCBuggy>(), e);
             }
     }
 
@@ -3086,7 +3094,7 @@ public:
         V3 axle = RCKin::Normalize(axleIn);
         V3 e1 = RCKin::Normalize(RCKin::Cross(axle, V3(0, 0, 1)));
         V3 e2 = RCKin::Cross(axle, e1);
-        double t = 2.0 * RCBuggySim::pi * k / n;
+        double t = 2.0 * RCBuggy::pi * k / n;
         return centre + axle * ((face ? 0.5 : -0.5) * width) + e1 * (radius * cos(t)) + e2 * (radius * sin(t));
     }
 
@@ -3097,13 +3105,13 @@ public:
         using G = Components::RCBuggyGeometry;
         using M = float3 G::*;
         auto Mirror = [](const V3& v, int side) { return side > 0 ? v : V3(-v.x, v.y, v.z); };
-        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggySim::ToV3(g.*member)), (c & 1) ? 1 : -1); };
+        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggy::ToV3(g.*member)), (c & 1) ? 1 : -1); };
         for (int c = 0; c < 4; c++)
         {
             const int e = c >> 1, side = (c & 1) ? 1 : -1;
             const EndDef& d = Ends()[e];
-            V3 hingeDesign = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontLowerAxis : g.rearLowerAxis));
-            V3 axleDesign = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
+            V3 hingeDesign = RCKin::Normalize(RCBuggy::ToV3(e == 0 ? g.frontLowerAxis : g.rearLowerAxis));
+            V3 axleDesign = RCKin::Normalize(RCBuggy::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
             if (axleDesign.x < 0) axleDesign = -axleDesign;
             CornerDraw& k = cd[c];
             k.lowerInner = CP(c, d.lowerInner, 0);
@@ -3126,7 +3134,7 @@ public:
                 k.tieInner = CP(c, &G::frontTieInner, 4);
                 k.tieOuter = CP(c, &G::frontTieOuter, 3);
                 k.crank = CP(c, &G::frontBellcrankPivot, 0);
-                k.crankAxis = Mirror(RCKin::Normalize(RCBuggySim::ToV3(g.frontBellcrankAxis)), side);
+                k.crankAxis = Mirror(RCKin::Normalize(RCBuggy::ToV3(g.frontBellcrankAxis)), side);
             }
             else
                 k.driveshaft = CP(c, &G::driveshaftInner, 0);
@@ -3159,7 +3167,7 @@ public:
             seg(k.driveshaft, k.wheel, cGrey, 2.0f);
     }
 
-    bool DrawCarViews(World::Entity car, const RCBuggySim::Runtime* rt, int mode, float reserveBelow, bool panel)
+    bool DrawCarViews(World::Entity car, const RCBuggy::Runtime* rt, int mode, float reserveBelow, bool panel)
     {
         using RCKin::V3;
         using G = Components::RCBuggyGeometry;
@@ -3175,13 +3183,13 @@ public:
         // ---- collider + centre of mass, chassis model frame
         const bool hasCollider = car.Has<Components::CollisionShape>() && car.Get<Components::CollisionShape>().shapeType == 0;
         const bool editCollider = mode == 3 && hasCollider;
-        RCBuggySim::ColliderLayout L;
+        RCBuggy::ColliderLayout L;
         float com[3] = {};
         bool comEdited = false, comToggled = false;
         if (hasCollider)
         {
             const Components::CollisionShape& cs = car.Get<Components::CollisionShape>();
-            L = RCBuggySim::ResolveColliderLayout(cs, g);
+            L = RCBuggy::ResolveColliderLayout(cs, g);
             // the override when there is one, else what the body ended up with (the shape's own)
             store(cs.centerOfMass, com);
             if (cs.overrideCenterOfMass == 0 && rt != nullptr && rt->built)
@@ -3241,12 +3249,12 @@ public:
         V3 axleDesign[2];
         for (int e = 0; e < 2; e++)
         {
-            axleDesign[e] = RCKin::Normalize(RCBuggySim::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
+            axleDesign[e] = RCKin::Normalize(RCBuggy::ToV3(e == 0 ? g.frontAxle : g.rearAxle));
             if (axleDesign[e].x < 0) axleDesign[e] = -axleDesign[e];
         }
         auto Mirror = [](const V3& v, int side) { return side > 0 ? v : V3(-v.x, v.y, v.z); };
         // a stored point (right side, design pose) -> corner c's shown pose, on its side
-        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggySim::ToV3(g.*member)), (c & 1) ? 1 : -1); };
+        auto CP = [&](int c, M member, int group) { return Mirror(pose[c].Apply(group, RCBuggy::ToV3(g.*member)), (c & 1) ? 1 : -1); };
         // the tire as two rims at +-width/2 along the axle
         auto Rim = [&](int e, const V3& centre, const V3& axleIn, int face, int k, int n) { return RimPoint(centre, axleIn, wheelRadius[e], wheelWidth[e], face, k, n); };
 
@@ -3260,7 +3268,7 @@ public:
         auto Move = [&](int i, const V3& shownDelta)
         {
             V3 d = pose[editCorner].Back(pts[i].group, shownDelta);
-            V3 p = RCBuggySim::ToV3(g.*(pts[i].member)) + d;
+            V3 p = RCBuggy::ToV3(g.*(pts[i].member)) + d;
             g.*(pts[i].member) = float3((float)p.x, (float)p.y, (float)p.z);
             changed = true;
         };
@@ -3437,8 +3445,8 @@ public:
                     int n;
                     const GeoPoint* p = GeoPoints(e, n);
                     for (int i = 0; i < n; i++)
-                        grow(f.Apply(p[i].group, RCBuggySim::ToV3(g.*(p[i].member))));
-                    V3 w = f.Apply(3, RCBuggySim::ToV3(g.*ends[e].wheel));
+                        grow(f.Apply(p[i].group, RCBuggy::ToV3(g.*(p[i].member))));
+                    V3 w = f.Apply(3, RCBuggy::ToV3(g.*ends[e].wheel));
                     V3 a = f.q[3].Rotate(axleDesign[e]);
                     for (int face = 0; face < 2; face++)
                         for (int k = 0; k < 16; k++) grow(Rim(e, w, a, face, k, 16));
@@ -3448,7 +3456,7 @@ public:
             {
                 for (int s = -1; s <= 1; s += 2)
                     grow(V3(L.center[0] + s * L.half[0], L.center[1] + s * L.half[1], L.center[2] + s * L.half[2]));
-                for (const RCBuggySim::ColliderLayout::Skid& k : L.skid)
+                for (const RCBuggy::ColliderLayout::Skid& k : L.skid)
                 {
                     grow(V3(fabs(L.center[0]) + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius));
                     grow(V3(0.0, k.y - k.radius, k.z - k.radius));
@@ -3723,7 +3731,7 @@ public:
             }
             for (int e = 0; e < 2; e++)
             {
-                const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
                 if (v == 1)
                     out[n++] = { hSkidRadius + e, Pzu(v, k.z + (e == 0 ? 0.70710678f : -0.70710678f) * k.radius, k.y + 0.70710678f * k.radius) };
                 else
@@ -3748,7 +3756,7 @@ public:
         };
         auto SkidBox = [&](int e, V3& a, V3& b)
         {
-            const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+            const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
             a = V3(L.center[0] - k.halfWidth - k.radius, k.y - k.radius, k.z - k.radius);
             b = V3(L.center[0] + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius);
         };
@@ -3772,7 +3780,7 @@ public:
                     }
                     for (int e = 0; e < 2 && colHot < 0; e++)
                     {
-                        const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                        const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
                         if (v == 1)
                         {
                             ImVec2 c = Pzu(1, k.z, k.y);
@@ -3816,7 +3824,7 @@ public:
                 double ma, mb;
                 Unproject(v, mouse, ma, mb);
                 const float mz = (float)-ma, mu = (float)-mb;                                           // mouse, model units
-                const float minSpan = 2.0f * RCBuggySim::minColliderSize;
+                const float minSpan = 2.0f * RCBuggy::minColliderSize;
                 float* c = L.center;
                 float* h = L.half;
                 switch (colDrag)
@@ -3825,7 +3833,7 @@ public:
                     c[2] += dz;
                     if (v == 1) c[1] += du;
                     if (io.KeyShift)
-                        for (RCBuggySim::ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 1) k.y += du; }
+                        for (RCBuggy::ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 1) k.y += du; }
                     break;
                 case hTubFront: case hTubRear: case hTubTop: case hTubBottom:
                 {
@@ -3842,8 +3850,8 @@ public:
                     if (v == 1) com[1] += du; else com[0] += du;
                     comEdited = true;
                     break;
-                case hTubSidePos: h[0] = fmaxf(h[0] + du, RCBuggySim::minColliderSize); break;
-                case hTubSideNeg: h[0] = fmaxf(h[0] - du, RCBuggySim::minColliderSize); break;
+                case hTubSidePos: h[0] = fmaxf(h[0] + du, RCBuggy::minColliderSize); break;
+                case hTubSideNeg: h[0] = fmaxf(h[0] - du, RCBuggy::minColliderSize); break;
                 case hTubRound:
                 {
                     // the dot sits where the arc crosses the corner's diagonal: r (1 - 1/sqrt 2) in from the sharp corner
@@ -3854,10 +3862,10 @@ public:
                 default:
                 {
                     int e = colDrag & 1;
-                    RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
-                    if (colDrag >= hSkidWidthNeg) k.halfWidth = fmaxf(k.halfWidth - du, 0.5f * RCBuggySim::minColliderSize);
-                    else if (colDrag >= hSkidWidthPos) k.halfWidth = fmaxf(k.halfWidth + du, 0.5f * RCBuggySim::minColliderSize);
-                    else if (colDrag >= hSkidRadius) k.radius = fmaxf(sqrtf((mz - k.z) * (mz - k.z) + (mu - k.y) * (mu - k.y)), RCBuggySim::minColliderSize);
+                    RCBuggy::ColliderLayout::Skid& k = L.skid[e];
+                    if (colDrag >= hSkidWidthNeg) k.halfWidth = fmaxf(k.halfWidth - du, 0.5f * RCBuggy::minColliderSize);
+                    else if (colDrag >= hSkidWidthPos) k.halfWidth = fmaxf(k.halfWidth + du, 0.5f * RCBuggy::minColliderSize);
+                    else if (colDrag >= hSkidRadius) k.radius = fmaxf(sqrtf((mz - k.z) * (mz - k.z) + (mu - k.y) * (mu - k.y)), RCBuggy::minColliderSize);
                     else { k.z += dz; if (v == 1) k.y += du; }
                     break;
                 }
@@ -3948,7 +3956,7 @@ public:
                 dl->AddRect(lo, hi, tubHot ? cHot : cTubLine, round, 0, tubHot ? 2.0f : 1.5f);
                 for (int e = 0; e < 2; e++)
                 {
-                    const RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                    const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
                     const bool skidHot = colHot >= hSkidMove && colHot < hCoM && (colHot & 1) == e;
                     const ImU32 line = skidHot ? cHot : cSkidLine;
                     if (v == 1)
@@ -3994,7 +4002,7 @@ public:
                 const CornerDraw& k = cd[c];
                 const bool dim = editEnd && e != mode;
                 if (v == 1 && editCollider)
-                    dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggySim::collisionDebug.tireRadiusScale * sc[1]), cTireCol, 48, 1.0f);
+                    dl->AddCircle(S(1, k.wheel), (float)(wheelRadius[e] * RCBuggy::collisionDebug.tireRadiusScale * sc[1]), cTireCol, 48, 1.0f);
                 CornerLines(k, e, wheelRadius[e], wheelWidth[e], [&](const V3& p, const V3& q, ImU32 col, float thick) { Seg(p, q, Dim(col, dim), thick); });
             }
 
@@ -4164,7 +4172,7 @@ public:
             ImGui::PopItemWidth();
             for (int e = 0; e < 2; e++)
             {
-                RCBuggySim::ColliderLayout::Skid& k = L.skid[e];
+                RCBuggy::ColliderLayout::Skid& k = L.skid[e];
                 ImGui::TableSetColumnIndex(1 + e);
                 ImGui::PushID(e);
                 ImGui::PushItemWidth(-70);
@@ -4201,7 +4209,7 @@ public:
                 if (ImGui::DragFloat(labels[a], &shown, 0.1f, -500.0f, 500.0f, "%.1f mm")) { com[a] = shown * 0.001f; comEdited = true; }
             }
             ImGui::PopItemWidth();
-            const float zf = (float)RCBuggySim::ToV3(g.frontWheelCenter).z, zr = (float)RCBuggySim::ToV3(g.rearWheelCenter).z;
+            const float zf = (float)RCBuggy::ToV3(g.frontWheelCenter).z, zr = (float)RCBuggy::ToV3(g.rearWheelCenter).z;
             const float wheelbase = zf - zr;
             const float front = wheelbase > 1e-3f ? (com[2] - zr) / wheelbase : 0.5f;
             ImGui::Text("static weight %.1f%% front / %.1f%% rear, %.1f mm above the design ground, %.1f mm ahead of the rear axle",
@@ -4221,9 +4229,9 @@ public:
         }
         if (colChanged)
         {
-            float maxR = RCBuggySim::MaxRounding(L.half);
+            float maxR = RCBuggy::MaxRounding(L.half);
             if (L.rounding > maxR) L.rounding = maxR;
-            RCBuggySim::WriteColliderLayout(car, L);
+            RCBuggy::WriteColliderLayout(car, L);
         }
         return changed;
     }
@@ -4316,7 +4324,7 @@ public:
     }
 
     // ---- diagrams --------------------------------------------------------------------------------
-    void Curves(const RCBuggySim::Runtime& rt, int end)
+    void Curves(const RCBuggy::Runtime& rt, int end)
     {
         const RCKin::CornerTable& T = rt.P.end[end].table;
         int ib = T.nBeta / 2;
@@ -4325,8 +4333,8 @@ public:
         for (int it = 0; it < n; it++)
         {
             const RCKin::Sample& s = T.At(it, ib);
-            camber[it] = (float)(RCKin::Linkage::Camber(RCKin::V3(s.axle[0], s.axle[1], s.axle[2])) * 180 / RCBuggySim::pi);
-            toe[it] = (float)(atan2(s.axle[2], sqrt(s.axle[0] * s.axle[0] + s.axle[1] * s.axle[1])) * 180 / RCBuggySim::pi);
+            camber[it] = (float)(RCKin::Linkage::Camber(RCKin::V3(s.axle[0], s.axle[1], s.axle[2])) * 180 / RCBuggy::pi);
+            toe[it] = (float)(atan2(s.axle[2], sqrt(s.axle[0] * s.axle[0] + s.axle[1] * s.axle[1])) * 180 / RCBuggy::pi);
             int a = it > 0 ? it - 1 : it, b = it < T.nTheta - 1 ? it + 1 : it;
             double dy = T.At(b, ib).wheel[1] - T.At(a, ib).wheel[1];
             ratio[it] = fabs(dy) > 1e-9 ? (float)(-(T.At(b, ib).shockLength - T.At(a, ib).shockLength) / dy) : 0.0f;
@@ -4341,7 +4349,7 @@ public:
     }
 
     // Top view of the four corners: load as a bar, slip as a colour.
-    void Loads(const RCBuggySim::Runtime& rt)
+    void Loads(const RCBuggy::Runtime& rt)
     {
         ImVec2 size(ImGui::GetContentRegionAvail().x, 150);
         ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -4352,7 +4360,7 @@ public:
         double total = rt.P.totalMass * 9.81;
         for (int i = 0; i < 4; i++)
         {
-            const RCBuggySim::Corner& c = rt.corner[i];
+            const RCBuggy::Corner& c = rt.corner[i];
             float cx = p0.x + size.x * (c.side < 0 ? 0.3f : 0.7f);
             float cy = p0.y + (i < 2 ? 40.0f : 110.0f);
             float share = total > 0 ? (float)(c.load / total) : 0.0f;
@@ -4366,11 +4374,11 @@ public:
         dl->AddText(ImVec2(p0.x + 6, p0.y + 4), IM_COL32(230, 230, 230, 255), std::format("{:.1f} km/h  {:.0f} rpm  {:.0f} A", rt.forwardSpeed * 3.6f, rt.motorRPM, rt.motorCurrent).c_str());
     }
 
-    // Debugging switches for the chassis collider (RCBuggySim::CollisionDebug). Global, live, not
+    // Debugging switches for the chassis collider (RCBuggy::CollisionDebug). Global, live, not
     // saved. The live ones act from the next physics step; the shape ones need "rebuild collider".
     void CollisionSection(World::Entity car)
     {
-        using namespace RCBuggySim;
+        using namespace RCBuggy;
         CollisionDebug& d = collisionDebug;
         auto check = [](const char* label, std::atomic<bool>& v, const char* tip)
         {
@@ -4405,7 +4413,7 @@ public:
         slider("tilt", d.gateTiltDeg, 20.0f, 120.0f, "%.0f deg", "Chassis contacts on above this tilt from world up, whatever the tires do (side, roof).");
         slider("hold", d.gateHoldTime, 0.0f, 1.0f, "%.2f s", "Stays on this long after the condition clears.");
         ImGui::EndDisabled();
-        if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
+        if (RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car))
         {
             bool on = rt->chassisColliders.load(std::memory_order_relaxed);
             ImGui::TextColored(on ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.5f, 0.9f, 0.5f, 1.0f), on ? "tub + skids: ON" : "tub + skids: off (on its wheels)");
@@ -4495,7 +4503,7 @@ public:
         }
 
         Components::RCBuggy& s = car.Get<Components::RCBuggy>();
-        RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
+        RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car);
         bool changed = false;
 
         ImGui::Text("%s", car.Has<Components::Name>() ? car.Get<Components::Name>().name : "RC buggy");
@@ -4668,10 +4676,10 @@ public:
                 ImGui::Separator();
                 Curves(*rt, viewEnd);
                 Loads(*rt);
-                const RCBuggySim::EndParams& E = rt->P.end[viewEnd];
+                const RCBuggy::EndParams& E = rt->P.end[viewEnd];
                 double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
                 ImGui::TextWrapped("camber link %.1f mm, preload %.1f N, wheel rate %.0f N/m%s", E.table.camberLinkLength * 1000.0, E.springForceStatic, wheelRate,
-                    viewEnd == 0 ? std::format(", steering link {:.1f} mm, lock {:.0f}/{:.0f} deg", E.table.tieRodLength * 1000.0, E.table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -E.table.steerAtFullLock[1] * 180 / RCBuggySim::pi).c_str() : "");
+                    viewEnd == 0 ? std::format(", steering link {:.1f} mm, lock {:.0f}/{:.0f} deg", E.table.tieRodLength * 1000.0, E.table.steerAtFullLock[0] * 180 / RCBuggy::pi, -E.table.steerAtFullLock[1] * 180 / RCBuggy::pi).c_str() : "");
             }
 
             ImGui::TableSetColumnIndex(2);
@@ -4686,6 +4694,7 @@ public:
     }
 };
 RCSetupWindow rcSetupWindow;
+}
 
 // The selected car's suspension geometry over the 3D view: the RC Setup views' lines (the same
 // points through the same pose, the same segments -- RCSetupWindow::CornerPoints / CornerLines), in
@@ -4718,14 +4727,14 @@ bool RCBuggyDrawGeometry3D(World::Entity selected)
 
     using RCKin::V3;
     const Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
-    const RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
-    RCSetupWindow::GeoPose pose[4];
+    const RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car);
+    RCBuggy::RCSetupWindow::GeoPose pose[4];
     for (int c = 0; c < 4; c++)
-        pose[c] = RCSetupWindow::PoseOf(rt, c >> 1, 0.0, true, true, (c & 1) ? 1 : -1);
+        pose[c] = RCBuggy::RCSetupWindow::PoseOf(rt, c >> 1, 0.0, true, true, (c & 1) ? 1 : -1);
     double radius[2], width[2];
-    RCSetupWindow::TireSize(car, g, radius, width);
-    RCSetupWindow::CornerDraw cd[4];
-    RCSetupWindow::CornerPoints(g, pose, radius, cd);
+    RCBuggy::RCSetupWindow::TireSize(car, g, radius, width);
+    RCBuggy::RCSetupWindow::CornerDraw cd[4];
+    RCBuggy::RCSetupWindow::CornerPoints(g, pose, radius, cd);
 
     const float4x4 m = ComputeWorldMatrix(car);
     auto& lines = physics.debugRenderer->lines;
@@ -4752,8 +4761,8 @@ bool RCBuggyDrawGeometry3D(World::Entity selected)
     for (int c = 0; c < 4; c++)
     {
         const int end = c >> 1;
-        const RCSetupWindow::CornerDraw& k = cd[c];
-        RCSetupWindow::CornerLines(k, end, radius[end], width[end], seg);
+        const RCBuggy::RCSetupWindow::CornerDraw& k = cd[c];
+        RCBuggy::RCSetupWindow::CornerLines(k, end, radius[end], width[end], seg);
         for (const V3* p : { &k.lowerInner, &k.lowerOuter, &k.upperInner, &k.upperOuter, &k.wheel, &k.shockTop, &k.shockBottom })
             cross(*p);
         if (end == 0)
@@ -4809,7 +4818,7 @@ void MakeRCBuggy(bool fourWD)
     shape.mesh = Components::Handle<Components::Mesh>{ entityInvalid };
     shape.halfExtent = float3(0.058f, 0.039f, 0.158f);
     shape.offset = float3(0, 0.061f, 0.008f);
-    shape.convexRadius = 0.015f;                    // rounded tub, see RCBuggySim::ChassisCompound
+    shape.convexRadius = 0.015f;                    // rounded tub, see RCBuggy::ChassisCompound
     shape.overrideCenterOfMass = 1;
     shape.centerOfMass = float3(0, 0.0373f, fourWD ? 0.0043f : -0.0204f);
 

@@ -1,11 +1,7 @@
 #pragma once
 
-
-
-
 extern "C" { _declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12_SDK_VERSION; }
 extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\bin\\D3D12\\"; } // relative to the exe; = Microsoft_Direct3D_D3D12_D3D12SDKPath in SeeD.vcxproj
-
 
 #include "Shaders/structs.hlsl"
 
@@ -282,6 +278,13 @@ struct PipelineStateStream
 
 struct Shader
 {
+    // recompile a shader when its source file changes (the editor's Rendering window toggles it)
+#ifdef _DEBUG
+    static inline bool hotReload = true;
+#else
+    static inline bool hotReload = false;
+#endif
+
     enum class Type
     {
         Graphic,
@@ -327,7 +330,7 @@ struct Shader
 
     bool NeedReload()
     {
-        if (options.shaderReload)
+        if (hotReload)
         {
             for (auto& item : creationTime)
             {
@@ -881,6 +884,7 @@ public:
     bool forceNoDLSS = false;
     // compute passes on their own queue, overlapping graphics. Off: one queue, each pass timed alone
     bool asyncCompute = true;
+    bool stopBufferUpload = false; // debug: freeze every buffer upload (the editor's Rendering window)
     bool isNvidia = false; // the adapter CreateDevice picked (DLSS needs it)
     // Highest HLSL shader model the device accepts (capped at 6_9), e.g. 0x69. Shader profiles
     // written as "xx_6_9" are rewritten to this before compiling.
@@ -908,7 +912,6 @@ public:
     void On(IOs::WindowInformation* window)
     {
         ZoneScoped;
-        features.vSync = window->usevSync;
         features.fullscreen = window->fullScreen;
         CreateDevice(window);
         descriptorHeap.On(device);
@@ -1999,7 +2002,7 @@ void* Resource::Map()
 void Resource::Upload(void* data, uint dataSize, uint offset, CommandBuffer& cb)
 {
     //ZoneScoped;
-    if (options.stopBufferUpload)
+    if (gpu.stopBufferUpload)
         return;
     //ZoneScopedN("Resource::Upload");
 
@@ -2316,11 +2319,15 @@ public:
 
     void ReadBackMap(void** data)
     {
+        if (readbackgpuData.GetResource() == nullptr)
+            return;
         readbackgpuData.GetResource()->Map(0, nullptr, data);
     }
 
     void ReadBackUnMap()
     {
+        if (readbackgpuData.GetResource() == nullptr)
+            return;
         readbackgpuData.GetResource()->Unmap(0, nullptr);
     }
 
@@ -2378,7 +2385,7 @@ public:
     void Upload()
     {
         ZoneScoped;
-        if (options.stopBufferUpload)
+        if (gpu.stopBufferUpload)
             return;
         if (cpuData.size() <= 0)
             return;
@@ -2524,7 +2531,7 @@ public:
     void Upload(CommandBuffer& cb)
     {
         ZoneScoped;
-        if (options.stopBufferUpload)
+        if (gpu.stopBufferUpload)
             return;
 
         std::lock_guard<std::mutex> lk(lock);

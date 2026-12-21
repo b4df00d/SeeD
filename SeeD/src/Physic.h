@@ -283,6 +283,11 @@ public:
 //    and every world system are done for the frame, and the next sync is next frame.
 struct Physics : Systems::SystemBase
 {
+    Physics(Engine& engine) : SystemBase(engine, Systems::SystemTypeId<Physics>(), {}) {}
+
+    // debug draws (the editor's Rendering window): every collider / constraint, not only the selection's
+    bool drawShapes = false;
+    bool drawConstraints = false;
 
     static constexpr float fixedDeltaSeconds = 1.0f / 60.0f;
     static constexpr float maxAccumulatedSeconds = 0.25f;   // a hitch must not turn into a step spiral
@@ -442,7 +447,7 @@ struct Physics : Systems::SystemBase
 
     }
 
-    // A regenerated mesh keeps its assetID (Systems::TrackBuilder rewrites it under the same name):
+    // A regenerated mesh keeps its assetID (RCBuggy::TrackBuilder rewrites it under the same name):
     // drop the shapes built from the old geometry so the next body reads the new one.
     void ForgetMeshShape(assetID id)
     {
@@ -494,7 +499,7 @@ struct Physics : Systems::SystemBase
         // With the toggle off, still draw whatever is selected -- that costs nothing when nothing
         // is selected, and it is the fastest way to see that a body failed to be created at all.
         uint selectedEntity = 0;
-        bool drawSelectionOnly = !options.drawPhysicsShapes;
+        bool drawSelectionOnly = !drawShapes;
         if (drawSelectionOnly)
         {
             if (selected.id == entityInvalid.id || bodies.find(selected.id) == bodies.end())
@@ -525,7 +530,7 @@ struct Physics : Systems::SystemBase
         // picking EITHER end of a pair lights the constraint up -- including the target entity,
         // which carries no Constraint component of its own and would otherwise never match.
         JPH::BodyID selectedBody;
-        bool drawSelectionOnly = !options.drawPhysicsConstraints;
+        bool drawSelectionOnly = !drawConstraints;
         if (drawSelectionOnly)
         {
             if (selected.id == entityInvalid.id)
@@ -585,7 +590,7 @@ struct Physics : Systems::SystemBase
         ZoneScopedN("PhysicsStep");
 
         // TODO : do the same "is playing" test for the readback ?
-        if (!engineState.playing)
+        if (!playing)
         {
             accumulator = 0.0f;
             return;
@@ -1596,7 +1601,7 @@ namespace Systems
 {
     struct PhysicsStep : SystemBase
     {
-        PhysicsStep() { phase = Phase::afterRender; }
+        PhysicsStep(Engine& engine) : SystemBase(engine, SystemTypeId<PhysicsStep>(), {}, Phase::afterRender) {}
         void Update(World* world) override { world->GetSystem<Physics>().Step(); }
     };
 }

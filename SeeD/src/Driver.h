@@ -1,9 +1,23 @@
 #pragma once
 
-// Systems::Driver: the player's hands on one car (an RC buggy, RCBuggy.h) while playing.
+// RCBuggy::Driver: the player's hands on one car (an RC buggy, RCBuggy.h) while playing.
 
-namespace Systems
+namespace RCBuggy
 {
+    // What RCBuggy::Driver (Driver.h) hands to RCBuggy::Player's chase camera. It is the only state
+    // that crosses between two ECS systems, and World::Schedule emplaces them as independent tasks with
+    // no edges between them -- they run in parallel, in no defined order -- so it is atomic. Reading a
+    // value one frame old is fine here: it only ever names WHICH car to follow, never where it is. The
+    // car's pose is read from its Transform, which the physics sync wrote before Driver and Player run
+    // (both runAfter it, WinMain).
+    static constexpr uint chaseCameraNoTarget = 0xFFFFFFFFu;   // entityInvalid, packed as ToUInt packs it
+    struct ChaseCameraTarget
+    {
+        std::atomic<uint> entity{ chaseCameraNoTarget };
+        std::atomic<float> scale{ 1.0f };   // chassis half length; the rig's distances are multiples of it
+    };
+    static ChaseCameraTarget chaseCameraTarget;
+
     // Arrow keys or a game controller / RC radio -> one car's throttle and steering, while playing.
     // The buggy's ESC does brake-then-reverse itself from the raw throttle, so this is a straight
     // pass-through, written every frame (zeros included: letting go of a key has to mean "off").
@@ -13,6 +27,7 @@ namespace Systems
     // frame's sync and step.
     struct Driver : SystemBase
     {
+        Driver(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, SystemTypeId<Driver>(), runAfter) {}
 
         bool wasPlaying = false;
 
@@ -25,7 +40,7 @@ namespace Systems
 
         // Every car ResetVehicle teleported this frame (player, and later AI / network drivers going
         // through the same function). Cleared at the start of Update, read by systems that
-        // runAfter Driver -- Systems::LapTimer voids the lap of a car that was reset.
+        // runAfter Driver -- RCBuggy::LapTimer voids the lap of a car that was reset.
         std::vector<World::Entity> resetsThisFrame;
 
         // Where a reset puts a car when some system knows better than "where it stands": the lap timer
@@ -70,7 +85,7 @@ namespace Systems
             RCBuggySetInput(vehicle, throttle, steering);
         }
 
-        // Hand the chase camera (Systems::Player, World.h) the car to sit behind, and the length to
+        // Hand the chase camera (RCBuggy::Player, Player.h) the car to sit behind, and the length to
         // size its rig by -- the same rig numbers then frame cars of any size.
         // Cleared whenever there is nothing to drive, which is what gives the free camera back.
         static void PublishChaseTarget(World::Entity vehicle)
@@ -152,7 +167,7 @@ namespace Systems
 
             resetsThisFrame.clear();
 
-            if (!engineState.playing)
+            if (!playing)
             {
                 // Once, on the way out -- so a car does not drive off by itself the next time play starts.
                 if (wasPlaying)

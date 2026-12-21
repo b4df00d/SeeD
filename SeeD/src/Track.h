@@ -5,7 +5,7 @@
 //  - Components::Track holds EVERYTHING about a track: the clicked centerline points, the jumps,
 //    every generation setting and the material handles. A track is one entity, and one .seed
 //    (File > Save prefab on it pulls the materials and their textures along through the handles).
-//  - Systems::TrackBuilder regenerates the geometry whenever the component changes (debounced):
+//  - RCBuggy::TrackBuilder regenerates the geometry whenever the component changes (debounced):
 //    carpet strips, borders or shared cell walls, curbs or marker discs, start line, jumps. Each piece
 //    is a TRANSIENT child entity of the track (Instance + static mesh collider), never saved: a
 //    loaded track rebuilds itself. A transient StartLine child feeds the lap timer (LapTimer.h).
@@ -3257,7 +3257,7 @@ static quaternion TrackLookRotation(TrackGen::V3 dir)
     return normalize(MatrixToQuaternion(m));
 }
 
-namespace Systems
+namespace RCBuggy
 {
     // Builds every Track and every Gym. An exclusive system: it creates and releases entities, so it
     // runs in the single-threaded chain, after the streaming systems and before the physics sync.
@@ -3293,7 +3293,7 @@ namespace Systems
         static constexpr double debounceSeconds = 0.25;
         std::mt19937 rng{ std::random_device{}() };
 
-        TrackBuilder() { phase = Phase::exclusive; }
+        TrackBuilder(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, SystemTypeId<TrackBuilder>(), runAfter, Phase::exclusive) {}
         void On() override;
         void Off() override;
 
@@ -3703,7 +3703,7 @@ static bool TrackCarpetShape(World::Entity ent, const Components::CollisionShape
 {
     if (shape.shapeType != 7)
         return false;
-    for (auto& [key, rec] : world.GetSystem<Systems::TrackBuilder>().records)
+    for (auto& [key, rec] : world.GetSystem<RCBuggy::TrackBuilder>().records)
     {
         if (!(rec.carpet == ent) || !rec.build || rec.build->carpetSamples == 0)
             continue;
@@ -3723,12 +3723,12 @@ static bool TrackCarpetShape(World::Entity ent, const Components::CollisionShape
     return false;
 }
 
-void Systems::TrackBuilder::On()
+void RCBuggy::TrackBuilder::On()
 {
     world.GetSystem<Physics>().shapeOverrides.push_back(TrackCarpetShape);
 }
 
-void Systems::TrackBuilder::Off()
+void RCBuggy::TrackBuilder::Off()
 {
     world.GetSystem<Physics>().RemoveShapeOverride(TrackCarpetShape);
     records.clear();
@@ -4102,46 +4102,12 @@ public:
     bool dragImage = false;
     TrackGen::V2 dragImageOffset;
 
-    // reference image: its SRV lives in the ImGui descriptor heap, slot 2 (0 = font, 1 = GPU resources window)
-    uint64_t referenceKey = 0;
-    ImTextureID referenceTex = 0;
-    float referenceAspect = 1.0f;       // width / height
-    bool ReferenceTexture(const Components::Track& t)
-    {
-        World::Entity texEnt = t.referenceImage;
-        if (!texEnt.IsValid() || !texEnt.Has<Components::Texture>())
-            return false;
-        Resource* res = assetLibrary.Get<Resource>(texEnt, 0, texEnt.Get<Components::Texture>().id);
-        if (res == nullptr || res->GetResource() == nullptr)
-            return false;
-        ID3D12Resource* r = res->GetResource();
-        uint64_t key = (uint64_t)(uintptr_t)r;
-        if (key != referenceKey)
-        {
-            D3D12_RESOURCE_DESC desc = r->GetDesc();
-            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
-                return false;
-            D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-            srv.Format = desc.Format;
-            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            srv.Texture2D.MostDetailedMip = 0;
-            srv.Texture2D.MipLevels = desc.MipLevels;
-            UINT64 inc = gpu.descriptorHeap.descriptorIncrementSize;
-            D3D12_CPU_DESCRIPTOR_HANDLE cpu = ui.imgCPUHandle;
-            cpu.ptr += (SIZE_T)inc;
-            gpu.device->CreateShaderResourceView(r, &srv, cpu);
-            referenceTex = (ImTextureID)(ui.imgGPUHandle.ptr + inc);
-            referenceAspect = desc.Height > 0 ? (float)desc.Width / (float)desc.Height : 1.0f;
-            referenceKey = key;
-        }
-        return true;
-    }
-    // The image's corners (top-left, top-right, bottom-right, bottom-left), track local XZ.
+    // The image's corners (top-left, top-right, bottom-right, bottom-left), track local XZ: a square
+    // referenceSize wide (the image itself is not drawn).
     void ReferenceCorners(const Components::Track& t, TrackGen::V2 out[4]) const
     {
         float hw = std::max(t.referenceSize, 0.01f) * 0.5f;
-        float hh = hw / std::max(referenceAspect, 1e-3f);
+        float hh = hw;
         float a = t.referenceRotation * TrackGen::pi / 180.0f;
         TrackGen::V2 c = { t.referenceX, t.referenceZ };
         TrackGen::V2 local[4] = { { -hw, hh }, { hw, hh }, { hw, -hh }, { -hw, -hh } };
@@ -4345,6 +4311,8 @@ public:
     void Draw(Components::Track& t);
 };
 
+namespace RCBuggy
+{
 class TrackEditorWindow : public EditorWindow
 {
 public:
@@ -4379,6 +4347,7 @@ public:
     void DrawPanel(World::Entity trackEnt, Components::Track& t);
 };
 TrackEditorWindow trackEditorWindow;
+}
 
 // FileBrowserWindow results (plain function pointers: the entity rides on TrackFile::pending).
 static void TrackFileSaveDone(bool gym, String path)
@@ -4388,8 +4357,8 @@ static void TrackFileSaveDone(bool gym, String path)
     String error;
     bool saved = Save(pending[gym], gym, path, error);
     status[gym] = saved ? String(std::format("saved {}", std::filesystem::path(path.c_str()).filename().string()).c_str()) : error;
-    if (saved && !gym && trackEditorWindow.canvas.target == pending[gym])
-        trackEditorWindow.canvas.file = std::filesystem::path(path.c_str()).stem().string();
+    if (saved && !gym && RCBuggy::trackEditorWindow.canvas.target == pending[gym])
+        RCBuggy::trackEditorWindow.canvas.file = std::filesystem::path(path.c_str()).stem().string();
     statusEntity[gym] = pending[gym];
 }
 static void TrackFileLoadDone(bool gym, String path)
@@ -4397,8 +4366,8 @@ static void TrackFileLoadDone(bool gym, String path)
     using namespace TrackFile;
     World::Entity e = pending[gym];
     if (path.empty() || !e.IsValid()) return;
-    if (!gym && trackEditorWindow.canvas.target == e)
-        trackEditorWindow.canvas.Load(path, status[gym]);
+    if (!gym && RCBuggy::trackEditorWindow.canvas.target == e)
+        RCBuggy::trackEditorWindow.canvas.Load(path, status[gym]);
     else
         Load(e, gym, path, status[gym]);
     statusEntity[gym] = e;
@@ -4648,7 +4617,7 @@ static void TrackDeletePoint(Components::Track& t, uint at)
         t.closed = false;
 }
 
-void TrackEditorWindow::Update()
+void RCBuggy::TrackEditorWindow::Update()
 {
     // the selected track, else the one being edited
     World::Entity sel = editorState.selectedObject;
@@ -4687,7 +4656,7 @@ void TrackEditorWindow::Update()
     ImGui::End();
 }
 
-void TrackEditorWindow::DrawNewTrackDialog()
+void RCBuggy::TrackEditorWindow::DrawNewTrackDialog()
 {
     if (newTrackRequested)
     {
@@ -4716,7 +4685,7 @@ void TrackEditorWindow::DrawNewTrackDialog()
     ImGui::EndPopup();
 }
 
-void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
+void RCBuggy::TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
 {
     if (trackEnt.Has<Components::Name>())
         ImGui::Text("%s", trackEnt.Get<Components::Name>().name);
@@ -4789,7 +4758,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
         canvas.frameRequested = true;
     ImGui::SameLine();
     if (ImGui::Button("Build"))
-        world.GetSystem<Systems::TrackBuilder>().RequestFullBuild(trackEnt);
+        world.GetSystem<RCBuggy::TrackBuilder>().RequestFullBuild(trackEnt);
     ImGui::SetItemTooltip("Builds the 3D track at full resolution, with its surface relief. While this window is open, edits rebuild a lighter preview.");
     ImGui::SameLine();
     ImGui::BeginDisabled(canvas.undo.empty());
@@ -4808,7 +4777,7 @@ void TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::Track& t)
     }
     else if (canvas.preview)
         ImGui::TextDisabled("%s", canvas.preview->message.c_str());
-    Systems::TrackBuilder::Record* rec = world.GetSystem<Systems::TrackBuilder>().Find(trackEnt);
+    RCBuggy::TrackBuilder::Record* rec = world.GetSystem<RCBuggy::TrackBuilder>().Find(trackEnt);
     if (rec && rec->build && rec->build->ok)
         ImGui::TextDisabled("3D: %zu pieces, %.0f ms%s%s", rec->pieces.size(), rec->build->milliseconds,
                             rec->builtPreview ? ", preview" : "", rec->builtHash == TrackHash(t) ? "" : " (pending)");
@@ -4985,16 +4954,12 @@ void TrackCanvas::Draw(Components::Track& t)
         frameRequested = false;
     }
 
-    // ---- reference image, under everything
-    if (t.referenceOpacity > 0.0f && ReferenceTexture(t))
+    // ---- reference image outline, under everything
+    if (mode == Mode::image)
     {
         V2 c[4];
         ReferenceCorners(t, c);
-        ImU32 tint = IM_COL32(255, 255, 255, (int)(Clamp(t.referenceOpacity, 0.0f, 1.0f) * 255.0f));
-        dl->AddImageQuad(referenceTex, ToScreen(c[0]), ToScreen(c[1]), ToScreen(c[2]), ToScreen(c[3]),
-                         ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), tint);
-        if (mode == Mode::image)
-            dl->AddQuad(ToScreen(c[0]), ToScreen(c[1]), ToScreen(c[2]), ToScreen(c[3]), IM_COL32(255, 255, 255, 160), 1.5f);
+        dl->AddQuad(ToScreen(c[0]), ToScreen(c[1]), ToScreen(c[2]), ToScreen(c[3]), IM_COL32(255, 255, 255, 160), 1.5f);
     }
 
     // ---- grid: 1 m (or coarser when zoomed out) with a brighter line every 5
@@ -5389,8 +5354,8 @@ void TrackCanvas::Draw(Components::Track& t)
     if (focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z))
         PopUndo(t);
 
-    world.GetSystem<Systems::TrackBuilder>().interacting |= dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
-    world.GetSystem<Systems::TrackBuilder>().previewRequested = true;
+    world.GetSystem<RCBuggy::TrackBuilder>().interacting |= dragPoint >= 0 || dragJump >= 0 || mode == Mode::draw;
+    world.GetSystem<RCBuggy::TrackBuilder>().previewRequested = true;
 
     dl->PopClipRect();
 }
@@ -5437,7 +5402,7 @@ struct TrackGizmo3D
 
         // the last built layout: road edges
         float h = 0.01f;
-        if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
+        if (auto* rec = world.GetSystem<RCBuggy::TrackBuilder>().Find(ent); rec && rec->build && rec->build->ok && rec->build->pts.size() >= 2)
         {
             const Build& b = *rec->build;
             uint n = (uint)b.pts.size();
@@ -5537,13 +5502,13 @@ struct TrackGizmo3D
             {
                 if (hoverPoint >= 0)
                 {
-                    trackEditorWindow.canvas.PushUndo(t);
+                    RCBuggy::trackEditorWindow.canvas.PushUndo(t);
                     dragPoint = hoverPoint;
                     dragTrack = ent;
                 }
                 else if (hoverSegment >= 0 && count < TRACK_MAX_POINTS)
                 {
-                    trackEditorWindow.canvas.PushUndo(t);
+                    RCBuggy::trackEditorWindow.canvas.PushUndo(t);
                     uint at = (uint)hoverSegment + 1;
                     TrackInsertPoint(t, at, hoverSegmentPoint, 0.5f * (t.pointWidth[hoverSegment] + t.pointWidth[(hoverSegment + 1) % count]));
                     dragPoint = (int)at;
@@ -5552,7 +5517,7 @@ struct TrackGizmo3D
             }
             else if (hoverPoint >= 0 && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Delete)))
             {
-                trackEditorWindow.canvas.PushUndo(t);
+                RCBuggy::trackEditorWindow.canvas.PushUndo(t);
                 TrackDeletePoint(t, (uint)hoverPoint);
                 hoverPoint = -1;
             }
@@ -5581,7 +5546,7 @@ struct TrackGizmo3D
         // keep the click (and the drag) away from the editor camera, which rotates on LMB
         if (hoverPoint >= 0 || hoverSegment >= 0 || dragPoint >= 0)
             ImGui::SetNextFrameWantCaptureMouse(true);
-        world.GetSystem<Systems::TrackBuilder>().interacting3D = dragPoint >= 0;
+        world.GetSystem<RCBuggy::TrackBuilder>().interacting3D = dragPoint >= 0;
     }
 };
 TrackGizmo3D trackGizmo3D;
@@ -5665,7 +5630,7 @@ static World::Entity MakeGym()
 static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, float margin)
 {
     TrackGen::V2 mn, mx;
-    if (!world.GetSystem<Systems::TrackBuilder>().TrackBounds(trackEnt, mn, mx))
+    if (!world.GetSystem<RCBuggy::TrackBuilder>().TrackBounds(trackEnt, mn, mx))
         return false;
     auto& g = gymEnt.Get<Components::Gym>();
     g.length = (mx.x - mn.x) + 2.0f * margin;

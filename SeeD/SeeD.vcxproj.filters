@@ -20,9 +20,6 @@
     <ClInclude Include="src\Renderer.h">
       <Filter>Source Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Tasks.h">
-      <Filter>Source Files</Filter>
-    </ClInclude>
     <ClInclude Include="src\Time.h">
       <Filter>Source Files</Filter>
     </ClInclude>
@@ -113,12 +110,6 @@
     <ClInclude Include="src\CarPicker.h">
       <Filter>Source Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\CpuProfile.h">
-      <Filter>Source Files</Filter>
-    </ClInclude>
-    <ClInclude Include="src\AllocTrace.h">
-      <Filter>Source Files</Filter>
-    </ClInclude>
     <ClInclude Include="src\CommandLine.h">
       <Filter>Source Files</Filter>
     </ClInclude>
@@ -154,6 +145,33 @@
     </ClInclude>
     <ClInclude Include="src\ImageWriter.h">
       <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\SceneImport.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ImportAssimp.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ImportUSD.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ThirdParty.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Profiling.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\FlyCamera.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\PrefabStreaming.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Player.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\SysCommonIncludes.h">
+      <Filter>Source Files</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

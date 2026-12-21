@@ -17,7 +17,7 @@ handshake, and the gotchas. Then:
    `Start-Process x64\Release\SeeD.exe -ArgumentList '"G:\Work\CaveSeedProj\Cave.seedproj"' -WorkingDirectory SeeD`
    The Cave project is the meaningful profiling scene — without the argument the engine loads
    `Save.seed`, which renders almost nothing (µs-level pass timings, pure noise). The engine writes
-   `shaderStats.csv` at the repo root every ~0.5 s (`options.shaderStatsCsv`).
+   `shaderStats.csv` at the repo root every ~0.5 s (the project's `shaderStatsCsv`).
 
 3. **All polling goes through `.\shaderStatsWait.ps1`, all backup/restore through
    `.\shaderBackup.ps1` (both repo root) — never write ad-hoc polling loops or Copy-Item

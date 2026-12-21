@@ -26,19 +26,32 @@ public:
     bool shaderStatsCsv = false;
     bool playerSystem = true;
 
-    // saved player camera (fed to Systems::Player on load). rotation is a quaternion (xyzw).
+    // saved camera (fed to Systems::FlyCamera on load, SetupCamera). rotation is a quaternion (xyzw).
     bool hasCamera = false;
     float cameraPos[3] = { 0, 1, -2 };
     float cameraRot[4] = { 0, 0, 0, 1 };
-    // the camera's chase rig (Components::FollowCamera). The camera entity is transient, so the
-    // .seed never holds it -- this line does. Line:
-    //   followCamera <present> <mode> <distance> <height> <lookAtHeight> <smoothTime>
-    //                <fovByDistance> <distanceMin> <distanceMax> <fovMin> <fovMax>
-    //                <onboardSmoothTime> <onboardLevel> <leadTime> <leadZoom> <leadSmoothTime>
-    // A project without the line gets the component with its defaults; present = 0 is a camera
-    // whose FollowCamera was deleted in the editor.
-    bool hasFollowCamera = true;
-    Components::FollowCamera followCamera;
+    // [settings] lines the engine does not read, for the game: written back as they are, after the
+    // systems had their say (SystemBase::OnProjectSave).
+    std::vector<std::pair<std::string, std::string>> values;
+
+    const std::string* Value(const std::string& key) const
+    {
+        for (const auto& kv : values)
+            if (kv.first == key)
+                return &kv.second;
+        return nullptr;
+    }
+
+    void SetValue(const std::string& key, const std::string& value)
+    {
+        for (auto& kv : values)
+            if (kv.first == key)
+            {
+                kv.second = value;
+                return;
+            }
+        values.push_back({ key, value });
+    }
 
     // game controller / RC radio (IOs::controllerSettings). Lines:
     //   controller <enabled> <device>
@@ -79,8 +92,16 @@ public:
     // One line each: capture <name> <scene> <output> <directOnly> <warmupFrames> [cameraSpeed m/frame]
     // Paths are project-relative and, like every other key here, may not contain
     // spaces. Kept relative here so Save() round-trips what was written; Setup()
-    // hands Calibration its own copy with the paths resolved.
-    using CaptureEntry = Calibration::CaptureEntry;
+    // Calibration::On takes its own copy with the paths resolved.
+    struct CaptureEntry
+    {
+        String name;
+        String scene;        // .seed, or .usd*/.gltf/.glb/.fbx to import
+        String output;       // .exr / .hdr / .dds / .png
+        bool directOnly = false;
+        uint warmupFrames = 120;
+        float cameraSpeed = 0.0f; // m per frame along world X during warmup: exercises motion vectors / temporal reuse
+    };
     std::vector<CaptureEntry> captures;
 
     // [uilayout] : editor window open-states (replaces UILayout.txt)
@@ -169,7 +190,7 @@ public:
         auto& window = ios.window;
         f << "windowWidth " << window.windowResolution.x << "\n";
         f << "windowHeight " << window.windowResolution.y << "\n";
-        f << "vsync " << (window.usevSync ? 1 : 0) << "\n";
+        f << "vsync " << (gpu.features.vSync ? 1 : 0) << "\n";
         f << "fullscreen " << (window.fullScreen ? 1 : 0) << "\n";
         f << "asyncCompute " << (gpu.asyncCompute ? 1 : 0) << "\n";
 
@@ -192,7 +213,7 @@ public:
         f << "dlssdPreset " << (int)rt.dlssdPreset << "\n";
 
         // no player system (playerSystem 0): the camera saved last time stays as it was
-        World::Entity cam = world.HasSystem<Systems::Player>() ? world.GetSystem<Systems::Player>().camera : World::Entity();
+        World::Entity cam = world.HasSystem<Systems::FlyCamera>() ? world.GetSystem<Systems::FlyCamera>().camera : World::Entity();
         if (cam.IsValid() && cam.Has<Components::Transform>())
         {
             auto& trans = cam.Get<Components::Transform>();
@@ -203,22 +224,12 @@ public:
         f << "camera " << cameraPos[0] << " " << cameraPos[1] << " " << cameraPos[2]
           << " " << cameraRot[0] << " " << cameraRot[1] << " " << cameraRot[2] << " " << cameraRot[3] << "\n";
 
-        if (cam.IsValid())
-        {
-            hasFollowCamera = cam.Has<Components::FollowCamera>();
-            if (hasFollowCamera)
-                followCamera = cam.Get<Components::FollowCamera>();
-        }
-        f << "followCamera " << (hasFollowCamera ? 1 : 0) << " " << (uint)followCamera.mode
-          << " " << followCamera.distance << " " << followCamera.height
-          << " " << followCamera.lookAtHeight << " " << followCamera.smoothTime
-          << " " << (followCamera.fovByDistance ? 1 : 0) << " " << followCamera.distanceMin << " " << followCamera.distanceMax
-          << " " << followCamera.fovMin << " " << followCamera.fovMax
-          << " " << followCamera.onboardSmoothTime << " " << followCamera.onboardLevel
-          << " " << followCamera.leadTime << " " << followCamera.leadZoom << " " << followCamera.leadSmoothTime << "\n";
-
-        f << "shaderStatsCsv " << (options.shaderStatsCsv ? 1 : 0) << "\n";
-        f << "playerSystem " << (options.playerSystem ? 1 : 0) << "\n";
+        f << "shaderStatsCsv " << (shaderStats.writeCsv ? 1 : 0) << "\n";
+        f << "playerSystem " << (playerSystem ? 1 : 0) << "\n";
+        for (Systems::SystemBase* system : world.systems)
+            system->OnProjectSave();
+        for (const auto& kv : values)
+            f << kv.first << " " << kv.second << "\n";
 
         const IOs::ControllerSettings& pad = ios.controllerSettings;
         f << "controller " << (pad.enabled ? 1 : 0) << " " << pad.device << "\n";
@@ -253,20 +264,19 @@ public:
     {
     }
 
-    // The camera the player system starts with (Engine::On, before it registers the system).
-    void SetupPlayer(Systems::Player& player)
+    // Where the camera starts, and whether there is one (playerSystem) (WinMain, before Engine::On).
+    void SetupCamera(Systems::FlyCamera& fly)
     {
-        player.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
-        player.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
-        player.hasFollowCamera = hasFollowCamera;
-        player.followCamera = followCamera;
+        fly.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
+        fly.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
+        fly.enabled = playerSystem;
     }
 
     void Setup()
     {
 
         auto& window = ios.window;
-        window.usevSync = vsync;
+        gpu.features.vSync = vsync;
         window.fullScreen = fullscreen;
         gpu.asyncCompute = asyncCompute;
         window.windowResolution = uint2(windowWidth, windowHeight);
@@ -276,8 +286,7 @@ public:
         options.lodDistanceMultiplier = lodDistanceMultiplier;
         options.distanceCullingValue = distanceCullingValue;
         options.distanceCullingValueRT = distanceCullingValueRT;
-        options.shaderStatsCsv = shaderStatsCsv;
-        options.playerSystem = playerSystem;
+        shaderStats.writeCsv = shaderStatsCsv;
 
         ios.controllerSettings = controller;
 
@@ -286,20 +295,6 @@ public:
         al.assetsPath = CacheDirAbs();
         al.importPath = SourceDirAbs();
 
-        // Hand the capture list over with paths already absolute, so Calibration
-        // needs nothing from Project at run time.
-        calibration.captures.clear();
-        for (auto& c : captures)
-        {
-            Calibration::CaptureEntry e = c;
-            e.scene = SceneAbs(c.scene);
-            e.output = SceneAbs(c.output);
-            calibration.captures.push_back(e);
-        }
-        calibration.expectedWidth = windowWidth;
-        calibration.expectedHeight = windowHeight;
-        calibration.logPath = SceneAbs(String("calibration.log"));
-        calibration.timingsPath = SceneAbs(String("gpuTimings.csv"));
 
         ui.imguiIniPath = imguiIniPath;
         for (EditorWindow* ew : EditorWindow::guiWindows)
@@ -327,6 +322,7 @@ private:
     {
         std::ifstream f(path);
         if (!f.is_open()) return false; // no file yet -> defaults; created on first Save
+        values.clear();
         std::string line, section;
         while (std::getline(f, line))
         {
@@ -382,45 +378,7 @@ private:
                        >> cameraRot[0] >> cameraRot[1] >> cameraRot[2] >> cameraRot[3];
                     hasCamera = true;
                 }
-                else if (key == "followCamera")
-                {
-                    std::istringstream ss(val);
-                    int present = 1;
-                    uint mode = 0;
-                    Components::FollowCamera fc;
-                    ss >> present >> mode >> fc.distance >> fc.height >> fc.lookAtHeight >> fc.smoothTime;
-                    // Zoom fields came later: a line without them keeps the defaults (read into
-                    // temporaries -- a failed >> would write 0 straight into the component).
-                    int fovByDistance = 0;
-                    float distanceMin, distanceMax, fovMin, fovMax;
-                    if (ss >> fovByDistance >> distanceMin >> distanceMax >> fovMin >> fovMax)
-                    {
-                        fc.fovByDistance = fovByDistance != 0;
-                        fc.distanceMin = distanceMin;
-                        fc.distanceMax = distanceMax;
-                        fc.fovMin = fovMin;
-                        fc.fovMax = fovMax;
-                    }
-                    float onboardSmoothTime, onboardLevel;     // later still
-                    if (ss >> onboardSmoothTime >> onboardLevel)
-                    {
-                        fc.onboardSmoothTime = onboardSmoothTime;
-                        fc.onboardLevel = onboardLevel;
-                    }
-                    float leadTime, leadZoom;                  // and later
-                    if (ss >> leadTime >> leadZoom)
-                    {
-                        fc.leadTime = leadTime;
-                        fc.leadZoom = leadZoom;
-                    }
-                    float leadSmoothTime;
-                    if (ss >> leadSmoothTime)
-                        fc.leadSmoothTime = leadSmoothTime;
-                    fc.mode = mode < (uint)Components::FollowCamera::Mode::count
-                        ? (Components::FollowCamera::Mode)mode : Components::FollowCamera::Mode::follow;
-                    hasFollowCamera = present != 0;
-                    followCamera = fc;
-                }
+                else values.push_back({ key, val });
             }
             else if (section == "calibration")
             {

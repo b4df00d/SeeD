@@ -66,7 +66,7 @@
 // TracyClient.cpp (the implementation) is compiled with these same defines in Tracy.cpp.
 // Deploy builds (the shipped game) have no profiler : no listening socket, ZoneScoped compiles out.
 // System tracing is on: run SeeD as administrator and Tracy's "CPU data" shows one row per core with
-// the thread running on it (named by TracyWorkerNames, Tasks.h). Not elevated, it stays off silently.
+// the thread running on it (named by TracyWorkerNames, SysCommonIncludes.h). Not elevated, it stays off silently.
 // QPC timer: with the default cycle counter, the kernel's context switches land outside the frames.
 #ifndef SEED_DEPLOY
 #define TRACY_ENABLE

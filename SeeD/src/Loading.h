@@ -1644,6 +1644,7 @@ struct ReflectionStats
 // keyed by render-pass zone name (see Profiler), written by WriteCsv().
 struct ShaderStatsCollector
 {
+    bool writeCsv = false; // the project's shaderStatsCsv: Update() dumps ..\..\shaderStats.csv (the repo root)
 
     struct Stage
     {
@@ -1803,7 +1804,7 @@ struct ShaderStatsCollector
         // Live shader stats: when a shader hot-reloads, restart the GPU timing window so the
         // averages reflect the NEW shader, then periodically dump shaderStats.csv. The external
         // optimize loop watches each pass's reloadId (bumps on recompile) + secondsSinceReload.
-        if (options.shaderStatsCsv)
+        if (writeCsv)
         {
             float dt = engineTime.deltaSeconds;
             if (shadersReloaded)
@@ -1819,7 +1820,7 @@ struct ShaderStatsCollector
             if (shaderStatsCsvTimer >= 0.5f)
             {
                 shaderStatsCsvTimer = 0.0f;
-                WriteCsv("..\\shaderStats.csv", shaderStatsSecondsSinceReload);
+                WriteCsv("..\\..\\shaderStats.csv", shaderStatsSecondsSinceReload);
             }
         }
     }
@@ -1831,6 +1832,10 @@ class ShaderLoader : public AssetLoader
 {
 public :
     ShaderLoader() { typePriority = 1; }
+
+    // Shader files that failed to open, each reported once: a missing shader is asked for again every frame.
+    std::mutex missingLock;
+    std::unordered_set<std::string> missing;
 
     // One DXC per thread: a DXC object must not be used from two threads at once, and shaders
     // compile on the loading workers and, for an immediate Get, on the frame workers.
@@ -2794,8 +2799,8 @@ public :
     static constexpr const char* shadersPath = "src\\Shaders\\";
     // Where shadersPath really is on disk. shadersPath stays in every shader asset path and id
     // ("src\Shaders\mesh.hlsl|DefaultG", hashed and saved in .seed files), so only the file accesses
-    // go through Resolve(). Dev: the same, relative to the cwd (SeeD\). Deploy: <exe>\shaders\ (Main.cpp).
-    static inline String shaderRoot = shadersPath;
+    // go through Resolve(): <exe>\shaders\, the copy the build makes next to the exe (Main.cpp).
+    static inline String shaderRoot;
     static String Resolve(const String& path)
     {
         std::string p = (std::string)path;
@@ -3044,7 +3049,12 @@ public :
         String line;
         std::ifstream myfile(diskFile);
         if (!myfile.is_open())
+        {
+            std::lock_guard<std::mutex> lock(missingLock);
+            if (missing.insert((std::string)diskFile).second) // critical: logged in Deploy too
+                IOs::Log("Shader: cannot open {} (needed by {}): nothing draws with it", diskFile.c_str(), shaderName.c_str());
             return false;
+        }
 
         while (getline(myfile, line))
         {

@@ -5,6 +5,8 @@
 // a Save / Load view of <project>\Tracks where every track is drawn as the canvas draws it.
 // Edits the selected track, else the first one in the world. Esc ends a drawing, then closes the
 // Save / Load view, then the window.
+namespace RCBuggy
+{
 class GameTrackEditor : public GameWindow
 {
 public:
@@ -819,3 +821,4 @@ private:
     }
 };
 GameTrackEditor gameTrackEditor;
+}

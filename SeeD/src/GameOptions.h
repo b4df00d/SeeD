@@ -5,6 +5,8 @@
 // window (GameMenu.h). One line per option, "<key> <value>"; a missing line keeps the default.
 // The systems know nothing of them: Apply writes them over the components they override, every
 // frame while playing, so an edit of those fields in the editor only holds out of play mode.
+namespace RCBuggy
+{
 class GameOptions
 {
 public:
@@ -19,7 +21,7 @@ public:
     float chaseLeadZoom = 1.0f;
     float chaseLeadSmooth = 0.15f;
 
-    // Arrow keys: seconds for throttle / steering to ramp from 0 to full (Systems::Driver). 0 is instant.
+    // Arrow keys: seconds for throttle / steering to ramp from 0 to full (RCBuggy::Driver). 0 is instant.
     float keyThrottleRamp = 0.25f;
     float keySteeringRamp = 0.15f;
 
@@ -50,13 +52,13 @@ public:
 
     void Apply()
     {
-        if (world.HasSystem<Systems::Driver>())
+        if (world.HasSystem<RCBuggy::Driver>())
         {
-            Systems::Driver& driver = world.GetSystem<Systems::Driver>();
+            RCBuggy::Driver& driver = world.GetSystem<RCBuggy::Driver>();
             driver.keyThrottleRampTime = keyThrottleRamp;
             driver.keySteeringRampTime = keySteeringRamp;
         }
-        World::Entity cam = world.HasSystem<Systems::Player>() ? world.GetSystem<Systems::Player>().camera : World::Entity();
+        World::Entity cam = world.HasSystem<Systems::FlyCamera>() ? world.GetSystem<Systems::FlyCamera>().camera : World::Entity();
         if (!cam.IsValid() || !cam.Has<Components::FollowCamera>())
             return;
         Components::FollowCamera& follow = cam.Get<Components::FollowCamera>();
@@ -92,3 +94,4 @@ private:
     String filePath;
 };
 GameOptions gameOptions;
+}

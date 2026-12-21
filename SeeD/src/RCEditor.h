@@ -249,10 +249,10 @@ namespace RCBuggyVisual
                 return false;
             {
                 // measured at the corner's wheel centre (as authored): representative for every part of the corner
-                RCKin::V3 w = RCBuggySim::ToV3(corner < 2 ? refGeometry.frontWheelCenter : refGeometry.rearWheelCenter);
+                RCKin::V3 w = RCBuggy::ToV3(corner < 2 ? refGeometry.frontWheelCenter : refGeometry.rearWheelCenter);
                 if (corner % 2 == 0) w = RCKin::MirrorX(w);
                 const double moved = RCKin::Length(q.Rotate(w) + t - w);
-                const double angle = 2.0 * std::acos(std::min(1.0, std::fabs(q.w))) * 180.0 / RCBuggySim::pi;
+                const double angle = 2.0 * std::acos(std::min(1.0, std::fabs(q.w))) * 180.0 / RCBuggy::pi;
                 if (moved > refitMaxMove) { refitMaxMove = moved; refitMaxPart = RCBuggyPartName(corner, part); }
                 refitMaxAngle = std::max(refitMaxAngle, angle);
             }
@@ -413,37 +413,37 @@ namespace Components
         ImGui::Text("FDR %.2f, motor ~%.0f kV", fdr, kv);
 
         World::Entity ent = editorState.selectedObject;
-        RCBuggySim::Runtime* rt = ent.IsValid() ? world.GetSystem<RCBuggySim::Manager>().Find(ent) : nullptr;
+        ::RCBuggy::Runtime* rt = ent.IsValid() ? world.GetSystem<::RCBuggy::Manager>().Find(ent) : nullptr;
         if (rt == nullptr || !rt->built)
         {
             ImGui::TextDisabled("no car built");
             ImGui::SetItemTooltip("Needs Transform, a Dynamic RigidBody, a CollisionShape, RCBuggy and RCBuggyGeometry\non the same entity. The log says what failed.");
             return;
         }
-        const RCBuggySim::Params& P = rt->P;
-        double rollout = 2 * RCBuggySim::pi * P.end[1].radius / P.gearTotal * 1000.0;
+        const ::RCBuggy::Params& P = rt->P;
+        double rollout = 2 * ::RCBuggy::pi * P.end[1].radius / P.gearTotal * 1000.0;
         double topSpeed = P.batteryVoltage * P.kvRad / P.gearTotal * P.end[1].radius * 3.6;
         ImGui::Text("rollout %.1f mm/motor rev, no-load top speed %.0f km/h", rollout, topSpeed);
         for (int end = 0; end < 2; end++)
         {
-            const RCBuggySim::EndParams& E = P.end[end];
+            const ::RCBuggy::EndParams& E = P.end[end];
             double wheelRate = E.springRate * E.motionRatio * E.motionRatio;
             double sprung = E.staticLoad / 9.81 - E.unsprungMass;
-            double freq = sprung > 0 ? sqrt(wheelRate / sprung) / (2 * RCBuggySim::pi) : 0;
+            double freq = sprung > 0 ? sqrt(wheelRate / sprung) / (2 * ::RCBuggy::pi) : 0;
             double zeta = sprung > 0 ? E.dampLinear * E.motionRatio * E.motionRatio / (2 * sqrt(wheelRate * sprung)) : 0;
             ImGui::Text("%s: camber link %.1f mm%s, motion ratio %.2f, preload %.1f N, %.1f Hz, damping %.2f",
                 end == 0 ? "front" : "rear", E.table.camberLinkLength * 1000.0,
                 end == 0 ? std::format(", steering link {:.1f} mm", E.table.tieRodLength * 1000.0).c_str() : "",
                 E.motionRatio, E.springForceStatic, freq, zeta);
         }
-        ImGui::Text("full lock: inside %.1f deg, outside %.1f deg", P.end[0].table.steerAtFullLock[0] * 180 / RCBuggySim::pi, -P.end[0].table.steerAtFullLock[1] * 180 / RCBuggySim::pi);
+        ImGui::Text("full lock: inside %.1f deg, outside %.1f deg", P.end[0].table.steerAtFullLock[0] * 180 / ::RCBuggy::pi, -P.end[0].table.steerAtFullLock[1] * 180 / ::RCBuggy::pi);
 
         ImGui::SeparatorText("live");
         ImGui::Text("%.1f km/h, motor %.0f rpm, %.0f A%s", rt->forwardSpeed * 3.6f, rt->motorRPM, rt->motorCurrent, rt->slipping ? ", slipper slipping" : "");
         const char* names[4] = { "FL", "FR", "RL", "RR" };
         for (int i = 0; i < 4; i++)
         {
-            const RCBuggySim::Corner& c = rt->corner[i];
+            const ::RCBuggy::Corner& c = rt->corner[i];
             ImGui::Text("%s %s %5.1f N  travel %+5.1f mm  camber %+5.1f  slip %+5.2f / %+5.1f deg", names[i], c.contact ? "on " : "air",
                 c.load, c.travel, c.camber, c.slipRatio, c.slipAngle * 180.0f / 3.14159265f);
         }

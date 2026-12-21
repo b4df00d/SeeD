@@ -1,15 +1,17 @@
 #pragma once
 
 // In-game HUD (a GameWindow, UI.h), bottom left: live stats of the car the player drives, read from
-// its RC buggy simulation (RCBuggySim::Runtime, RCBuggy.h). Several modes, each one adding to the
+// its RC buggy simulation (RCBuggy::Runtime, RCBuggy.h). Several modes, each one adding to the
 // one before:
 //   1 speed
 //   2 + motor RPM and current
 //   3 + slipper and the four tires' traction (rear: drive, front: cornering)
 // H or a click on the window cycles them (then hidden, then 1 again).
 //
-// The readouts are written by the physics step (RCBuggySim::Runtime::OnStep) and only read here,
+// The readouts are written by the physics step (RCBuggy::Runtime::OnStep) and only read here,
 // like the property window does: last step's values, no lock.
+namespace RCBuggy
+{
 class CarHud : public GameWindow
 {
 public:
@@ -23,8 +25,8 @@ public:
         if (mode == Hidden)
             return;
 
-        World::Entity vehicle = world.GetSystem<Systems::Driver>().FindVehicle(&world);
-        RCBuggySim::Runtime* rt = vehicle.IsValid() ? world.GetSystem<RCBuggySim::Manager>().Find(vehicle) : nullptr;
+        World::Entity vehicle = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
+        RCBuggy::Runtime* rt = vehicle.IsValid() ? world.GetSystem<RCBuggy::Manager>().Find(vehicle) : nullptr;
         if (rt == nullptr || !rt->built)
             return;
 
@@ -39,7 +41,7 @@ public:
             return;
         }
 
-        const RCBuggySim::Params& P = rt->P;
+        const RCBuggy::Params& P = rt->P;
 
         // ---- 1. speed, big
         {
@@ -59,7 +61,7 @@ public:
         if (mode >= Motor)
         {
             ImGui::Separator();
-            float maxRPM = (float)(P.kvRad * P.batteryVoltage * 60.0 / (2.0 * RCBuggySim::pi));
+            float maxRPM = (float)(P.kvRad * P.batteryVoltage * 60.0 / (2.0 * RCBuggy::pi));
             float rpm = fabsf(rt->motorRPM);
             Bar("RPM", rpm / std::max(maxRPM, 1.0f), Rgba(GameStyle::gold), std::format("{:.0f}", rpm).c_str(), width);
 
@@ -131,9 +133,9 @@ private:
     // mu * load), coloured by how far past the tire curve's peak it slides: green holds, gold at the
     // peak, red sliding. Rears are labelled with their slip ratio (wheelspin / lock), fronts with
     // their slip angle (cornering).
-    static void Tires(const RCBuggySim::Runtime& rt, float width)
+    static void Tires(const RCBuggy::Runtime& rt, float width)
     {
-        const RCBuggySim::Params& P = rt.P;
+        const RCBuggy::Params& P = rt.P;
         const float lineH = ImGui::GetTextLineHeight();
         const float tireW = 22.0f, tireH = 44.0f;
         const float rowH = tireH + lineH + 10.0f;
@@ -153,7 +155,7 @@ private:
 
         for (int i = 0; i < 4; i++)
         {
-            const RCBuggySim::Corner& c = rt.corner[i];
+            const RCBuggy::Corner& c = rt.corner[i];
             const bool front = c.end == 0;
             const float x = cx + c.side * track;
             const float y = p0.y + (front ? 0.0f : rowH);
@@ -179,7 +181,7 @@ private:
             if (!c.contact)
                 snprintf(text, sizeof(text), "air");
             else if (front)
-                snprintf(text, sizeof(text), "%+.0f\xC2\xB0", c.slipAngle * 180.0f / (float)RCBuggySim::pi);
+                snprintf(text, sizeof(text), "%+.0f\xC2\xB0", c.slipAngle * 180.0f / (float)RCBuggy::pi);
             else
                 snprintf(text, sizeof(text), "%+.0f%%", c.slipRatio * 100.0f);
             ImVec2 ts = ImGui::CalcTextSize(text);
@@ -195,3 +197,4 @@ private:
     }
 };
 CarHud carHud;
+}

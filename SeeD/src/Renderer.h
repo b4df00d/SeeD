@@ -2,6 +2,112 @@
 
 #include "Shaders/structs.hlsl"
 
+namespace Components
+{
+    struct RenderSettingsVolume : ComponentBase<RenderSettingsVolume>
+    {
+        uint  shape = 2;             // Box: OBB from the Transform. Global: unbound @enum(Box, Sphere, Global)
+        float radius = 10.0f;        // sphere radius @drag(0.1, 0, 100000) @showIf(shape==1)
+        float blendDistance = 5.0f;  // outward falloff band in world units @drag(0.1, 0, 100000) @showIf(shape!=2)
+        float priority = 0.0f;       // higher = applied last = wins on overlap @drag(0.1)
+        // Every member after `overrides` can be overridden: its bit in `overrides` is its index after
+        // `overrides` in the reflected member list (declaration order, see RenderSettingsOverrideBit).
+        // The order below keeps the bits of files saved with the old hand-written enum: add new
+        // settings at the END. 31 of the 32 bits are used.
+        uint  overrides = 0; // @overrides
+        // local fog (froxels), coefficients in 1/m at density 1 (fogAnisotropy/fogHeight/fogDensity are further down)
+        // @group(Fog)
+        float3 fogScattering = float3(0.002f, 0.002f, 0.002f); // 1/m @drag(0.0001, 0, 1) @format(%.6f)
+        float3 fogAbsorption = float3(0.0f, 0.0f, 0.0f); // 1/m @drag(0.0001, 0, 1) @format(%.6f)
+        float specialNear = 0.25f;   // view distance (m) of the first froxel slice @range(0.1, 1) @log @format(%.6f)
+        float heightFalloff = 0.02f; // 1/m above fogHeight @range(0, 0.2) @log @format(%.6f)
+        float noiseFrequency = 0.2f; // @range(0.001, 2) @log @format(%.6f)
+        float noiseThresholdLow = 0.5f; // @range(0, 1) @format(%.6f)
+        float noiseThresholdHigh = 0.6f; // @range(0, 1) @format(%.6f)
+        float animationSpeed = 0.00000002f; // @range(0, 0.0001) @log @format(%.6f)
+        // exposure / tonemapping @group(Exposition)
+        float expoMul = 1.0f; // @range(0, 16) @format(%.6f)
+        float expoAdd = 0.0f; // @range(-1, 1) @format(%.6f)
+        float P = 1.0f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float a = 1.0f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float m = 0.22f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float l = 0.4f; // Gran Turismo curve @range(0, 2) @format(%.6f) @showIf(tonemapper==1)
+        float c = 1.33f; // Gran Turismo curve @range(0, 3) @format(%.6f) @showIf(tonemapper==1)
+        float b = 0.0f; // Gran Turismo curve @range(0, 1) @format(%.6f) @showIf(tonemapper==1)
+        uint  tonemapper = 3;        // HLSL::Tonemapper*, not blended: the strongest-weighted volume wins @enum(None (clamp), Gran Turismo, ACES (Narkowicz), AgX, AgX Punchy, Khronos PBR Neutral)
+        // @group(Sky Atmosphere)
+        // sky atmosphere (Hillaire 2020); lengths in km, coefficients in 1/km. Fitted to Blender 5.2's
+        // default sky (Multiple Scattering, air/aerosol/ozone density 1): sun transmittance within 0.2%,
+        // sky shape within ~5%. Hillaire's Earth values had a much clearer atmosphere (Mie 0.004, grey)
+        float  planetRadius = 6360.0f; // km @range(100, 100000) @log @format(%.6f)
+        float  atmosphereHeight = 100.0f; // km @range(1, 1000) @log @format(%.6f)
+        float3 rayleighScattering = float3(0.005802f, 0.013558f, 0.0309f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float  rayleighScaleHeight = 8.0f; // km @range(0.1, 100) @log @format(%.6f)
+        float3 mieScattering = float3(0.014f, 0.017f, 0.020f); // 1/km, Angstrom-like: haze scatters more in blue @drag(0.0001, 0, 1) @format(%.6f)
+        float3 mieAbsorption = float3(0.0f, 0.0f, 0.0f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float  mieScaleHeight = 1.2f; // km @range(0.1, 100) @log @format(%.6f)
+        float  mieAnisotropy = 0.8f; // @range(-0.99, 0.99) @format(%.6f)
+        float3 ozoneAbsorption = float3(0.00179f, 0.00117f, 0.000085f); // 1/km @drag(0.0001, 0, 1) @format(%.6f)
+        float3 groundAlbedo = float3(0.3f, 0.3f, 0.3f); // @drag(0.01, 0, 1) @format(%.6f)
+        // more local fog, added after the sky settings @group(Fog)
+        float fogAnisotropy = 0.6f;  // Henyey-Greenstein g @range(-0.99, 0.99) @format(%.6f)
+        float fogHeight = 0.0f;      // world y (m) below which the density is full @range(-1000, 10000) @format(%.6f)
+        float fogDensity = 0.0f;     // multiplies the height/noise density; 0: no local fog unless a volume asks for it @range(0, 100) @log @format(%.6f)
+        float3 skyLuminanceFactor = float3(1.08f, 1.09f, 1.14f); // sky radiance gain; the defaults make up what 3 wavelengths miss against Blender's spectral sky @drag(0.01, 0, 10) @format(%.6f) @group(Sky Atmosphere)
+    };
+    // The overridable members of RenderSettingsVolume: every reflected member after `overrides`.
+    // Member i of the returned range owns bit (1u << i) of `overrides`.
+    static std::pair<const MemberInfo*, uint> RenderSettingsOverridables()
+    {
+        for (auto& kc : knownComponents)
+        {
+            if (kc.name != "RenderSettingsVolume")
+                continue;
+            for (uint i = 0; i < kc.members.size(); i++)
+                if (kc.members[i].name == "overrides")
+                    return { kc.members.data() + i + 1, (uint)kc.members.size() - i - 1 };
+        }
+        return { nullptr, 0 };
+    }
+    static uint RenderSettingsOverrideBit(const RenderSettingsVolume* v, const void* field)
+    {
+        int offset = int((const char*)field - (const char*)v);
+        auto [members, count] = RenderSettingsOverridables();
+        for (uint i = 0; i < count; i++)
+            if (members[i].offset == offset)
+                return 1u << i;
+        seedAssert(false); // not an overridable member
+        return 0;
+    }
+    // Soft sphere of fog added to the froxel fog (FogMedium in AtmosphericScattering.hlsl), centered on
+    // the entity, radius scaled by its largest world axis. Density falls off as (1 - d^2/r^2)^2
+    struct FogVolume : ComponentBase<FogVolume>
+    {
+        float3 color = float3(1.0f, 1.0f, 1.0f); // single-scattering albedo: scatters color, absorbs 1 - color @color
+        float density = 0.05f;                   // extinction at the center, 1/m @drag(0.001, 0, 100) @log @format(%.4f)
+        float radius = 5.0f;                     // m @drag(0.1, 0, 100000)
+    };
+    // A surface haze type (water vapor, dust, pollen...): materials whose haze layer index matches
+    // `layer` splat their surfaces into the haze map, and FogMedium adds this medium above them
+    struct HazeLayer : ComponentBase<HazeLayer>
+    {
+        uint layer = 1;                                  // matched by the material's haze layer (1 .. HLSL::HazeLayerCount - 1) @range(1, 15)
+        float3 color = float3(0.9f, 0.9f, 0.9f);         // single-scattering albedo: scatters color, absorbs 1 - color @color
+        float density = 0.2f;                            // extinction at the surface, 1/m @drag(0.001, 0, 100) @log @format(%.4f)
+        float height = 0.5f;                             // m, falls off as exp(-h / height) above the surface @drag(0.01, 0.01, 100) @log
+        float slab = 0.0f;                               // m below the top surface still inside the medium (canopy depth) @drag(0.01, 0, 100)
+        float anisotropy = 0.7f;                         // Henyey-Greenstein g @range(-0.99, 0.99)
+        float3 wind = float3(0.4f, 0.05f, 0.2f);         // noise scroll, m/s @drag(0.01)
+        float noiseFrequency = 0.5f;                     // 1/m @drag(0.01, 0, 100) @log
+        float noiseThresholdLow = 0.3f;                  // @range(0, 1)
+        float noiseThresholdHigh = 0.8f;                 // @range(0, 1)
+        uint resolution = 256;                           // haze map texels per side, per level (windows of 128 m and 1 km) @values(64, 128, 256, 512, 1024)
+        float upThreshold = 0.5f;                        // minimum surface normal y to splat; 0 for foliage @range(0, 1)
+        uint blurRadius = 1;                             // texels, averages the sparse splats when accumulated @range(0, 4)
+        float coverage = 1.0f;                           // 0..1, multiplies each map texel's coverage @range(0, 1)
+    };
+}
+
 
 // What the user tunes about rendering: written by the Rendering window and the project file, read
 // by the renderer every frame. The renderer applies a change on its own: a new technique or DLSS
@@ -31,6 +137,48 @@ struct RenderSettings
     uint responsivityRadius = 2;        // soft dilation of the raw mask, render pixels
 };
 RenderSettings renderSettings;
+
+// Renderer debug switches and culling / sorting tunables (the editor's Rendering window; the
+// culling and sorting ones are project settings, Project::Setup).
+struct Options
+{
+    bool stopFrustumUpdate = false;
+    bool enableStructuredCommandBuffersReadback = false;
+    bool frontToBackSort = true;
+    float sortMaxDistance = 512.0f;
+    float lodDistanceMultiplier = 0.25f;
+    float distanceCullingValue = 6.0f;
+    float distanceCullingValueRT = 6.0f;
+
+    enum class DebugMode
+    {
+        none,
+        boundingSphere,
+        emissiveTriangles,
+    };
+    DebugMode debugMode = DebugMode::none;
+
+    enum class DebugDraw
+    {
+        none,
+        albedo,
+        normals,
+        clusters,
+        triangles,
+        lighting,
+        GIprobes,
+        GIBounces,
+        GIAlbedo,
+        GINormals,
+        overdraw,
+        hazeMap,
+        motionVectors,
+        responsivityMask,
+    };
+    DebugDraw debugDraw = DebugDraw::none;
+    int debugHazeLayer = 1; // haze layer shown by DebugDraw::hazeMap
+};
+Options options;
 
 class UI
 {
@@ -1618,6 +1766,8 @@ public:
         HLSL::MeshDispatchArgs* drawn = nullptr;
         view->viewContext.meshletsCounter.ReadBackMap((void**)&wanted);
         view->viewContext.meshDispatchArgs.ReadBackMap((void**)&drawn);
+        if (wanted == nullptr)
+            return;
         uint dropped = 0;
         for (uint b = 0; b < readBackBuckets; b++)
             dropped += wanted[b] > drawn[b].meshletCount ? wanted[b] - drawn[b].meshletCount : 0;
@@ -2815,7 +2965,7 @@ class AtmosphericScattering : public Pass
     Components::Handle<Components::Shader> atmosphericScatteringReprojectionShader;
     Components::Handle<Components::Shader> atmosphericScatteringAccumulationShader;
 
-    uint3 atmoSize = float3(160, 90, 128) * 1.0f;
+    uint3 atmoSize = float3(160, 90, 128) * 0.5f;
 
 public:
     HLSL::AtmosphericScatteringParameters asparams = {}; // artistic fields written every frame by MainView::UpdateRenderSettings
@@ -3519,7 +3669,7 @@ public:
 
     HLSL::HazeLayer hazeLayerData[HLSL::HazeLayerCount] = {}; // UpdateHazeLayers -> UploadAndSetup
 
-    // PrepareFrameQueries -> UpdateMaterials/UpdateInstances (the graph is built once, see Tasks.h:
+    // PrepareFrameQueries -> UpdateMaterials/UpdateInstances (the graph is built once, see SysCommonIncludes.h:
     // the per-frame ranges live here, read by the for_each tasks through std::ref)
     std::vector<World::Entity> frameMaterials;
     uint frameMaterialCount = 0;
@@ -4532,7 +4682,7 @@ class Renderer
 public:
     MainView mainView;
     EditorView editorView;
-    tf::Taskflow mainViewFlow;   // built once with the frame graph (see Tasks.h), run as modules of the renderer's flow
+    tf::Taskflow mainViewFlow;   // built once with the frame graph (see SysCommonIncludes.h), run as modules of the renderer's flow
     tf::Taskflow editorViewFlow;
     SubmissionList submissions; // shared by every view; passes reach it through view->submissions, not a global
 
@@ -4562,7 +4712,7 @@ public:
         mainView.Off();
     }
 
-    // Called once per build of the frame graph, not per frame (see Tasks.h): the caller clears
+    // Called once per build of the frame graph, not per frame (see SysCommonIncludes.h): the caller clears
     // flow, the view flows are cleared here.
     void Schedule(World& world, tf::FlowBuilder& flow)
     {

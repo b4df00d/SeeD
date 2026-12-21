@@ -1,146 +1,48 @@
 ﻿// Roadmap / TODO list: TODO.md at the repository root.
 
 #include "ThirdParty.h"
-
-#ifdef _X86_
-#define BreakPoint()        _asm { int 3h }
-#else
-#define BreakPoint()        DebugBreak()
-#endif
-
-
-#ifdef _DEBUG
-#define seedAssert(condition) if(!(condition)) BreakPoint();
-#else
-#define seedAssert(condition) (void)0
-#endif
-
 using namespace hlslpp;
 #include "HLSL_Extension.h"
-#include "CommandLine.h"     // launch options: SeeD.exe ["project"] [-name[=value]] ...
-#include "AllocTrace.h"     // operator new: Tracy memory view, -allocTrace call sites to ..\allocTrace.csv
 
-#include "Containers.h"
-#include "String.h"
+#include "SysCommonIncludes.h"
 
-// Folder holding the running exe, trailing separator. The runtime files the build ships with the exe
-// (bin\, and Deploy's shaders\ and project\) are found from here, never from the working directory.
-const String& ExeDir()
-{
-    static String dir = []()
-    {
-        wchar_t exe[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        return String(std::filesystem::path(exe).parent_path().string() + "\\");
-    }();
-    return dir;
-}
-
-// Every runtime DLL lives in <exe>\bin\ (SeeD.vcxproj), and all of them are delay-loaded, so this
-// runs before the first one is needed. Default dirs = exe dir + System32 + the AddDllDirectory ones;
-// it applies to LoadLibrary calls made inside those DLLs too (dxcompiler -> dxil, dstorage -> dstoragecore).
-void SetupDllDirectory()
-{
-    std::filesystem::path bin = std::filesystem::path((std::string)(ExeDir() + "bin"));
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    AddDllDirectory(bin.wstring().c_str());
-    // Exception: dstorage.dll looks for DStorageCore.dll next to the exe only (DStorageGetFactory
-    // then fails and returns no factory). Loaded here first, by full path, it finds it already in.
-    LoadLibraryExW((bin / L"dstoragecore.dll").wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-}
-
-
-struct Options
-{
-    bool stopFrustumUpdate = false;
-    bool stopBufferUpload = false;
-    bool enableStructuredCommandBuffersReadback = false;
-    bool stepMotion = false;
-#ifdef _DEBUG
-    bool shaderReload = true;
-#else
-    bool shaderReload = false;
-#endif
-    bool shaderStatsCsv = false;
-    bool playerSystem = true;
-    bool drawPhysicsShapes = false;
-    bool drawPhysicsConstraints = false;
-    bool frontToBackSort = true;
-    float sortMaxDistance = 512.0f;
-    float lodDistanceMultiplier = 0.25f;
-    float distanceCullingValue = 6.0f;
-    float distanceCullingValueRT = 6.0f;
-
-    enum class DebugMode
-    {
-        none,
-        boundingSphere,
-        emissiveTriangles,
-    };
-    DebugMode debugMode = DebugMode::none;
-
-    enum class DebugDraw
-    {
-        none,
-        albedo,
-        normals,
-        clusters,
-        triangles,
-        lighting,
-        GIprobes,
-        GIBounces,
-        GIAlbedo,
-        GINormals,
-        overdraw,
-        hazeMap,
-        motionVectors,
-        responsivityMask,
-    };
-    DebugDraw debugDraw = DebugDraw::none;
-    int debugHazeLayer = 1; // haze layer shown by DebugDraw::hazeMap
-} options;
-
-
-struct EngineState
-{
-#ifdef SEED_DEPLOY
-    bool playing = true;    // a deployed game starts in play mode
-#else
-    bool playing = false;
-#endif
-    bool quitRequested = false;     // the game's Exit button: Engine::IsRunning ends the loop
-};
-EngineState engineState;
-
-
+// ---- engine
 #include "Time.h"
 #include "IO.h"
-#include "CpuProfile.h"     // CPU_PROFILE("name"): timings to ..\cpuProfile.csv
-#include "Tasks.h"
+#include "Profiling.h"      // CPU_PROFILE("name") and -allocTrace: timings and allocations to the repo root
 #include "GPU.h"
 
 #include "World.h"
-#include "UI.h"
 #include "Loading.h"
+#include "ComponentTextFile.h"     // component <-> text (.rcsetup, .track, .gym)
 #include "Terrain.h"
 #include "Physic.h"
-#include "ComponentTextFile.h"     // component <-> text (.rcsetup, .track, .gym)
+#include "UI.h"
+#include "ImageWriter.h"
+#include "Renderer.h"
+#include "FlyCamera.h"
+#include "PrefabStreaming.h"
+#include "Project.h"        // after FlyCamera.h: saves its camera
+#include "Engine.h"         // after every engine header
+#ifndef SEED_DEPLOY
+#include "Calibration.h"    // a system: after Engine.h; takes the project's capture list
+#endif
+
+// ---- the RC buggy game
 #include "RCBuggy.h"
 #include "Driver.h"
 #include "LapTimer.h"
+#include "Player.h"         // after Driver.h: chases the car it publishes
 #include "CarHud.h"         // after LapTimer.h: HUD of the driven car (RCBuggy.h, Driver.h)
-#include "ImageWriter.h"
-#include "Renderer.h"
-#include "Track.h"     // after Renderer.h: its editor draws through UI (Renderer.h)
-#include "Calibration.h"
-#include "Project.h"
-#include "CarPicker.h"     // after RCBuggy.h, Driver.h and Project.h
-#include "RCTestBench.h"     // after Project.h (project dir), Driver.h (autopilot) and CarPicker.h (scripted picks)
-#include "GameOptions.h"     // after World.h: overrides components of the player camera
-#include "GameTrackEditor.h"     // after Track.h and Project.h: the in-game track editor
+#include "Track.h"
+#include "CarPicker.h"     // after RCBuggy.h and Driver.h
+#include "RCTestBench.h"     // after Driver.h (autopilot) and CarPicker.h (scripted picks)
+#include "GameOptions.h"     // overrides components of the player camera
+#include "GameTrackEditor.h"     // after Track.h: the in-game track editor
 #include "GameMenu.h"     // after Track.h and RCBuggy.h: opens their editor windows
 #include "AIDriver.h"     // after Track.h and Driver.h: drives the player's car (I)
-#include "Engine.h"
+
+// ---- the editor (it knows the game's components)
 #include "Editor.h"
 #include "RCEditor.h"     // after Editor.h: the RC buggy's dialogs, "Load visual..." and property window
 #include "TrackEditor.h"     // after Editor.h: the track / gym file dialog and property windows
@@ -155,32 +57,53 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 {
     SetupDllDirectory();
 
-#ifdef SEED_DEPLOY
-    // The shipped game folder: <exe>\shaders\ holds src\Shaders, <exe>\project\ the project, and the
-    // exe can be started from anywhere (shortcut, other cwd). Tools\Deploy\Deploy.ps1 builds that folder.
+    // Everything is found from the exe's folder, whatever the cwd it was started with: bin\,
+    // shaders\ (the build's copy of src\Shaders) and, with no project given, project\ (a deployed game,
+    // Tools\Deploy\Deploy.ps1). The project argument is made absolute first, from the starting cwd.
+    commandLine.Parse();
+    String projectArg = String(commandLine.project);
+    projectArg = projectArg.empty() ? ExeDir() + "project" : String(std::filesystem::absolute((std::string)projectArg).string());
     SetCurrentDirectoryW(std::filesystem::path((std::string)ExeDir()).wstring().c_str());
     ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
-#endif
-    commandLine.Parse();
+
     gpu.forceNoRaytracing = commandLine.Has("noRT");
     gpu.forceNoDLSS = commandLine.Has("noDLSS");
-    String projectArg = String(commandLine.project);
-#ifdef SEED_DEPLOY
-    if (projectArg.empty())
-        projectArg = ExeDir() + "project";
-#endif
-
-    Engine engine;
-
-#ifdef _DEBUG
-    ios.window.usevSync = true;
-#endif
     ios.window.windowInstance = hInstance;
 
     project.Load(projectArg);
-    gameOptions.Load(project.SceneAbs("gameOptions.txt"));
+    RCBuggy::gameOptions.Load(project.SceneAbs("gameOptions.txt"));
     project.Setup();
     project.SetupRenderSettings();
+
+    // The systems register into the engine as they are declared, in this order: the exclusive ones
+    // chain in it, and each runs after the ones it names.
+    Engine engine;
+    // the engine's. Physics first: the systems that hook into it come after.
+    Physics physics(engine);
+    Systems::PhysicsStep physicsStep(engine);
+    Systems::FlyCamera flyCamera(engine, {});
+    project.SetupCamera(flyCamera);
+#ifndef SEED_DEPLOY
+    Calibration calibration(engine);
+#endif
+    Systems::PrefabStreaming prefabStreaming(engine);
+    Systems::TerrainStreaming terrainStreaming(engine, { &prefabStreaming });
+    // the RC buggy game's
+    RCBuggy::TrackBuilder trackBuilder(engine, { &terrainStreaming });
+    RCBuggy::Manager rcBuggyManager(engine, { &physics });
+    RCBuggy::AIDriver aiDriver(engine);
+    RCBuggy::Driver driver(engine, { &rcBuggyManager, &aiDriver });     // aiDriver may hand it an autopilot
+    RCBuggy::LapTimer lapTimer(engine, { &driver });     // reads the resets driver makes
+    // the camera: after the physics sync (it reads the car's pose) and the fly camera (it takes it over)
+    RCBuggy::Player player(engine, flyCamera, { &physics, &flyCamera });
+    // its windows, before Engine::On hands them the engine
+    RCBuggy::AIDriverWindow aiDriverWindow(aiDriver);
+    GameWindow::Register(&RCBuggy::carHud);
+    GameWindow::Register(&RCBuggy::gameMenu);
+    GameWindow::Register(&RCBuggy::carPicker);
+    GameWindow::Register(&RCBuggy::gameOptionsWindow);
+    GameWindow::Register(&RCBuggy::gameTrackEditor);
+    GameWindow::Register(&aiDriverWindow);
 
     engine.On();
 
@@ -193,7 +116,9 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 
     engine.Loop();
     engine.Off();
-
-    // TODO : not super clear... engine.Off() is already called... thats weird
-    return calibration.ExitCode();
+#ifndef SEED_DEPLOY
+    if (calibration.Active())
+        return calibration.ExitCode();
+#endif
+    return 0;
 }

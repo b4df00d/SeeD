@@ -30,11 +30,11 @@ namespace Components
         if (isSelected)
         {
             if (ImGui::Button("Open track editor"))
-                trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackCanvas::Mode::draw : TrackCanvas::Mode::edit);
+                ::RCBuggy::trackEditorWindow.Edit(ent, t.pointCount == 0 ? TrackCanvas::Mode::draw : TrackCanvas::Mode::edit);
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
-                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent);
-            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent); rec && rec->build)
+                world.GetSystem<::RCBuggy::TrackBuilder>().RequestRebuild(ent);
+            if (auto* rec = world.GetSystem<::RCBuggy::TrackBuilder>().Find(ent); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
             TrackFile::DrawButtons(ent, false);
         }
@@ -79,7 +79,7 @@ namespace Components
         if (isSelected)
         {
             static float margin = 1.5f;
-            World::Entity track = trackEditorWindow.canvas.target;
+            World::Entity track = ::RCBuggy::trackEditorWindow.canvas.target;
             if (!track.IsValid() || !track.Has<Track>())
             {
                 track = world.First(Track::mask | Transform::mask);
@@ -94,8 +94,8 @@ namespace Components
             ImGui::DragFloat("margin", &margin, 0.05f, 0.0f, 20.0f, "%.2f m");
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
-                world.GetSystem<Systems::TrackBuilder>().RequestRebuild(ent, true);
-            if (auto* rec = world.GetSystem<Systems::TrackBuilder>().Find(ent, true); rec && rec->build)
+                world.GetSystem<::RCBuggy::TrackBuilder>().RequestRebuild(ent, true);
+            if (auto* rec = world.GetSystem<::RCBuggy::TrackBuilder>().Find(ent, true); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
             TrackFile::DrawButtons(ent, true);
         }

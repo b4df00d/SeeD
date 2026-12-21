@@ -1,8 +1,8 @@
 #pragma once
 
 // AI driver: drives the player's car along the track's centerline. I toggles it while playing.
-// Everything about the AI lives in this file; it plugs into the game through Systems::Driver::autopilot
-// (the same hook as the RC test bench) and is registered as a GameWindow for its key and panel.
+// Everything about the AI lives in this file; it plugs into the game through RCBuggy::Driver::autopilot
+// (the same hook as the RC test bench). A system, runs before RCBuggy::Driver; its panel is AIDriverWindow.
 //
 //   steering: pure pursuit -- aim at the centerline point `lookahead` metres ahead, turn on the arc
 //             through it (curvature 2 * lateral / distance^2), steering = curvature * fullLockRadius,
@@ -23,12 +23,12 @@
 //             is taken straight on. On the ground, `jump heading` also turns the car to face the axis.
 //             Kickers under `smallKicker` high are driven like the road; tabletops and steps only up
 //             to the end of their take-off ramp (they are often laid in corners).
-//   R, falling off and being stuck reset the car through Systems::Driver::ResetVehicle.
+//   R, falling off and being stuck reset the car through RCBuggy::Driver::ResetVehicle.
 //   The car's place on the centerline is followed from frame to frame (`trackWindow` metres around
 //   the last one), so a nearby stretch of another part of the track is never taken for it. A full
 //   search only when starting, after a reset and when the track is rebuilt.
 //
-// -aiDrive[=seconds]: starts play with the AI driving and the editor hidden, logs every lap (also to ..\aiDrive.txt), quits after that many seconds.
+// -aiDrive[=seconds]: starts play with the AI driving and the editor hidden, logs every lap (also to aiDrive.txt at the repo root), quits after that many seconds.
 // -aiSet=name=value,...: tuning values at launch, named as in the panel ("-aiSet=max speed=15,cornering grip=1.2").
 // -aiAdapt (or the panel's checkbox): every setting is a blend between a slow set (each setting's `slow`)
 //   and the fast one (the values when it starts). The blend starts at 0; a lap without a crash (a reset,
@@ -37,9 +37,14 @@
 //   Within 1% of the ceiling, the next clean lap lifts it back to 1: the limit is tried again.
 //
 // Pure pursuit: R. C. Coulter, "Implementation of the Pure Pursuit Path Tracking Algorithm", CMU-RI-TR-92-01, 1992.
-class AIDriver : public GameWindow
+namespace RCBuggy
 {
+class AIDriver : public Systems::SystemBase
+{
+    friend class AIDriverWindow;
 public:
+    AIDriver(Engine& engine) : SystemBase(engine, Systems::SystemTypeId<AIDriver>(), {}) {}
+
     // tuning, shown in the panel while the AI drives
     float maxSpeed = 12.0f;         // m/s
     float lateralGrip = 2.0f;       // g, cornering
@@ -88,11 +93,10 @@ public:
     float targetSpeed = 0.0f, speed = 0.0f, offset = 0.0f, throttle = 0.0f, steering = 0.0f;
     const char* status = "";
 
-    void On()
+    void On() override
     {
-        GameWindow::Register(this);
         if (commandLine.Has("aiDrive"))
-            engineState.playing = true;
+            engine.Play(true);
         adaptive = commandLine.Has("aiAdapt");
         if (const char* values = commandLine.Get("aiSet"))
             ApplySettings(values);
@@ -117,15 +121,17 @@ public:
         }
     }
 
-    // Game windows update while playing only. The AI stays on across stop / play until I is pressed again.
-    void Update() override
+    // While playing only. The AI stays on across stop / play until I is pressed again.
+    void Update(World*) override
     {
-        Systems::Driver& driver = world.GetSystem<Systems::Driver>();
+        if (!playing)
+            return;
+        RCBuggy::Driver& driver = world.GetSystem<RCBuggy::Driver>();
         if (driving && !driver.autopilot)     // the test bench took the car and gave it back
             driving = false;
         if (const char* seconds = commandLine.Get("aiDrive"))
             LaunchOption(driver, seconds);
-        if (engineState.playing && ios.keys.pressed[VK_I] && !ImGui::GetIO().WantCaptureKeyboard)
+        if (ios.keys.pressed[VK_I] && !ImGui::GetIO().WantCaptureKeyboard)
         {
             if (driving)
                 Stop(driver);
@@ -134,8 +140,6 @@ public:
         }
         if (driving && adaptive)
             Adapt(driver);
-        if (driving)
-            Panel();
     }
 
 private:
@@ -180,15 +184,15 @@ private:
 
     uint CountLaps()
     {
-        World::Entity vehicle = world.GetSystem<Systems::Driver>().FindVehicle(&world);
-        auto& cars = world.GetSystem<Systems::LapTimer>().cars;
+        World::Entity vehicle = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
+        auto& cars = world.GetSystem<RCBuggy::LapTimer>().cars;
         auto car = vehicle.IsValid() ? cars.find(vehicle.id) : cars.end();
         return car != cars.end() ? car->second.count : 0;
     }
 
     // Bisection: a crash makes its blend the ceiling and takes back half of the last move up; a lap
     // without one moves half way to the ceiling.
-    void Adapt(Systems::Driver& driver)
+    void Adapt(RCBuggy::Driver& driver)
     {
         if (!adaptStarted)
             StartAdapt();
@@ -244,11 +248,11 @@ private:
     // nullptr, or what touched: "tire", "tire (near)", "tub", "tub (near)"
     static const char* TouchesWall()
     {
-        const RCBuggySim::CollisionDebug& d = RCBuggySim::collisionDebug;
-        if (d.lastWallTouching[RCBuggySim::partTire] > 0) return "tire";
-        if (d.lastWallTouching[RCBuggySim::partTub] > 0) return "tub";
-        if (d.lastWallGap[RCBuggySim::partTire] < wallGap) return "tire (near)";
-        if (d.lastWallGap[RCBuggySim::partTub] < wallGap) return "tub (near)";
+        const RCBuggy::CollisionDebug& d = RCBuggy::collisionDebug;
+        if (d.lastWallTouching[RCBuggy::partTire] > 0) return "tire";
+        if (d.lastWallTouching[RCBuggy::partTub] > 0) return "tub";
+        if (d.lastWallGap[RCBuggy::partTire] < wallGap) return "tire (near)";
+        if (d.lastWallGap[RCBuggy::partTub] < wallGap) return "tub (near)";
         return nullptr;
     }
 
@@ -310,7 +314,7 @@ private:
         jumpListReady = true;
     }
 
-    void LaunchOption(Systems::Driver& driver, const char* seconds)
+    void LaunchOption(RCBuggy::Driver& driver, const char* seconds)
     {
         if (jumpListReady)
         {
@@ -322,14 +326,14 @@ private:
         {
             launched = true;
             launchTime = std::chrono::steady_clock::now();
-            launchLog.open("..\\aiDrive.txt");
+            launchLog.open("..\\..\\aiDrive.txt");
             editorState.show = false;
         }
         if (!driving && !driver.autopilot)
             Start(driver);
 
         World::Entity vehicle = driver.FindVehicle(&world);
-        auto& cars = world.GetSystem<Systems::LapTimer>().cars;
+        auto& cars = world.GetSystem<RCBuggy::LapTimer>().cars;
         auto car = vehicle.IsValid() ? cars.find(vehicle.id) : cars.end();
         if (car != cars.end() && car->second.count > lapsLogged)
         {
@@ -352,11 +356,11 @@ private:
         if (*seconds != 0 && elapsed > atof(seconds))
         {
             Log("AI driver: {} laps in {:.0f} s, resets {}{}", lapsLogged, elapsed, resets, adaptive ? std::format(", blend {:.3f}", blend) : std::string());
-            TerminateProcess(GetCurrentProcess(), 0);
+            engine.Quit();
         }
     }
 
-    void Start(Systems::Driver& driver)
+    void Start(RCBuggy::Driver& driver)
     {
         driving = true;
         stuckTime = 0.0f;
@@ -364,17 +368,17 @@ private:
         driver.autopilot = [this](World::Entity vehicle, float dt) { return Tick(vehicle, dt); };
     }
 
-    void Stop(Systems::Driver& driver)
+    void Stop(RCBuggy::Driver& driver)
     {
         driving = false;
         driver.autopilot = nullptr;
     }
 
-    // Systems::Driver::autopilot, parallel phase: reads the car and the track, writes the inputs.
+    // RCBuggy::Driver::autopilot, parallel phase: reads the car and the track, writes the inputs.
     bool Tick(World::Entity vehicle, float dt)
     {
-        Systems::Driver& driver = world.GetSystem<Systems::Driver>();
-        RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(vehicle);
+        RCBuggy::Driver& driver = world.GetSystem<RCBuggy::Driver>();
+        RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(vehicle);
         if (rt == nullptr || !rt->built)
             return Idle(vehicle, "waiting for the car");
 
@@ -388,7 +392,7 @@ private:
         sinceCrash += dt;
         stuckTime = fabsf(speed) < 1.0f && throttle > 0.5f ? stuckTime + dt : 0.0f;    // pushing, not moving
         const char* reset = ios.keys.pressed[VK_R] || ios.controller.reset ? "asked"
-            : (float)position.y < Systems::Driver::fallOffHeight ? "fell off"
+            : (float)position.y < RCBuggy::Driver::fallOffHeight ? "fell off"
             : stuckTime > 2.0f ? "stuck" : nullptr;
         if (reset)
         {
@@ -455,7 +459,7 @@ private:
             target = box.centre + box.axis * (along + lookahead);
         }
         bool airborne = true;
-        for (const RCBuggySim::Corner& corner : rt->corner)
+        for (const RCBuggy::Corner& corner : rt->corner)
             airborne = airborne && !corner.contact;
         float offLine = offset * (float)path.dir;     // metres left of the line, driving the way the car goes
         if (onJump)
@@ -478,7 +482,7 @@ private:
         throttle = std::min(smoothDemand, std::max(throttle, 0.0f) + rise);
 
         status = "driving";
-        Systems::Driver::SetInput(vehicle, throttle, steering);
+        RCBuggy::Driver::SetInput(vehicle, throttle, steering);
         return true;
     }
 
@@ -498,7 +502,7 @@ private:
     {
         status = why;
         throttle = steering = smoothDemand = 0.0f;
-        Systems::Driver::SetInput(vehicle, 0.0f, 0.0f);
+        RCBuggy::Driver::SetInput(vehicle, 0.0f, 0.0f);
         return true;
     }
 
@@ -506,7 +510,7 @@ private:
     static bool FindPath(float3 position, Path& path)
     {
         float best = FLT_MAX;
-        for (auto& [key, rec] : world.GetSystem<Systems::TrackBuilder>().records)
+        for (auto& [key, rec] : world.GetSystem<RCBuggy::TrackBuilder>().records)
         {
             if (rec.gym || !rec.build || !rec.build->ok || rec.build->pts.size() < 2 || !rec.track.IsValid())
                 continue;
@@ -686,14 +690,25 @@ private:
     }
 
     // no-load speed at full throttle: motor kv x battery, through the gearing, on the rear tires
-    static float TopSpeed(const RCBuggySim::Params& P)
+    static float TopSpeed(const RCBuggy::Params& P)
     {
         double v = P.kvRad * P.batteryVoltage / std::max(P.gearTotal, 1.0e-3) * P.end[1].radius;
         return (float)std::max(v, 1.0);
     }
 
-    void Panel()
+};
+
+// The AI's readouts and tuning, while it drives.
+class AIDriverWindow : public GameWindow
+{
+    AIDriver& ai;
+public:
+    AIDriverWindow(AIDriver& ai) : ai(ai) {}
+
+    void Update() override
     {
+        if (!ai.driving)
+            return;
         ImGuiViewport* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 24.0f, viewport->WorkPos.y + viewport->WorkSize.y - 24.0f),
             ImGuiCond_Always, ImVec2(1.0f, 1.0f));
@@ -703,15 +718,15 @@ private:
             return;
         }
         bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
-        ImGui::TextColored(GameStyle::gold, "AI driving (I to stop): %s", status);
-        ImGui::Text("speed %5.1f / %5.1f m/s   offset %+5.2f m", speed, targetSpeed, offset);
-        ImGui::Text("throttle %+5.2f   steering %+5.2f", throttle, steering);
-        if (ImGui::Checkbox("adaptive (slow -> fast)", &adaptive) && !adaptive && adaptStarted)
-            StopAdapt();
-        if (adaptive)
-            ImGui::Text("blend %.3f / ceiling %.3f   last crash: %s at %.1f m", blend, ceiling, crashWhy, crashAt);
+        ImGui::TextColored(GameStyle::gold, "AI driving (I to stop): %s", ai.status);
+        ImGui::Text("speed %5.1f / %5.1f m/s   offset %+5.2f m", ai.speed, ai.targetSpeed, ai.offset);
+        ImGui::Text("throttle %+5.2f   steering %+5.2f", ai.throttle, ai.steering);
+        if (ImGui::Checkbox("adaptive (slow -> fast)", &ai.adaptive) && !ai.adaptive && ai.adaptStarted)
+            ai.StopAdapt();
+        if (ai.adaptive)
+            ImGui::Text("blend %.3f / ceiling %.3f   last crash: %s at %.1f m", ai.blend, ai.ceiling, ai.crashWhy, ai.crashAt);
         else
-            for (Setting& setting : settings)
+            for (AIDriver::Setting& setting : ai.settings)
             {
                 ImGui::SetNextItemWidth(220.0f);
                 ImGui::SliderFloat(setting.name, setting.value, setting.min, setting.max, setting.format);
@@ -720,4 +735,4 @@ private:
         ImGui::End();
     }
 };
-AIDriver aiDriver;
+}

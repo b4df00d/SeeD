@@ -30,6 +30,7 @@ public:
     };
     bool isOpen = false;
     String name;
+    Engine* engine = nullptr;   // set by Engine::On
 
     void Open()
     {
@@ -74,31 +75,6 @@ public:
             {
                 if (guiWindows[i]->isOpen)
                     guiWindows[i]->Update();
-            }
-        }
-        else
-        {
-            if (ImGui::BeginMenuBar())
-            {
-                ImGuiStyle& style = ImGui::GetStyle();
-                float width = 0.0f;
-                width += ImGui::CalcTextSize("Stop").x;
-                width += style.ItemSpacing.x;
-                width += ImGui::CalcTextSize("average %.3f ms/frame (%.1f FPS)").x;
-                AlignForWidth(width);
-
-                if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
-                {
-                    engineState.playing = !engineState.playing;
-                }
-                ImGui::Separator();
-
-                //duplicate of profiler framerate info
-                ImGui::Text("average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
-
-                ImGui::Separator();
-
-                ImGui::EndMainMenuBar();
             }
         }
     }
@@ -190,6 +166,7 @@ class GameWindow
 public:
     virtual ~GameWindow() = default;
     virtual void Update() = 0;
+    Engine* engine = nullptr;   // set by Engine::On: register before it
     // Like EditorWindow::KeyEvent: true when the window used the key (Esc then does not quit).
     virtual bool KeyEvent() { return false; }
 
@@ -212,11 +189,10 @@ public:
             gameWindows.erase(item);
     }
 
+    // While playing only (Engine::BuildSchedule).
     static void UpdateWindows()
     {
         ZoneScoped;
-        if (!engineState.playing)
-            return;
         GameStyle::Push();
         for (GameWindow* window : gameWindows)
             window->Update();

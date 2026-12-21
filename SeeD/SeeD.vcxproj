@@ -155,7 +155,9 @@
 copy /Y "..\Third\DirectXShaderCompiler-main\bin\x64\*.dll" "$(OutDir)bin\"
 copy /Y "..\Third\assimp-master\out\build\x64-Debug\bin\*.*" "$(OutDir)bin\"
 copy /Y "..\Third\DLSS-main\lib\Windows_x86_64\rel\*.*" "$(OutDir)bin\"
-copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"</Command>
+copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"
+if exist "$(OutDir)shaders" rmdir /S /Q "$(OutDir)shaders"
+xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     </PostBuildEvent>
     <PreBuildEvent>
       <Command>
@@ -195,7 +197,9 @@ copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"</Command>
 copy /Y "..\Third\DirectXShaderCompiler-main\bin\x64\*.dll" "$(OutDir)bin\"
 copy /Y "..\Third\assimp-master\out\build\x64-Release\bin\*.*" "$(OutDir)bin\"
 copy /Y "..\Third\DLSS-main\lib\Windows_x86_64\rel\*.*" "$(OutDir)bin\"
-copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"</Command>
+copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"
+if exist "$(OutDir)shaders" rmdir /S /Q "$(OutDir)shaders"
+xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <!-- Deploy|x64 on top of the shared Release|x64 settings above. -->
@@ -206,11 +210,6 @@ copy /Y "..\Third\omm-main\bin\*.*" "$(OutDir)bin\"</Command>
     <ClCompile>
       <PreprocessorDefinitions>SEED_DEPLOY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <PostBuildEvent>
-      <Command>%(Command)
-if exist "$(OutDir)shaders" rmdir /S /Q "$(OutDir)shaders"
-xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
-    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\Third\imgui-docking\backends\imgui_impl_dx12.h" />
@@ -244,10 +243,13 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\RCBuggy.h" />
     <ClInclude Include="src\RCTestBench.h" />
     <ClInclude Include="src\RCBuggyKinematics.h" />
-    <ClInclude Include="src\CpuProfile.h" />
-    <ClInclude Include="src\AllocTrace.h" />
     <ClInclude Include="src\CommandLine.h" />
     <ClInclude Include="src\RCEditor.h" />
+    <ClInclude Include="src\SysCommonIncludes.h" />
+    <ClInclude Include="src\Profiling.h" />
+    <ClInclude Include="src\FlyCamera.h" />
+    <ClInclude Include="src\PrefabStreaming.h" />
+    <ClInclude Include="src\Player.h" />
     <ClInclude Include="src\TrackEditor.h" />
     <ClInclude Include="src\Project.h" />
     <ClInclude Include="src\Renderer.h" />
@@ -259,7 +261,6 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\Shaders\SharcGlsl.h" />
     <ClInclude Include="src\Shaders\SharcTypes.h" />
     <ClInclude Include="src\String.h" />
-    <ClInclude Include="src\Tasks.h" />
     <ClInclude Include="src\Terrain.h" />
     <ClInclude Include="src\ThirdParty.h" />
     <ClInclude Include="src\Time.h" />

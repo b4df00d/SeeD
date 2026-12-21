@@ -113,7 +113,7 @@ static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
     drawLine(tip, tip - z * (arrowLength * 0.3f) - side, arrowCol);
 }
 
-namespace Systems
+namespace RCBuggy
 {
     // Times every car (RC buggy chassis) across the first StartLine, one record per car
     // so AI opponents / other players get their own. A lap counts when the car crosses the line
@@ -127,6 +127,7 @@ namespace Systems
     // frame, so reading the pose and Driver::resetsThisFrame in parallel with it would race.
     struct LapTimer : SystemBase
     {
+        LapTimer(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, SystemTypeId<LapTimer>(), runAfter) {}
 
         using Clock = std::chrono::steady_clock;
         static constexpr uint maxShownLaps = 10;
@@ -174,8 +175,7 @@ namespace Systems
 
         void On() override
         {
-            runAfter = { &world.GetSystem<Driver>() };
-            world.GetSystem<Systems::Driver>().resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
+            world.GetSystem<RCBuggy::Driver>().resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
             {
                 return RespawnPose(vehicle, position, rotation);
             };
@@ -185,7 +185,7 @@ namespace Systems
         void Off() override
         {
             GameWindow::Unregister(&window);
-            world.GetSystem<Systems::Driver>().resetPose = nullptr;
+            world.GetSystem<RCBuggy::Driver>().resetPose = nullptr;
         }
 
         // Clears every car's results and drops the laps being timed (they restart at the next crossing).
@@ -241,14 +241,14 @@ namespace Systems
         {
             ZoneScoped;
 
-            if (!engineState.playing)
+            if (!playing)
             {
                 wasPlaying = false;
                 return;
             }
             bool playStarted = !wasPlaying;
             wasPlaying = true;
-            playerVehicle = world->GetSystem<Systems::Driver>().FindVehicle(world);
+            playerVehicle = world->GetSystem<RCBuggy::Driver>().FindVehicle(world);
 
             // The first StartLine.
             World::EntityList lines = world->Query(Components::StartLine::mask, 0, true);
@@ -303,7 +303,7 @@ namespace Systems
                 // Reset: no crossing test across the teleport -- a reset right behind the line must
                 // neither finish nor start a lap. Back to the last validated gate, the lap goes on;
                 // reset anywhere else (no gate validated yet), it is void.
-                if (world->GetSystem<Systems::Driver>().WasResetThisFrame(vehicle))
+                if (world->GetSystem<RCBuggy::Driver>().WasResetThisFrame(vehicle))
                 {
                     if (!car.respawned)
                         car.lapValid = false;
@@ -380,10 +380,10 @@ static void FormatLapTime(double seconds, char* out, size_t size)
         snprintf(out, size, "%u.%03u", secs, ms);
 }
 
-void Systems::LapTimer::Window::Update()
+void RCBuggy::LapTimer::Window::Update()
 {
-    const CarLaps* car = world.GetSystem<Systems::LapTimer>().PlayerCar();
-    if (!world.GetSystem<Systems::LapTimer>().hasStartLine && (car == nullptr || car->count == 0))
+    const CarLaps* car = world.GetSystem<RCBuggy::LapTimer>().PlayerCar();
+    if (!world.GetSystem<RCBuggy::LapTimer>().hasStartLine && (car == nullptr || car->count == 0))
         return;     // nothing to time on this track
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -416,7 +416,7 @@ void Systems::LapTimer::Window::Update()
 
     bool smallFont = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
-    if (!world.GetSystem<Systems::LapTimer>().hasStartLine)
+    if (!world.GetSystem<RCBuggy::LapTimer>().hasStartLine)
         ImGui::TextColored(GameStyle::red, "No start line");
     else if (car == nullptr)
         ImGui::TextColored(GameStyle::dim, "No car");
@@ -424,8 +424,8 @@ void Systems::LapTimer::Window::Update()
         ImGui::TextColored(GameStyle::dim, "Cross the line to start");
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
-    else if (world.GetSystem<Systems::LapTimer>().checkpointCount > 0)
-        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, world.GetSystem<Systems::LapTimer>().checkpointCount);
+    else if (world.GetSystem<RCBuggy::LapTimer>().checkpointCount > 0)
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, world.GetSystem<RCBuggy::LapTimer>().checkpointCount);
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
     if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
@@ -488,7 +488,7 @@ void Systems::LapTimer::Window::Update()
 
     ImGui::Spacing();
     if (ImGui::Button("Reset"))
-        world.GetSystem<Systems::LapTimer>().Reset();
+        world.GetSystem<RCBuggy::LapTimer>().Reset();
 
     GameStyle::PopFont(smallFont);
     ImGui::End();

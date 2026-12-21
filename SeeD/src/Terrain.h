@@ -50,6 +50,13 @@ namespace Components
     {
         Handle<Terrain> terrain;
     };
+    // A node's baked vertices: Instance draws this MeshStorage mesh instead of its Mesh (Renderer).
+    struct MeshOverride : ComponentBase<MeshOverride>
+    {
+        uint overrideMeshIndex; // MeshStorage meshIndex namespace (shared with normal Mesh::storageIndex)
+        uint sourceMeshIndex;   // the override's source mesh's storageIndex -- needed to free it back into MeshStorage's per-source recycling list
+        uint dirty;             // needs a vertex re-bake; the owning baking system sets/clears this
+    };
 }
 
 namespace Systems
@@ -139,7 +146,7 @@ namespace Systems
             profiler.frameData.terrainReleased = churn.released;
         }
 
-        TerrainStreaming() { phase = Phase::exclusive; }
+        TerrainStreaming(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, SystemTypeId<TerrainStreaming>(), runAfter, Phase::exclusive) {}
         void Off() override { ClearAll(); }
 
         void ClearAll()

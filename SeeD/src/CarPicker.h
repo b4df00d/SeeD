@@ -9,7 +9,9 @@
 // gets a Refresh button: RC Setup's "Load setup..." then "Load visual..." (RCBuggy.h) on the driven
 // car, which is then saved as <name>.seed. Picking a car whose prefab is older than its setup or visual
 // refreshes it the same way. Deploy ships no Source, only the prefabs.
-// While it is open the camera orbits the car (Systems::Player::orbit): left drag turns, wheel zooms.
+// While it is open the camera orbits the car (RCBuggy::Player::orbit): left drag turns, wheel zooms.
+namespace RCBuggy
+{
 class CarPicker : public GameWindow
 {
 public:
@@ -24,8 +26,8 @@ public:
 
     void Update() override
     {
-        if (world.HasSystem<Systems::Player>())
-            world.GetSystem<Systems::Player>().orbit = isOpen;
+        if (world.HasSystem<RCBuggy::Player>())
+            world.GetSystem<RCBuggy::Player>().orbit = isOpen;
         if (!isOpen)
             return;
         ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -37,7 +39,7 @@ public:
         }
 
         bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
-        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        World::Entity car = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
         if (!car.IsValid())
             ImGui::TextDisabled("No car to drive in this scene.");
         else if (cars.empty())
@@ -74,7 +76,7 @@ public:
     bool Pick(const String& name)
     {
         Scan();
-        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        World::Entity car = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
         for (Car& c : cars)
             if (c.name == name && car.IsValid() && !c.prefab.empty())
             {
@@ -170,7 +172,7 @@ private:
             world.Unload(pickedLoad);
         pickedLoad = loaded;
 
-        world.GetSystem<Systems::Driver>().vehicle = next;
+        world.GetSystem<RCBuggy::Driver>().vehicle = next;
         world.StructureChanged();
         picked = next;
         pickedName = c.name;
@@ -212,3 +214,4 @@ private:
 #endif
 };
 CarPicker carPicker;
+}

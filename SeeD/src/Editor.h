@@ -151,7 +151,7 @@ class ProfilerWindow : public EditorWindow
 
         WCHAR tracycmd[] = L" -a 127.0.0.1";
 
-        CreateProcess(L"..\\Third\\tracy-master\\profiler\\build\\Release\\tracy-profiler.exe",   // the path
+        CreateProcess(L"..\\..\\Third\\tracy-master\\profiler\\build\\Release\\tracy-profiler.exe",   // the path
             tracycmd,        // Command line
             nullptr,           // Process handle not inheritable
             nullptr,           // Thread handle not inheritable
@@ -1106,17 +1106,15 @@ public:
 
             ImGui::Checkbox("stopFrustumUpdate", &options.stopFrustumUpdate);
             ImGui::SetItemTooltip("Freeze the culling frustum to inspect culling from a fixed viewpoint.");
-            ImGui::Checkbox("stopBufferUpload", &options.stopBufferUpload);
+            ImGui::Checkbox("stopBufferUpload", &gpu.stopBufferUpload);
             ImGui::SetItemTooltip("Stop uploading buffers to the GPU (freeze scene data).");
-            ImGui::Checkbox("stepMotion", &options.stepMotion);
-            ImGui::SetItemTooltip("Advance motion one frame at a time.");
-            ImGui::Checkbox("shaderHotReload", &options.shaderReload);
+            ImGui::Checkbox("shaderHotReload", &Shader::hotReload);
             ImGui::SetItemTooltip("Reload shaders from disk when they change.");
             ImGui::Checkbox("enableStructuredCommandBuffersReadback", &options.enableStructuredCommandBuffersReadback);
             ImGui::SetItemTooltip("Read back structured command buffers from the GPU for inspection.");
-            ImGui::Checkbox("drawPhysicsShapes", &options.drawPhysicsShapes);
+            ImGui::Checkbox("drawPhysicsShapes", &world.GetSystem<Physics>().drawShapes);
             ImGui::SetItemTooltip("Wireframe every physics collider, coloured by motion type (static / kinematic / dynamic).\nThe SELECTED entity's collider is drawn even when this is off -- except an RC car's,\nwhich shows its suspension geometry instead (the RC Setup views' lines).");
-            ImGui::Checkbox("drawPhysicsConstraints", &options.drawPhysicsConstraints);
+            ImGui::Checkbox("drawPhysicsConstraints", &world.GetSystem<Physics>().drawConstraints);
             ImGui::SetItemTooltip("Draw every physics constraint: anchors, axes, limits, and a yellow line joining the two bodies.\nWorld-anchored constraints show a yellow marker at the pinned point instead.\nConstraints touching the SELECTED entity are drawn even when this is off, whether it owns the Constraint or is its target.");
             ImGui::TextDisabled("Chase camera: the FollowCamera component on \"Camera\" in the hierarchy.");
         }
@@ -3074,7 +3072,7 @@ public:
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Track>())
             trackGizmo3D.Update(editorState.selectedObject, ImGuizmo::IsOver());
         else
-            world.GetSystem<Systems::TrackBuilder>().interacting3D = false;
+            world.GetSystem<RCBuggy::TrackBuilder>().interacting3D = false;
     }
 };
 Guizmo guizmo;
@@ -3447,7 +3445,7 @@ public:
                     }
                     ImGui::SetItemTooltip("Lap start/finish gate: drive through it along its local +Z (the arrow) while playing.\nThe lap timer HUD shows up in play mode.");
                     if (ImGui::MenuItem("Track"))
-                        trackEditorWindow.AskNewTrack();
+                        RCBuggy::trackEditorWindow.AskNewTrack();
                     ImGui::SetItemTooltip("RC track generator: choose the carpet strips, then draw the centerline on them in the Track Editor;\nwalls, curbs, jumps, colliders and lap timer gate are generated around it (Track.h).");
                     if (ImGui::MenuItem("Gym"))
                     {
@@ -3553,10 +3551,8 @@ public:
             width += ImGui::CalcTextSize("average %.3f ms/frame (%.1f FPS)").x;
             AlignForWidth(width);
 
-            if (ImGui::MenuItem(engineState.playing ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
-            {
-                engineState.playing = !engineState.playing;
-            }
+            if (ImGui::MenuItem(engine->Playing() ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
+                engine->Play(!engine->Playing());
             ImGui::Separator();
 
             //duplicate of profiler framerate info
@@ -3570,6 +3566,30 @@ public:
     }
 };
 MainMenu mainMenu;
+
+// The menu bar left when the editor is hidden (F1): Play / Stop and the frame time.
+class PlayBar : public EditorWindow
+{
+public:
+    PlayBar() : EditorWindow("PlayBar") {}
+    void Update() override final {}
+    void Background() override final
+    {
+        if (editorState.show || !ImGui::BeginMenuBar())
+            return;
+        ImGuiStyle& style = ImGui::GetStyle();
+        float width = ImGui::CalcTextSize("Stop").x + style.ItemSpacing.x + ImGui::CalcTextSize("average %.3f ms/frame (%.1f FPS)").x;
+        AlignForWidth(width);
+
+        if (ImGui::MenuItem(engine->Playing() ? "Stop" : "Play") || ios.keys.pressed[VK_F2])
+            engine->Play(!engine->Playing());
+        ImGui::Separator();
+        ImGui::Text("average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
+        ImGui::Separator();
+        ImGui::EndMainMenuBar();
+    }
+};
+PlayBar playBar;
 
 void UIHelpers::DrawHandle(EntityBase& target, Components::Mask dataTemplateType)
 {
@@ -3805,7 +3825,7 @@ public:
 AboutWindow aboutWindow;
 */
 
-// "Controller" window: pick the game controller / RC radio that drives the car (Systems::Driver), see
+// "Controller" window: pick the game controller / RC radio that drives the car (RCBuggy::Driver), see
 // its raw axes, and map + calibrate steering and throttle. Saved in the project file.
 class ControllerWindow : public EditorWindow
 {
@@ -4069,7 +4089,7 @@ public:
         {
             World::Entity car = RCBuggyChassisOf(selected);
             if (car.IsValid())
-                world.GetSystem<Systems::Driver>().vehicle = car;
+                world.GetSystem<RCBuggy::Driver>().vehicle = car;
         }
     }
 

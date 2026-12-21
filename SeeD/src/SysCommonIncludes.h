@@ -1,8 +1,49 @@
 #pragma once
-#pragma warning( push )
-#pragma warning(disable : 4244)
-#pragma warning(disable : 4267)
-#pragma warning( pop )
+
+#include "CommandLine.h"     // launch options: SeeD.exe ["project"] [-name[=value]] ...
+#include "String.h"
+
+#ifdef _X86_
+#define BreakPoint()        _asm { int 3h }
+#else
+#define BreakPoint()        DebugBreak()
+#endif
+
+#ifdef _DEBUG
+#define seedAssert(condition) if(!(condition)) BreakPoint();
+#else
+#define seedAssert(condition) (void)0
+#endif
+
+// Folder holding the running exe, trailing separator. The runtime files the build ships with the exe
+// (bin\, and Deploy's shaders\ and project\) are found from here, never from the working directory.
+const String& ExeDir()
+{
+    static String dir = []()
+        {
+            wchar_t exe[MAX_PATH]{};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            return String(std::filesystem::path(exe).parent_path().string() + "\\");
+        }();
+    return dir;
+}
+
+// Every runtime DLL lives in <exe>\bin\ (SeeD.vcxproj), and all of them are delay-loaded, so this
+// runs before the first one is needed. Default dirs = exe dir + System32 + the AddDllDirectory ones;
+// it applies to LoadLibrary calls made inside those DLLs too (dxcompiler -> dxil, dstorage -> dstoragecore).
+void SetupDllDirectory()
+{
+    std::filesystem::path bin = std::filesystem::path((std::string)(ExeDir() + "bin"));
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    AddDllDirectory(bin.wstring().c_str());
+    // Exception: dstorage.dll looks for DStorageCore.dll next to the exe only (DStorageGetFactory
+    // then fails and returns no factory). Loaded here first, by full path, it finds it already in.
+    LoadLibraryExW((bin / L"dstoragecore.dll").wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+#include "Containers.h"
+
+// ---- tasks: the executors and the frame graph (Taskflow)
 
 static tf::Executor executor;
 static tf::Taskflow taskflow;
@@ -34,41 +75,11 @@ public:
     }
 };
 
-// -profileTasks on the command line: every frame task's time, by task name, into CpuProfile (cpuProfile.csv).
-// A worker can run a task inside another (corun), hence a stack per thread.
-class TaskTimes : public tf::ObserverInterface
-{
-public:
-    void set_up(size_t) override {}
-    void on_entry(tf::WorkerView, tf::TaskView) override
-    {
-        LARGE_INTEGER start;
-        QueryPerformanceCounter(&start);
-        Starts().push_back(start);
-    }
-    void on_exit(tf::WorkerView, tf::TaskView task) override
-    {
-        double ms = CpuProfile::Milliseconds(Starts().back());
-        Starts().pop_back();
-        CpuProfile::Add(task.name().empty() ? std::string("task (unnamed)") : "task " + task.name(), ms);
-    }
-private:
-    static std::vector<LARGE_INTEGER>& Starts()
-    {
-        thread_local std::vector<LARGE_INTEGER> starts;
-        return starts;
-    }
-};
-
 inline void NameWorkerThreads()
 {
     tracy::SetThreadNameWithHint("Main", 0);
     executor.make_observer<TracyWorkerNames>("Frame", 1);
     loadingExecutor.make_observer<TracyWorkerNames>("Loading", 2);
-#ifndef SEED_DEPLOY
-    if (commandLine.Has("profileTasks"))
-        executor.make_observer<TaskTimes>();
-#endif
 }
 
 // COM for WIC image decoding, once per thread.

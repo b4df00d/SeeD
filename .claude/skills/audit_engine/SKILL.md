@@ -21,7 +21,7 @@ With an area as argument, audit only that area (table below); otherwise all of t
 
 | Area | CPU | GPU |
 |---|---|---|
-| frame | `Engine.h`, `Main.cpp`, `Tasks.h`, `Time.h`, `IO.h`, `Containers.h`, `String.h` | |
+| frame | `Engine.h`, `Main.cpp`, `SysCommonIncludes.h`, `Time.h`, `IO.h`, `Containers.h`, `String.h` | |
 | world | `World.h`, `Physic.h`, `Terrain.h` | `terrainmesh`, `terrainMeshBake`, `terrainErosion` |
 | renderer | `Renderer.h` (passes, views, submission) | `culling`, `mesh`, `meshCommon`, `gbufferResolve`, `selection`, `debug`, `debugBuffers`, `StructuredCommandBuffer` |
 | lighting | `Renderer.h` (Lighting, AccelerationStructure, EmissiveTriangles, DLSS, atmosphere passes) | `pathtracer`, `raytracingCommon`, `openpbr`, `emissiveTriangles`, `sphericalharmonics`, `SHARCResolve`, `atmosphere`, `AtmosphericScattering`, `SkyAtmosphere`, `hazeMap`, `responsivity`, `albedoFallback` |
@@ -38,7 +38,7 @@ All paths under `SeeD/src/` (shaders in `Shaders/`, `.hlsl`/`.hlsli`).
   A finding in engine code that only the RC code calls is still in scope; one inside these files is not.
 - Third-party code: `Third\`, and NVIDIA's `SharcCommon.h`, `SharcGlsl.h`, `SharcTypes.h`, `HashGridCommon.h`.
 - Generated code: `ComponentMetaData.h`.
-- Tools that do not run per frame (`Calibration.h`, `ImageWriter.h`, `CpuProfile.h`, `AllocTrace.h`): check 2 only.
+- Tools that do not run per frame (`Calibration.h`, `ImageWriter.h`, `Profiling.h`): check 2 only.
 
 **Past decisions are not changed silently.** Read the memory index first. Several things look like candidates but were
 chosen on purpose: pass `On()` order = submission order, the 24 B packed vertex, `Transform::version` summed up the
@@ -52,7 +52,7 @@ Evidence decides what the report ranks first. Build Release (`profile_cpu` skill
 
 ### Allocations: `-allocTrace`
 
-`AllocTrace.h` records the call stack of every `operator new` in a window of frames and writes `allocTrace.csv`
+`AllocTrace` (Profiling.h) records the call stack of every `operator new` in a window of frames and writes `allocTrace.csv`
 at the repo root, one line per call site, most frequent first. The site is the first two SeeD frames, so a shared
 helper shows who called it (`StringFormat <- ECSWindow::Update`):
 

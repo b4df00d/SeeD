@@ -17,39 +17,46 @@
 // sRGB-encoded 0-1 values) so the display transform can be compared as well.
 // See Tools/Calibration/ for the Blender side and the scoring.
 //
-// Everything this needs is handed over by Project::Setup, so at run time it reads
-// no globals of its own: the entries already carry absolute paths, and Update()
-// takes the renderer rather than the Engine. That is what lets Engine hold one by
-// value, since this header is included before Engine.h.
+// An exclusive system: it clears the world and loads scenes, single threaded, before the
+// rest of the frame. The capture reads back the previous frame's image, once the GPU is
+// done with it (Renderer::WaitFrame). On() takes the capture list from the project, with
+// the paths resolved. The project knows nothing of this: Deploy leaves the header out,
+// and the [calibration] section is only data there. When every capture is written it
+// quits the engine; WinMain returns ExitCode.
 
-class Calibration
+class Calibration : public Systems::SystemBase
 {
 public:
-    // Parsed from the project file, then handed over with paths already resolved.
-    struct CaptureEntry
-    {
-        String name;
-        String scene;        // .seed, or .usd*/.gltf/.glb/.fbx to import
-        String output;       // .exr / .hdr / .dds / .png
-        bool directOnly = false;
-        uint warmupFrames = 120;
-        float cameraSpeed = 0.0f; // m per frame along world X during warmup: exercises motion vectors / temporal reuse
-    };
+    using CaptureEntry = Project::CaptureEntry;
+
+    Calibration(Engine& engine) : SystemBase(engine, Systems::SystemTypeId<Calibration>(), {}, Phase::exclusive) {}
 
     // Exit codes, read by run.ps1.
     static const int exitOk = 0;
     static const int exitAssetTimeout = 3;
     static const int exitCaptureFailed = 4;
+    static const int exitSceneNotAvailable = 5;
 
-    // Filled by Project::Setup before Engine::On().
+    // From the project, paths absolute (On).
     std::vector<CaptureEntry> captures;
     uint expectedWidth = 0;    // what the project asked the window for; a smaller
     uint expectedHeight = 0;   // client area silently invalidates the comparison
     String logPath;
     String timingsPath;        // per-pass GPU cost of every capture, read by timings.py
 
-    void On()
+    void On() override
     {
+        for (const CaptureEntry& c : project.captures)
+        {
+            CaptureEntry e = c;
+            e.scene = project.SceneAbs(c.scene);
+            e.output = project.SceneAbs(c.output);
+            captures.push_back(e);
+        }
+        expectedWidth = project.windowWidth;
+        expectedHeight = project.windowHeight;
+        logPath = project.SceneAbs(String("calibration.log"));
+        timingsPath = project.SceneAbs(String("gpuTimings.csv"));
         if (!Active()) return;
         // IOs rebinds stdout to its own console, so a parent process cannot read
         // it. The log file is how run.ps1 reports, and the record of what a
@@ -63,7 +70,7 @@ public:
     bool Finished() const { return Active() && state == State::Done; }
     int ExitCode() const { return exitCode; }
 
-    void Update(Renderer& renderer)
+    void Update(World*) override
     {
         if (!Active() || Finished()) return;
 
@@ -78,8 +85,7 @@ public:
 
         case State::Unload:
             // Clear() defers the entity release, so give it a couple of frames to
-            // drain before the next scene arrives. Running it here, after RUN()
-            // has joined, keeps it single threaded and outside the task graph.
+            // drain before the next scene arrives.
             if (framesInState == 1)
                 world.Clear();
             else if (framesInState > unloadFrames)
@@ -96,7 +102,21 @@ public:
             auto& entry = captures[entryIndex];
             Log("[calibration] '{}' loading {}{}", entry.name.c_str(), entry.scene.c_str(),
                 entry.directOnly ? " (direct only)" : "");
-            assetLibrary.LoadScene(entry.scene);
+            bool available = std::filesystem::exists((std::string)entry.scene);
+            if (available)
+            {
+                World::LoadResult loaded = assetLibrary.LoadScene(entry.scene);
+                available = !loaded.imported || loaded.root.IsValid(); // an import that read nothing
+            }
+            if (!available)
+            {
+                // nothing to render: skip it rather than write a black image; the run reports at the end
+                Log("[calibration] '{}' scene not available: {}", entry.name.c_str(), entry.scene.c_str());
+                exitCode = exitSceneNotAvailable;
+                entryIndex++;
+                Enter(State::Unload);
+                break;
+            }
             renderer.mainView.raytracingContext.rtParameters.directOnly = entry.directOnly;
             idleFrames = 0;
             Enter(State::WaitAssets);
@@ -198,6 +218,7 @@ private:
         exitCode = code;
         state = State::Done;
         Log("[calibration] done, exit code {}", code);
+        engine.Quit();
     }
 
     // What the renderer will actually light with, in world space. Worth recording
@@ -370,4 +391,3 @@ private:
         return true;
     }
 };
-Calibration calibration;

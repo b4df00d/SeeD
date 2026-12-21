@@ -56,7 +56,6 @@ public:
 		LPCWSTR windowName{};
 
         bool fullScreen;
-        bool usevSync;
 		bool windowResized;
 
         char dropFile[256] = "";

@@ -12,7 +12,7 @@
 //   accelLift  full throttle, then back to neutral (drag brake): ride height and pitch on and off power
 //
 // The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
-// far from the scene's origin, and removed after. The tests drive through Systems::Driver::autopilot,
+// far from the scene's origin, and removed after. The tests drive through RCBuggy::Driver::autopilot,
 // so they keep running with the editor hidden (F1); the chase camera is switched to follow for the
 // run, and the car goes back where it was.
 //
@@ -22,7 +22,7 @@
 // -rcBenchSetup=<file.rcsetup> and -rcBenchSet="tireGripRear=2,surfaceGrip=0.9"
 // (RCBuggy fields) are applied first, in that order.
 // -rcBenchPick="<car>;<car>": the Cars window's pick of each car prefab in turn, 60 frames
-// apart, then exits. For timing a spawn with CPU_PROFILE (CpuProfile.h).
+// apart, then exits. For timing a spawn with CPU_PROFILE (Profiling.h).
 
 namespace RCBench
 {
@@ -111,6 +111,8 @@ namespace RCBench
     static const char* wheelNames[4] = { "FL", "FR", "RL", "RR" };
 }
 
+namespace RCBuggy
+{
 class RCTestBench
 {
 public:
@@ -140,7 +142,7 @@ public:
 
     // ---------------------------------------------------------------------------------------------
     // Start: from the UI thread (it may add the FollowCamera component).
-    void Start(World::Entity car, const std::vector<RCBench::Test>& tests)
+    void Start(Engine& engine, World::Entity car, const std::vector<RCBench::Test>& tests)
     {
         if (running || tests.empty() || !car.IsValid())
             return;
@@ -151,20 +153,20 @@ public:
         phase = Phase::place;
         phaseTime = 0;
         this->car = car;
-        wasPlaying = engineState.playing;
-        engineState.playing = true;
+        wasPlaying = engine.Playing();
+        engine.Play(true);
         PhysicsGetWorldPose(car, startPosition, startRotation);
 
-        Systems::Player& player = world.GetSystem<Systems::Player>();
+        Systems::FlyCamera& fly = world.GetSystem<Systems::FlyCamera>();
         cameraTouched = false;
-        if (followCamera && player.camera.IsValid())
+        if (followCamera && fly.camera.IsValid())
         {
-            hadFollow = player.camera.Has<Components::FollowCamera>();
+            hadFollow = fly.camera.Has<Components::FollowCamera>();
             if (!hadFollow)
-                player.camera.Add(Components::FollowCamera::mask);
+                fly.camera.Add(Components::FollowCamera::mask);
             else
-                savedFollow = player.camera.Get<Components::FollowCamera>();
-            Components::FollowCamera& f = player.camera.Get<Components::FollowCamera>();
+                savedFollow = fly.camera.Get<Components::FollowCamera>();
+            Components::FollowCamera& f = fly.camera.Get<Components::FollowCamera>();
             f.mode = Components::FollowCamera::Mode::follow;
             if (commandLine.Get("rcBenchCam"))
             {
@@ -174,7 +176,7 @@ public:
             cameraTouched = true;
         }
 
-        Systems::Driver& driver = world.GetSystem<Systems::Driver>();
+        RCBuggy::Driver& driver = world.GetSystem<RCBuggy::Driver>();
         driver.vehicle = car;
         driver.autopilot = [this](World::Entity vehicle, float dt) { return Tick(vehicle, dt); };
         status = "starting";
@@ -183,26 +185,26 @@ public:
     void Stop() { if (running) stopRequested = true; }
 
     // From the UI thread, every frame: the clean-up that may change the world's structure.
-    void UpdateUI()
+    void UpdateUI(Engine& engine)
     {
         // -rcBenchCam="right,up,forward": the camera rides at that offset (metres, car yaw
         // frame) and only aims at the car (targetOnly) -- wheel close-ups for window captures.
         if (const char* cam = running ? commandLine.Get("rcBenchCam") : nullptr)
         {
-            Systems::Player& player = world.GetSystem<Systems::Player>();
-            if (player.camera.IsValid() && car.IsValid())
+            Systems::FlyCamera& fly = world.GetSystem<Systems::FlyCamera>();
+            if (fly.camera.IsValid() && car.IsValid())
             {
                 float3 o = float3(0.6f, 0.15f, 0.0f);
                 sscanf_s(cam, "%f,%f,%f", &o.x, &o.y, &o.z);
                 float4x4 m = ComputeWorldMatrix(car);
                 float3 fwd = normalize(float3((float)m[2].x, 0.0f, (float)m[2].z));
                 float3 right = float3((float)fwd.z, 0.0f, -(float)fwd.x);
-                auto& t = player.camera.Get<Components::Transform>();
+                auto& t = fly.camera.Get<Components::Transform>();
                 t.position = m[3].xyz + right * o.x + float3(0, o.y, 0) + fwd * o.z;
                 t.version++;
             }
         }
-        if (running && !engineState.playing)
+        if (running && !engine.Playing())
         {
             // play stopped under us: Tick no longer runs
             stopRequested = true;
@@ -211,18 +213,18 @@ public:
         if (!running && restorePending)
         {
             restorePending = false;
-            world.GetSystem<Systems::Driver>().autopilot = nullptr;
-            Systems::Player& player = world.GetSystem<Systems::Player>();
-            if (cameraTouched && player.camera.IsValid())
+            world.GetSystem<RCBuggy::Driver>().autopilot = nullptr;
+            Systems::FlyCamera& fly = world.GetSystem<Systems::FlyCamera>();
+            if (cameraTouched && fly.camera.IsValid())
             {
-                if (hadFollow && player.camera.Has<Components::FollowCamera>())
-                    player.camera.Get<Components::FollowCamera>() = savedFollow;
-                else if (!hadFollow && player.camera.Has<Components::FollowCamera>())
-                    player.camera.Remove(Components::FollowCamera::mask);
+                if (hadFollow && fly.camera.Has<Components::FollowCamera>())
+                    fly.camera.Get<Components::FollowCamera>() = savedFollow;
+                else if (!hadFollow && fly.camera.Has<Components::FollowCamera>())
+                    fly.camera.Remove(Components::FollowCamera::mask);
             }
             cameraTouched = false;
             if (!wasPlaying)
-                engineState.playing = false;
+                engine.Play(false);
             if (batch)
             {
                 WriteBatch();
@@ -233,7 +235,7 @@ public:
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Systems::Driver::autopilot, parallel phase: inputs, teleports and body velocities only.
+    // RCBuggy::Driver::autopilot, parallel phase: inputs, teleports and body velocities only.
     bool Tick(World::Entity vehicle, float dt)
     {
         if (!running)
@@ -243,7 +245,7 @@ public:
             Finish("the driven car changed");
             return false;
         }
-        RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car);
+        RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car);
         JPH::BodyInterface& bi = world.GetSystem<Physics>().physicsSystem.GetBodyInterface();
         if (stopRequested)
         {
@@ -329,7 +331,7 @@ public:
     }
 
     // ---------------------------------------------------------------------------------------------
-    static std::string SetupSummary(const Components::RCBuggy& s, const RCBuggySim::Params& P)
+    static std::string SetupSummary(const Components::RCBuggy& s, const RCBuggy::Params& P)
     {
         return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A punch {:.2f} s slipper {:.2f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | width F {:.0f} R {:.0f} mm | peak {:.1f} deg (F {:.1f} R {:.1f}) / {:.2f} | wing {:.0f} | {:.3f} kg",
             s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.escPunch, s.slipperTorque, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
@@ -449,7 +451,7 @@ private:
         {
             PhysicsSetWorldPose(car, startPosition, startRotation);
             world.GetSystem<Physics>().StopBody(car);
-            if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
+            if (RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car))
                 rt->resetRequested = true;
         }
         RemoveBody(bi, padBody);
@@ -459,7 +461,7 @@ private:
         restorePending = true;
     }
 
-    RCBench::Sample Measure(const RCBuggySim::Runtime& rt, JPH::BodyInterface& bi) const
+    RCBench::Sample Measure(const RCBuggy::Runtime& rt, JPH::BodyInterface& bi) const
     {
         RCBench::Sample s = {};
         JPH::Vec3 v = bi.GetLinearVelocity(rt.body), w = bi.GetAngularVelocity(rt.body);
@@ -482,7 +484,7 @@ private:
         s.probes = rt.probesTouching; s.probeDepth = rt.probeDeepest * 1000.0f; s.colliders = rt.chassisColliders.load(std::memory_order_relaxed);
         for (int i = 0; i < 4; i++)
         {
-            const RCBuggySim::Corner& c = rt.corner[i];
+            const RCBuggy::Corner& c = rt.corner[i];
             s.air &= !c.hasGround;
             s.load[i] = c.load; s.kappa[i] = c.slipRatio; s.alpha[i] = c.slipAngle * 57.2958f;
             s.force[i] = sqrtf(c.fx * c.fx + c.fy * c.fy); s.mu[i] = c.mu;
@@ -872,7 +874,7 @@ public:
         const char* spec = commandLine.Get("rcBench");
         if (!spec || rcTestBench.batch || rcTestBench.running) return;
         if (++batchFrames < 60) return;      // let the scene and its bodies come up
-        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        World::Entity car = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
         if (!car.IsValid()) { IOs::Log("RC bench: no car"); TerminateProcess(GetCurrentProcess(), 1); }
         if (const char* file = commandLine.Get("rcBenchSetup")) { String rep; RCSetupFile::Load(car, String(file), rep); }
         if (commandLine.Get("rcBenchDump")) DumpVisual(car, "before");
@@ -899,7 +901,7 @@ public:
         }
         if (const char* out = commandLine.Get("rcBenchOut")) rcTestBench.batchOut = out;
         rcTestBench.batch = true;
-        rcTestBench.Start(car, tests);
+        rcTestBench.Start(*engine, car, tests);
         if (commandLine.Get("rcBenchHideEditor")) editorState.show = false;    // a clean 3D view, for window captures
     }
 
@@ -932,7 +934,7 @@ public:
         if (visual2Frames >= 0 && visual2Frames-- == 0 && dumpCar.IsValid())
             if (const char* file = commandLine.Get("rcBenchVisual2")) { if (commandLine.Get("rcBenchDump")) DumpVisual(dumpCar, "before2"); String rep; RCBuggyVisual::Load(dumpCar, String(file), rep); dump2Frames = 120; }
         if (dump2Frames >= 0 && dump2Frames-- == 0 && commandLine.Get("rcBenchDump") && dumpCar.IsValid()) DumpVisual(dumpCar, "after2");
-        rcTestBench.UpdateUI();
+        rcTestBench.UpdateUI(*engine);
     }
 
     void Update() override final
@@ -944,7 +946,7 @@ public:
             return;
         }
         RCTestBench& b = rcTestBench;
-        World::Entity car = world.GetSystem<Systems::Driver>().FindVehicle(&world);
+        World::Entity car = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
         if (!car.IsValid())
         {
             ImGui::TextDisabled("No RC buggy in the scene.");
@@ -952,7 +954,7 @@ public:
             return;
         }
         ImGui::Text("%s", car.Has<Components::Name>() ? car.Get<Components::Name>().name : "RC buggy");
-        if (RCBuggySim::Runtime* rt = world.GetSystem<RCBuggySim::Manager>().Find(car))
+        if (RCBuggy::Runtime* rt = world.GetSystem<RCBuggy::Manager>().Find(car))
             ImGui::TextDisabled("%s", RCTestBench::SetupSummary(car.Get<Components::RCBuggy>(), rt->P).c_str());
 
         ImGui::BeginDisabled(b.running);
@@ -970,7 +972,7 @@ public:
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 if (ImGui::Button(RCBench::kindNames[k], ImVec2(80, 0)))
-                    b.Start(car, { t });
+                    b.Start(*engine, car, { t });
                 ImGui::TableSetColumnIndex(1);
                 ImGui::SetNextItemWidth(70);
                 if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::jump && k != (uint)RCBench::Kind::accelLift)
@@ -990,7 +992,7 @@ public:
         if (ImGui::Button("Run all"))
         {
             std::vector<RCBench::Test> all(std::begin(b.edit), std::end(b.edit));
-            b.Start(car, all);
+            b.Start(*engine, car, all);
         }
         ImGui::SameLine();
         if (ImGui::Button("Defaults"))
@@ -1093,5 +1095,6 @@ public:
     }
 };
 RCTestBenchWindow rcTestBenchWindow;
+}
 
-void RCTestBenchOpen() { rcTestBenchWindow.Open(); }
+void RCTestBenchOpen() { RCBuggy::rcTestBenchWindow.Open(); }
