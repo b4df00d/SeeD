@@ -80,6 +80,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     Engine engine;
     // the engine's. Physics first: the systems that hook into it come after.
     Physics physics(engine);
+    project.SetupPhysics(physics);
     Systems::PhysicsStep physicsStep(engine);
     Systems::FlyCamera flyCamera(engine, {});
     project.SetupCamera(flyCamera);

@@ -289,9 +289,12 @@ struct Physics : Systems::SystemBase
     bool drawShapes = false;
     bool drawConstraints = false;
 
+    // Jolt sub-steps per 60 Hz frame, 1..maxSubSteps (the project's physicsSubSteps): fewer for a slower CPU
+    int subSteps = maxSubSteps;
+
     static constexpr float fixedDeltaSeconds = 1.0f / 60.0f;
     static constexpr float maxAccumulatedSeconds = 0.25f;   // a hitch must not turn into a step spiral
-    static constexpr int   collisionSteps = 10;
+    static constexpr int   maxSubSteps = 10;
     static constexpr JPH::uint maxBodies = 65536;
     static constexpr JPH::uint numBodyMutexes = 0;          // 0 = let Jolt pick
     static constexpr JPH::uint maxBodyPairs = 65536;
@@ -605,17 +608,17 @@ struct Physics : Systems::SystemBase
         // A hitch (shader compile, loading) used to arrive as one huge step: 10 sub-steps of 27 ms
         // for a 0.27 s frame, which stiff things -- an RC buggy's suspension and tires, step
         // listeners in general -- cannot survive. Clamp the frame, and keep the sub-step at or
-        // below what 10 steps give at 60 fps (1/600 s) by adding steps when the frame is long.
+        // below what subSteps give at 60 fps by adding steps when the frame is long.
         float stepSeconds = engineTime.deltaSeconds;
         if (stepSeconds > 0.05f)
             stepSeconds = 0.05f;
-        int steps = (int)ceilf(stepSeconds * 600.0f);
-        if (steps < collisionSteps)
-            steps = collisionSteps;
+        int steps = (int)ceilf(stepSeconds * 60.0f * subSteps);
+        if (steps < subSteps)
+            steps = subSteps;
         physicsSystem.Update(stepSeconds, steps, tempAllocator, jobSystem);
         while (accumulator >= fixedDeltaSeconds)
         {
-            //physicsSystem.Update(fixedDeltaSeconds, collisionSteps, tempAllocator, jobSystem);
+            //physicsSystem.Update(fixedDeltaSeconds, subSteps, tempAllocator, jobSystem);
             accumulator -= fixedDeltaSeconds;
         }
 

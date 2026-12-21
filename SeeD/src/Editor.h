@@ -1112,6 +1112,8 @@ public:
             ImGui::SetItemTooltip("Reload shaders from disk when they change.");
             ImGui::Checkbox("enableStructuredCommandBuffersReadback", &options.enableStructuredCommandBuffersReadback);
             ImGui::SetItemTooltip("Read back structured command buffers from the GPU for inspection.");
+            ImGui::SliderInt("physicsSubSteps", &world.GetSystem<Physics>().subSteps, 1, Physics::maxSubSteps);
+            ImGui::SetItemTooltip("Jolt sub-steps per 60 Hz frame (saved in the project). Fewer for a slower CPU;\nstiff things (an RC car's suspension and tires) get less stable as it goes down.");
             ImGui::Checkbox("drawPhysicsShapes", &world.GetSystem<Physics>().drawShapes);
             ImGui::SetItemTooltip("Wireframe every physics collider, coloured by motion type (static / kinematic / dynamic).\nThe SELECTED entity's collider is drawn even when this is off -- except an RC car's,\nwhich shows its suspension geometry instead (the RC Setup views' lines).");
             ImGui::Checkbox("drawPhysicsConstraints", &world.GetSystem<Physics>().drawConstraints);

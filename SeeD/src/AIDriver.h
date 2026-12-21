@@ -17,6 +17,9 @@
 //             at `max brake` (half that at full lock) so braking never takes the rear's grip. While steering,
 //             throttle rises over up to `throttle ramp` seconds (at full lock; none straight), it
 //             drops (lift off, brake) at once.
+//             Traction control: while a driven wheel on the ground spins past `traction slip` x the tire's
+//             peak slip ratio under throttle, the throttle is capped lower and lower; the cap comes back
+//             up once they grip.
 //             Whoops (TrackGen::jumpWhoops) cap the speed over their footprint: taken fast they throw the car.
 //   jumps:    from `jump approach time` x speed (at least `jump approach` metres) before a jump, pursue the jump's own axis instead of the
 //             centerline, over its footprint too, and hold the wheels straight while airborne: a jump
@@ -47,7 +50,7 @@ public:
 
     // tuning, shown in the panel while the AI drives
     float maxSpeed = 12.0f;         // m/s
-    float lateralGrip = 2.0f;       // g, cornering
+    float lateralGrip = 1.66f;      // g, cornering
     float brakeDecel = 1.3f;        // g, planned slowing down (mostly coasting)
     float fullLockRadius = 3.0f;    // m, turning radius at full steering: the steering gain (steering = curvature x this)
     float lookaheadTime = 0.42f;    // s of travel
@@ -63,10 +66,11 @@ public:
     float jumpApproachTime = 0.65f;  // s of travel before a jump where the car lines up on its axis
     float jumpHeading = 1.0f;       // steering per radian between the car's heading and a jump's axis
     float throttleRamp = 0.3f;      // s from 0 to full throttle at full lock, scaled down with the steering
+    float tractionSlip = 1.5f;      // x the tire's peak slip ratio: a driven wheel spinning past it cuts the throttle
 
     // `slow`: the value at blend 0 of -aiAdapt (the 28.8 s lap setup of the 2026-12-19 tuning)
     struct Setting { const char* name; float* value; float min, max; const char* format; float slow; };
-    static constexpr int settingCount = 17;
+    static constexpr int settingCount = 18;
     Setting settings[settingCount] = {
         { "max speed", &maxSpeed, 1.0f, 30.0f, "%.1f m/s", 12.0f },
         { "cornering grip", &lateralGrip, 0.1f, 3.0f, "%.2f g", 1.6f },
@@ -85,6 +89,7 @@ public:
         { "max brake", &maxBrake, 0.0f, 1.0f, "%.2f", 0.6f },
         { "coast margin", &coastMargin, 0.0f, 5.0f, "%.1f m/s", 1.0f },
         { "throttle ramp", &throttleRamp, 0.0f, 1.0f, "%.2f s", 0.2f },
+        { "traction slip", &tractionSlip, 0.5f, 10.0f, "%.2f x peak", 1.5f },
     };
 
     bool driving = false;
@@ -239,20 +244,23 @@ private:
         crashes++;
     }
 
-    // A rigid contact on the tires or the tub, as the collision code counted them last frame: walls,
+    // A rigid contact on the tires or the body (tub, shell, wing), as the collision code counted them last frame: walls,
     // another car, the car on its side. Floor contacts (the tire model's ground, the tub bottoming
     // out on a landing) are not in it.
     // Penetrating, or speculative within `wallGap`: Jolt often stops a hit before the shapes overlap.
     // The counts are for every car together: one car on track for now.
     static constexpr float wallGap = 0.002f;    // m
-    // nullptr, or what touched: "tire", "tire (near)", "tub", "tub (near)"
+    // nullptr, or what touched: "tire", "tub", "shell", "wing", each maybe "(near)"
     static const char* TouchesWall()
     {
         const RCBuggy::CollisionDebug& d = RCBuggy::collisionDebug;
-        if (d.lastWallTouching[RCBuggy::partTire] > 0) return "tire";
-        if (d.lastWallTouching[RCBuggy::partTub] > 0) return "tub";
-        if (d.lastWallGap[RCBuggy::partTire] < wallGap) return "tire (near)";
-        if (d.lastWallGap[RCBuggy::partTub] < wallGap) return "tub (near)";
+        const int parts[4] = { RCBuggy::partTire, RCBuggy::partTub, RCBuggy::partShell, RCBuggy::partWing };
+        const char* touchNames[4] = { "tire", "tub", "shell", "wing" };
+        const char* nearNames[4] = { "tire (near)", "tub (near)", "shell (near)", "wing (near)" };
+        for (int i = 0; i < 4; i++)
+            if (d.lastWallTouching[parts[i]] > 0) return touchNames[i];
+        for (int i = 0; i < 4; i++)
+            if (d.lastWallGap[parts[i]] < wallGap) return nearNames[i];
         return nullptr;
     }
 
@@ -267,6 +275,8 @@ private:
     std::vector<float> profile;     // target speed per centerline sample
     float stuckTime = 0.0f;
     float smoothDemand = 0.0f;      // the throttle demand after the smoothing filter
+    float tractionCap = 1.0f;       // traction control's throttle ceiling
+    float lowestCap = 1.0f;         // its lowest since the last -aiDrive report
     uint resets = 0;
     const char* resetWhy = "";
     float arc = 0.0f, resetAt = 0.0f;     // metres along the centerline from sample 0
@@ -351,7 +361,8 @@ private:
         if ((int)elapsed / 5 != lastReport)
         {
             lastReport = (int)elapsed / 5;
-            Log("AI driver: {:.0f} s {} speed {:.1f} / {:.1f} m/s offset {:+.2f} m at {:.1f} m", elapsed, status, speed, targetSpeed, offset, arc);
+            Log("AI driver: {:.0f} s {} speed {:.1f} / {:.1f} m/s offset {:+.2f} m at {:.1f} m, traction cap down to {:.2f}", elapsed, status, speed, targetSpeed, offset, arc, lowestCap);
+            lowestCap = 1.0f;
         }
         if (*seconds != 0 && elapsed > atof(seconds))
         {
@@ -372,6 +383,20 @@ private:
     {
         driving = false;
         driver.autopilot = nullptr;
+    }
+
+    // The throttle ceiling: down while a driven wheel on the ground spins past tractionSlip x the
+    // tire's peak slip ratio under throttle, back up while they grip.
+    float TractionControl(const RCBuggy::Runtime& rt, float dt)
+    {
+        const float cutRate = 4.0f, recoverRate = 2.0f, floor = 0.2f;     // per second, per second, lowest cap
+        float limit = tractionSlip * (float)rt.P.tirePeakSlipRatio;
+        bool spinning = false;
+        for (int i = rt.P.fourWD ? 0 : 2; i < 4; i++)
+            spinning |= rt.corner[i].contact && rt.corner[i].slipRatio > limit;
+        tractionCap = spinning && throttle > 0.0f ? std::max(floor, tractionCap - cutRate * dt) : std::min(1.0f, tractionCap + recoverRate * dt);
+        lowestCap = std::min(lowestCap, tractionCap);
+        return tractionCap;
     }
 
     // RCBuggy::Driver::autopilot, parallel phase: reads the car and the track, writes the inputs.
@@ -480,6 +505,7 @@ private:
         float ramp = throttleRamp * fabsf(steering);
         float rise = ramp > 0.0f ? dt / ramp : 2.0f;
         throttle = std::min(smoothDemand, std::max(throttle, 0.0f) + rise);
+        throttle = std::min(throttle, TractionControl(*rt, dt));
 
         status = "driving";
         RCBuggy::Driver::SetInput(vehicle, throttle, steering);
@@ -502,6 +528,7 @@ private:
     {
         status = why;
         throttle = steering = smoothDemand = 0.0f;
+        tractionCap = 1.0f;
         RCBuggy::Driver::SetInput(vehicle, 0.0f, 0.0f);
         return true;
     }
@@ -720,7 +747,7 @@ public:
         bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
         ImGui::TextColored(GameStyle::gold, "AI driving (I to stop): %s", ai.status);
         ImGui::Text("speed %5.1f / %5.1f m/s   offset %+5.2f m", ai.speed, ai.targetSpeed, ai.offset);
-        ImGui::Text("throttle %+5.2f   steering %+5.2f", ai.throttle, ai.steering);
+        ImGui::Text("throttle %+5.2f   steering %+5.2f   traction cap %.2f", ai.throttle, ai.steering, ai.tractionCap);
         if (ImGui::Checkbox("adaptive (slow -> fast)", &ai.adaptive) && !ai.adaptive && ai.adaptStarted)
             ai.StopAdapt();
         if (ai.adaptive)

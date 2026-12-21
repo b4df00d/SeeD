@@ -10,6 +10,8 @@
 //   brakeTurn  holds a speed, then brakes and steers together: does it spin
 //   jump       a kicker ramp, a throttle setting in the air: pitch in flight and at landing
 //   accelLift  full throttle, then back to neutral (drag brake): ride height and pitch on and off power
+//   drop       released above the pad, pitched, rolling forward, no input: what the landing gives back
+//              (rebound) and any roll / yaw / sideways speed, which a straight drop must not get
 //
 // The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
 // far from the scene's origin, and removed after. The tests drive through RCBuggy::Driver::autopilot,
@@ -26,8 +28,8 @@
 
 namespace RCBench
 {
-    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, count };
-    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit" };
+    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, count };
+    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop" };
 
     // speed: km/h. a, b: per kind, see Defaults.
     struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0; };
@@ -44,6 +46,7 @@ namespace RCBench
         case Kind::accelLift: return { k, 0.0f, 1.0f, 2.0f };    // a: throttle, b: seconds of it, then 4 s at neutral
         case Kind::stepSteer: return { k, 35.0f, 0.6f, 1.5f };   // speed held; a: steering snapped in (servo speed), b: seconds held
         case Kind::powerExit: return { k, 25.0f, 0.7f, 1.0f };   // speed held; a: steering, 1 s to settle in the corner, then b: throttle for 1.5 s
+        case Kind::drop:      return { k, 0.0f, 0.3f, 0.0f };    // speed: forward at release; a: height m; b: pitch deg, + = nose down
         default:              return { k };
         }
     }
@@ -59,6 +62,7 @@ namespace RCBench
         case Kind::accelLift: return std::format("accelLift thr {:.2f} for {:.1f} s, then neutral", t.a, t.b);
         case Kind::stepSteer: return std::format("stepSteer {:.0f} km/h steer {:+.2f} held {:.1f} s", t.speed, t.a, t.b);
         case Kind::powerExit: return std::format("powerExit {:.0f} km/h steer {:+.2f} then thr {:.2f}", t.speed, t.a, t.b);
+        case Kind::drop:      return std::format("drop {:.2f} m pitch {:+.0f} deg at {:.0f} km/h", t.a, t.b, t.speed);
         default:              return "?";
         }
     }
@@ -295,6 +299,13 @@ public:
                     right.SetY(0);
                     bi.SetLinearVelocity(rt->body, right.NormalizedOr(JPH::Vec3::sAxisX()) * (test.speed / 3.6f));
                     bi.ActivateBody(rt->body);
+                }
+                if (test.kind == RCBench::Kind::drop)
+                {
+                    JPH::Quat pitch = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), test.b / 57.2958f);
+                    JPH::Quat rot = bi.GetRotation(rt->body) * pitch;
+                    bi.SetPositionAndRotation(rt->body, bi.GetPosition(rt->body) + JPH::RVec3(0, test.a, 0), rot, JPH::EActivation::Activate);
+                    bi.SetLinearAndAngularVelocity(rt->body, rot * JPH::Vec3::sAxisZ() * (test.speed / 3.6f), JPH::Vec3::sZero());
                 }
                 status = std::format("{}/{} {}: driving", current + 1, queue.size(), result.name);
             }
@@ -554,6 +565,8 @@ private:
             thr = landedAt >= 0 ? 0.0f : (airborne ? t.a : 1.0f);
             return (landedAt >= 0 && time - landedAt > 1.2) || time > 6.0;
         }
+        case RCBench::Kind::drop:
+            return time >= 2.5;
         case RCBench::Kind::accelLift:
             thr = time < t.b ? t.a : 0.0f;
             return time >= t.b + 4.0 || (time > t.b + 0.3 && fabsf(s.fwd) < 0.05f);
@@ -722,6 +735,34 @@ private:
             add("takeoff_kmh", take); add("airTime_s", air); add("pitchMin_deg", pMin); add("pitchMax_deg", pMax);
             add("pitchAtLanding_deg", pLand); add("maxPitchRate_dps", prMax);
             r.outcome = phaseJ == 0 ? "never took off" : (upAfter < 0.3f ? "flipped" : "landed upright");
+            break;
+        }
+        case Kind::drop:
+        {
+            // from the first frame a tire or the chassis is on the pad
+            size_t first = 0;
+            float restY = tr.back().py;
+            for (size_t i = 1; i < tr.size() && !first; i++)
+                if (!tr[i].air || tr[i].vy > tr[i - 1].vy + 0.5f) first = i;
+            if (!first) { r.outcome = "never landed"; break; }
+            float rebound = 0, upSpeed = 0, pitchRate = 0, roll = 0, yawRate = 0, lat = 0, accel = 0;
+            for (size_t i = first; i < tr.size(); i++)
+            {
+                const Sample& s = tr[i];
+                rebound = std::max(rebound, s.py - restY);
+                upSpeed = std::max(upSpeed, s.vy);
+                pitchRate = std::max(pitchRate, fabsf(s.pitchRate));
+                roll = std::max(roll, fabsf(s.roll));
+                yawRate = std::max(yawRate, fabsf(s.yawRate));
+                lat = std::max(lat, fabsf(s.lat));
+                float dt = s.t - tr[i - 1].t;
+                if (dt > 1e-4f) accel = std::max(accel, fabsf(s.vy - tr[i - 1].vy) / dt / g);
+            }
+            add("impactSpeed_ms", -tr[first - 1].vy); add("rebound_mm", rebound * 1000.0f); add("maxUpSpeed_ms", upSpeed);
+            add("peakVertAccel_g", accel); add("maxPitchRate_dps", pitchRate);
+            add("maxRoll_deg", roll); add("maxYawRate_dps", yawRate); add("maxLateral_ms", lat);
+            add("endSpeed_kmh", tr.back().fwd * 3.6f);
+            r.outcome = tr.back().upY < 0.3f ? "flipped" : (roll > 2.0f || yawRate > 20.0f || lat > 0.1f ? "kicked sideways" : "landed straight");
             break;
         }
         case Kind::accelLift:
@@ -963,8 +1004,8 @@ public:
         ImGui::Checkbox("put the car back after", &b.returnCar);
         if (ImGui::BeginTable("tests", 5, ImGuiTableFlags_SizingFixedFit))
         {
-            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle", "steer", "steer" };
-            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds", "hold s", "throttle" };
+            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle", "steer", "steer", "height m" };
+            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds", "hold s", "throttle", "pitch deg" };
             for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
             {
                 RCBench::Test& t = b.edit[k];

@@ -25,6 +25,7 @@ public:
 
     bool shaderStatsCsv = false;
     bool playerSystem = true;
+    int physicsSubSteps = Physics::maxSubSteps;
 
     // saved camera (fed to Systems::FlyCamera on load, SetupCamera). rotation is a quaternion (xyzw).
     bool hasCamera = false;
@@ -226,6 +227,9 @@ public:
 
         f << "shaderStatsCsv " << (shaderStats.writeCsv ? 1 : 0) << "\n";
         f << "playerSystem " << (playerSystem ? 1 : 0) << "\n";
+        if (world.HasSystem<Physics>())
+            physicsSubSteps = world.GetSystem<Physics>().subSteps;
+        f << "physicsSubSteps " << physicsSubSteps << "\n";
         for (Systems::SystemBase* system : world.systems)
             system->OnProjectSave();
         for (const auto& kv : values)
@@ -270,6 +274,14 @@ public:
         fly.position = float3(cameraPos[0], cameraPos[1], cameraPos[2]);
         fly.rotation = quaternion(cameraRot[0], cameraRot[1], cameraRot[2], cameraRot[3]);
         fly.enabled = playerSystem;
+    }
+
+    void SetupPhysics(Physics& physics)
+    {
+        int steps = physicsSubSteps;
+        if (const char* value = commandLine.Get("physicsSubSteps"))
+            steps = atoi(value);
+        physics.subSteps = std::clamp(steps, 1, Physics::maxSubSteps);
     }
 
     void Setup()
@@ -361,6 +373,7 @@ private:
                 else if (key == "dlssdPreset") renderSettings.dlssdPreset = (NVSDK_NGX_RayReconstruction_Hint_Render_Preset)std::stoi(val);
                 else if (key == "shaderStatsCsv") shaderStatsCsv = std::stoi(val) != 0;
                 else if (key == "playerSystem") playerSystem = std::stoi(val) != 0;
+                else if (key == "physicsSubSteps") physicsSubSteps = std::stoi(val);
                 else if (key == "controller")
                 {
                     std::istringstream ss(val);

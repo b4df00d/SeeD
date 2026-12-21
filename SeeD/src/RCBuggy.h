@@ -166,8 +166,8 @@ namespace Components
         float3 rearShockBottom;
         float3 driveshaftInner;             // gearbox / diff output, right side (front ones mirrored to +Z in 4WD)
 
-        // Chassis collider layout (RC Setup > Collision editor), model frame, metres. The tub itself
-        // is the CollisionShape box. 0 = auto: the skids are derived from the tub and its rounding
+        // Chassis collider layout (RC Setup > Collision editor), model frame, metres. The tub (the
+        // metal chassis) is the CollisionShape box. 0 = auto: the skids are derived from the tub and its rounding
         // is at least 15 mm (RCBuggy::ResolveColliderLayout); the editor's first edit writes
         // everything out and sets 1, from then on exactly these values are used.
         uint   colliderAuthored = 0;
@@ -179,6 +179,13 @@ namespace Components
         float  skidHalfWidthRear = 0.0f;
         float  skidYRear = 0.0f;
         float  skidZRear = 0.0f;
+        // The flexible parts, optional: a zero half extent = none (RC Setup > Collision, "add shell" / "add wing").
+        float3 shellHalfExtent = float3(0.0f);  // body shell box
+        float3 shellCenter = float3(0.0f);
+        float  shellRounding = 0.0f;
+        float3 wingHalfExtent = float3(0.0f);   // rear wing box
+        float3 wingCenter = float3(0.0f);
+        float  wingRounding = 0.0f;
 
         // Distance constraints between hardpoints (RC Setup > Front / Rear, constraints mode), held in
         // the shown pose whenever a hardpoint of that end is edited. One per element: x, y the two
@@ -263,13 +270,17 @@ namespace RCBuggy
     //         the wheels side collisions (walls, other cars) and something to land on when the car
     //         is on its side or upside down. Their contacts with GROUND UNDER THE TIRE are
     //         rejected (RCBuggyValidateContact) -- that is the tire model's job, via its cast.
-    // Skids and tires get a negligible density so the body's mass and inertia stay the box's.
+    //   7, 8  the body shell and the wing, rounded boxes, each only when placed: softer, bouncier
+    //         contacts than the metal tub (CollisionDebug::friction / restitution).
+    // Everything but the tub gets a negligible density so the body's mass and inertia stay the box's.
     static constexpr JPH::uint32 chassisCompoundTag = 0x52434348;          // 'RCCH', compound user data of sub-shape 0
     static constexpr JPH::uint64 wheelShapeTag = 0x5243570000000000ull;    // leaf user data of the tires, | corner index
     static constexpr JPH::uint64 tubShapeTag = 0x5243540000000000ull;      // leaf user data of the tub box
     static constexpr JPH::uint64 skidShapeTag = 0x5243530000000000ull;     // leaf user data of the skids, | end
+    static constexpr JPH::uint64 shellShapeTag = 0x5243420000000000ull;    // leaf user data of the body shell box
+    static constexpr JPH::uint64 wingShapeTag = 0x5243410000000000ull;     // leaf user data of the wing box
     static constexpr JPH::uint chassisFirstWheel = 3;
-    static constexpr JPH::uint chassisSubShapes = 7;
+    static constexpr JPH::uint chassisSubShapes = 7;                       // at least: shell and wing follow when placed
     // A contact whose normal is within ~65 deg of the chassis' up is ground for a tire, steeper is a
     // wall. Shared by the tire cast and the contact filter so the two hand over exactly.
     static constexpr float groundMinUp = 0.42f;
@@ -280,10 +291,17 @@ namespace RCBuggy
     // filter saw: per collider part, contacts kept / dropped and the deepest kept penetration --
     // both for the last frame and as a peak since the last reset, so a throw can be read after
     // the fact. Global, not per car: it is a debugging aid.
-    enum ColliderPart { partTub, partSkid, partTire, partCount };
+    enum ColliderPart { partTub, partSkid, partTire, partShell, partWing, partCount };
+    // a chassis compound leaf's part from its user data, -1 = not one
+    static int PartOfShape(JPH::uint64 userData)
+    {
+        JPH::uint64 kind = userData & ~JPH::uint64(0xFF);
+        return kind == tubShapeTag ? partTub : kind == skidShapeTag ? partSkid : kind == wheelShapeTag ? partTire
+             : kind == shellShapeTag ? partShell : kind == wingShapeTag ? partWing : -1;
+    }
     struct CollisionDebug
     {
-        std::atomic<bool> enabled[partCount] = { true, true, true };
+        std::atomic<bool> enabled[partCount] = { true, true, true, true, true };
         std::atomic<bool> tireGroundFilter = true;      // drop tire contacts whose normal is "ground"
         std::atomic<bool> tireHeightFilter = true;      // drop tire contacts below -0.5 r
         std::atomic<bool> edgeRemoval = true;           // Jolt enhanced internal edge removal
@@ -294,24 +312,27 @@ namespace RCBuggy
         std::atomic<float> gateHoldTime = 0.25f;        // s, stays on this long after the condition clears
         // shape parameters: need a collider rebuild (button)
         float tireRadiusScale = 0.88f;
-        // live: friction of the skid / tub contacts (< 0 = the bodies' combined friction)
-        std::atomic<float> skidFriction = 0.05f;
-        std::atomic<float> tubFriction = -1.0f;
+        // live: friction and restitution of each part's contacts, whatever it touches
+        // (RCBuggyContactSettings). Tub and skids are stiff aluminium and plastic; the tire
+        // cylinders only take walls, other cars and the car on its side -- the tire model has the
+        // ground; the shell and the wing flex, soaking up part of a hit and giving some back.
+        std::atomic<float> friction[partCount] = { 0.1f, 0.1f, 0.8f, 0.33f, 0.33f };
+        std::atomic<float> restitution[partCount] = { 0.1f, 0.1f, 0.1f, 0.5f, 0.5f };
 
         // Written by the workers during the step. Counts are summed over every collision step of the
-        // frame (Physics::Step runs ~10 at 60 fps) and include SPECULATIVE contacts: Jolt reports any
+        // frame (Physics::subSteps at 60 fps) and include SPECULATIVE contacts: Jolt reports any
         // shape pair closer than PhysicsSettings::mSpeculativeContactDistance (20 mm), touching or not.
         std::atomic<JPH::uint> kept[partCount] = {}, dropped[partCount] = {}, touching[partCount] = {};
         std::atomic<JPH::uint> deepest[partCount] = {};          // float bits, positive floats order like uints
         static constexpr JPH::uint noGap = 0x7F800000;          // +inf
-        std::atomic<JPH::uint> nearest[partCount] = { noGap, noGap, noGap };  // smallest gap of a kept speculative contact
+        std::atomic<JPH::uint> nearest[partCount] = { noGap, noGap, noGap, noGap, noGap };  // smallest gap of a kept speculative contact
         // last frame / peak, written by Manager::Sync
         JPH::uint lastKept[partCount] = {}, lastDropped[partCount] = {}, lastTouching[partCount] = {};
         float lastDeepest[partCount] = {}, peakDeepest[partCount] = {};
         float lastGap[partCount] = {};                          // +inf = no speculative contact
         // the same, floor contacts left out (Record)
         std::atomic<JPH::uint> wallTouching[partCount] = {};
-        std::atomic<JPH::uint> wallNearest[partCount] = { noGap, noGap, noGap };
+        std::atomic<JPH::uint> wallNearest[partCount] = { noGap, noGap, noGap, noGap, noGap };
         JPH::uint lastWallTouching[partCount] = {};
         float lastWallGap[partCount] = {};
 
@@ -398,9 +419,11 @@ namespace RCBuggy
     // step): a skid hanging at or below the tub flat meets the step edge ~50 mm before the front
     // tire can climb it, with a normal ~55 deg off vertical -- a wall: 41 -> 3 km/h in one frame, or
     // a launch. 5 mm above it never touches the step, yet still lands first when pitched > ~16 deg.
+    // Shell and wing: optional rounded boxes (present = false until placed), with no auto layout.
+    enum ColliderBox { boxTub, boxShell, boxWing, boxCount };
     struct ColliderLayout
     {
-        float half[3] = {}, center[3] = {}, rounding = 0;
+        struct Box { float half[3] = {}, center[3] = {}, rounding = 0; bool present = false; } box[boxCount];
         struct Skid { float radius = 0, halfWidth = 0, y = 0, z = 0; } skid[2];     // 0 front, 1 rear
         bool authored = false;
     };
@@ -414,21 +437,45 @@ namespace RCBuggy
         return 0.5f * smallest;     // Jolt's limit for a box's convex radius
     }
 
+    static ColliderLayout::Box ReadBox(const float3& half, const float3& center, float rounding)
+    {
+        ColliderLayout::Box b;
+        store(half, b.half);
+        store(center, b.center);
+        for (int a = 0; a < 3; a++)
+            if (!isfinite(b.half[a]) || b.half[a] < minColliderSize || !isfinite(b.center[a]))
+                return ColliderLayout::Box();
+        b.present = true;
+        float maxR = MaxRounding(b.half);
+        b.rounding = isfinite(rounding) && rounding > 0.0f ? (rounding > maxR ? maxR : rounding) : 0.0f;
+        return b;
+    }
+    static void WriteBox(const ColliderLayout::Box& b, float3& half, float3& center, float& rounding)
+    {
+        half = b.present ? float3(b.half[0], b.half[1], b.half[2]) : float3(0.0f);
+        center = b.present ? float3(b.center[0], b.center[1], b.center[2]) : float3(0.0f);
+        rounding = b.present ? b.rounding : 0.0f;
+    }
+
     static ColliderLayout ResolveColliderLayout(const Components::CollisionShape& cs, const Components::RCBuggyGeometry& g)
     {
         ColliderLayout L;
-        store(cs.halfExtent, L.half);
-        store(cs.offset, L.center);
+        ColliderLayout::Box& T = L.box[boxTub];
+        store(cs.halfExtent, T.half);
+        store(cs.offset, T.center);
         for (int a = 0; a < 3; a++)
         {
-            if (!isfinite(L.half[a]) || L.half[a] < minColliderSize) L.half[a] = minColliderSize;
-            if (!isfinite(L.center[a])) L.center[a] = 0.0f;
+            if (!isfinite(T.half[a]) || T.half[a] < minColliderSize) T.half[a] = minColliderSize;
+            if (!isfinite(T.center[a])) T.center[a] = 0.0f;
         }
+        T.present = true;
         L.authored = g.colliderAuthored != 0;
         float r = isfinite(cs.convexRadius) && cs.convexRadius > 0.0f ? cs.convexRadius : 0.0f;
         if (!L.authored && r < autoMinRounding) r = autoMinRounding;
-        float maxR = MaxRounding(L.half);
-        L.rounding = r > maxR ? maxR : r;
+        float maxR = MaxRounding(T.half);
+        T.rounding = r > maxR ? maxR : r;
+        L.box[boxShell] = ReadBox(g.shellHalfExtent, g.shellCenter, g.shellRounding);
+        L.box[boxWing] = ReadBox(g.wingHalfExtent, g.wingCenter, g.wingRounding);
 
         for (int end = 0; end < 2; end++)
         {
@@ -445,12 +492,38 @@ namespace RCBuggy
             else
             {
                 k.radius = autoSkidRadius;
-                k.halfWidth = L.half[0];
-                k.y = L.center[1] - L.half[1] + autoSkidLift + autoSkidRadius;
-                k.z = end == 0 ? L.center[2] + L.half[2] : L.center[2] - L.half[2];
+                k.halfWidth = T.half[0];
+                k.y = T.center[1] - T.half[1] + autoSkidLift + autoSkidRadius;
+                k.z = end == 0 ? T.center[2] + T.half[2] : T.center[2] - T.half[2];
             }
         }
         return L;
+    }
+
+    // Where "add shell" / "add wing" put a new box: the shell on the tub, as long and wide; the wing
+    // a thin plate behind the rear axle, above the shock towers.
+    static ColliderLayout::Box DefaultBox(int which, const ColliderLayout& L, const Components::RCBuggyGeometry& g)
+    {
+        const ColliderLayout::Box& T = L.box[boxTub];
+        const float top = T.center[1] + T.half[1];
+        ColliderLayout::Box b;
+        b.present = true;
+        if (which == boxShell)
+        {
+            b.half[0] = T.half[0]; b.half[1] = 0.025f; b.half[2] = T.half[2];
+            b.center[0] = T.center[0]; b.center[1] = top + 0.025f; b.center[2] = T.center[2];
+            b.rounding = 0.015f;
+        }
+        else
+        {
+            const V3 shock = ToV3(g.rearShockTop), wheel = ToV3(g.rearWheelCenter);
+            b.half[0] = 0.085f; b.half[1] = 0.003f; b.half[2] = 0.035f;
+            b.center[0] = 0.0f; b.center[1] = (float)fmax(shock.y + 0.04, top + 0.06); b.center[2] = (float)wheel.z - 0.02f;
+            b.rounding = 0.002f;
+        }
+        float maxR = MaxRounding(b.half);
+        if (b.rounding > maxR) b.rounding = maxR;
+        return b;
     }
 
     // Writes a layout back (the editor): the tub into CollisionShape, the skids into the geometry,
@@ -458,11 +531,14 @@ namespace RCBuggy
     static void WriteColliderLayout(World::Entity car, const ColliderLayout& L)
     {
         auto& cs = car.Get<Components::CollisionShape>();
-        cs.halfExtent = float3(L.half[0], L.half[1], L.half[2]);
-        cs.offset = float3(L.center[0], L.center[1], L.center[2]);
-        cs.convexRadius = L.rounding;
+        const ColliderLayout::Box& T = L.box[boxTub];
+        cs.halfExtent = float3(T.half[0], T.half[1], T.half[2]);
+        cs.offset = float3(T.center[0], T.center[1], T.center[2]);
+        cs.convexRadius = T.rounding;
         auto& g = car.Get<Components::RCBuggyGeometry>();
         g.colliderAuthored = 1;
+        WriteBox(L.box[boxShell], g.shellHalfExtent, g.shellCenter, g.shellRounding);
+        WriteBox(L.box[boxWing], g.wingHalfExtent, g.wingCenter, g.wingRounding);
         g.skidRadiusFront = L.skid[0].radius; g.skidHalfWidthFront = L.skid[0].halfWidth; g.skidYFront = L.skid[0].y; g.skidZFront = L.skid[0].z;
         g.skidRadiusRear = L.skid[1].radius;  g.skidHalfWidthRear = L.skid[1].halfWidth;  g.skidYRear = L.skid[1].y;  g.skidZRear = L.skid[1].z;
         if (car.Has<Components::State>())
@@ -476,7 +552,7 @@ namespace RCBuggy
         if (s == nullptr || s->GetSubType() != JPH::EShapeSubType::MutableCompound)
             return nullptr;
         const JPH::MutableCompoundShape* c = static_cast<const JPH::MutableCompoundShape*>(s);
-        if (c->GetNumSubShapes() != chassisSubShapes || c->GetCompoundUserData(0) != chassisCompoundTag)
+        if (c->GetNumSubShapes() < chassisSubShapes || c->GetCompoundUserData(0) != chassisCompoundTag)
             return nullptr;
         return c;
     }
@@ -681,11 +757,12 @@ namespace RCBuggy
         void SetChassisProbes(const ColliderLayout& L)
         {
             int n = 0;
-            const float cx = L.center[0], cy = L.center[1], cz = L.center[2];
-            const float inX = L.half[0] - L.rounding * 0.5f, inZ = L.half[2] - L.rounding;
+            const ColliderLayout::Box& T = L.box[boxTub];
+            const float cx = T.center[0], cy = T.center[1], cz = T.center[2];
+            const float inX = T.half[0] - T.rounding * 0.5f, inZ = T.half[2] - T.rounding;
             for (float sx : { -1.0f, 1.0f })
                 for (float sz : { -1.0f, 1.0f })
-                    probe[n++] = V3(cx + sx * (inX > 0 ? inX : 0), cy - L.half[1], cz + sz * (inZ > 0 ? inZ : 0));
+                    probe[n++] = V3(cx + sx * (inX > 0 ? inX : 0), cy - T.half[1], cz + sz * (inZ > 0 ? inZ : 0));
             for (int end = 0; end < 2; end++)
             {
                 const ColliderLayout::Skid& k = L.skid[end];
@@ -703,6 +780,9 @@ namespace RCBuggy
         // what OnStep added to the body so far this Update (see the end of OnStep)
         JPH::Vec3 appliedForce = JPH::Vec3::sZero();
         JPH::Vec3 appliedTorque = JPH::Vec3::sZero();
+        // the predicted chassis' end velocity minus the mean velocity Jolt was steered to (end of OnStep)
+        JPH::Vec3 carryVelocity = JPH::Vec3::sZero();
+        JPH::Vec3 carryAngular = JPH::Vec3::sZero();
 
         // live readouts
         float motorCurrent = 0, motorRPM = 0, forwardSpeed = 0, motorTorque = 0;
@@ -715,6 +795,8 @@ namespace RCBuggy
 
         void Reset()
         {
+            carryVelocity = JPH::Vec3::sZero();
+            carryAngular = JPH::Vec3::sZero();
             for (int i = 0; i < 4; i++)
             {
                 corner[i].theta = P.end[corner[i].end].table.thetaStatic;
@@ -922,6 +1004,10 @@ namespace RCBuggy
         JPH::Body& b = lock.GetBody();
         if (!b.IsDynamic() || !b.IsActive())
             return;
+        b.SetLinearVelocityClamped(b.GetLinearVelocity() + carryVelocity);
+        b.SetAngularVelocityClamped(b.GetAngularVelocity() + carryAngular);
+        carryVelocity = JPH::Vec3::sZero();
+        carryAngular = JPH::Vec3::sZero();
 
         // Jolt runs listeners on its workers with FP exceptions UNMASKED (Jolt.cmake turns them on
         // in Release too). Masked here: a NaN in this code must not take the engine down. Instead
@@ -950,54 +1036,6 @@ namespace RCBuggy
         double betaStep = P.servoRate * dt;
         beta += Clamp(betaTarget - beta, -betaStep, betaStep);
 
-        // ---- ground: one Jolt cylinder cast per tire ------------------------------------------
-        // The tire as a cylinder along its axle, from 30 mm above where the wheel is now, down the
-        // chassis' own down axis far enough to cover full droop. The hit is then treated as a plane
-        // for the sub-steps below -- 40 mm of travel at 600 Hz never leaves it.
-        {
-            const JPH::IgnoreSingleBodyFilter bodyFilter(body);
-            const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
-            const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
-            for (int i = 0; i < 4; i++)
-            {
-                Corner& c = corner[i];
-                const EndParams& E = P.end[c.end];
-                Lookup pose;
-                ReadSide(E.table, c.theta, beta, c.side, pose);
-
-                JPH::Vec3 W = JPH::Vec3(bodyTransform * J(pose.wheel));
-                JPH::Vec3 axle = rot * J(pose.axle);
-                const float lift = 0.03f;
-                const float reach = lift + 0.06f;
-
-                JPH::CylinderShape cylinder((float)(0.5 * E.width), (float)E.radius, 0.002f);
-                cylinder.SetEmbedded();
-                JPH::Quat cylRot = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), axle.NormalizedOr(JPH::Vec3::sAxisX()));
-                JPH::RMat44 start = JPH::RMat44::sRotationTranslation(cylRot, JPH::RVec3(W + up * lift));
-                JPH::RShapeCast cast(&cylinder, JPH::Vec3::sOne(), start, -up * reach);
-
-                JPH::ShapeCastSettings settings;
-                settings.mUseShrunkenShapeAndConvexRadius = true;
-                settings.mReturnDeepestPoint = true;
-                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
-                ctx.mPhysicsSystem->GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), hit, bpFilter, objFilter, bodyFilter);
-
-                c.hasGround = false;
-                if (hit.HadHit())
-                {
-                    JPH::Vec3 normal = -hit.mHit.mPenetrationAxis.NormalizedOr(-up);
-                    // A wall is not ground: steeper than ~65 deg from the chassis' up is left to the
-                    // chassis collider (the tire cylinders in it, see ChassisCompound).
-                    if (normal.Dot(up) > groundMinUp)
-                    {
-                        c.hasGround = true;
-                        c.groundPoint = JPH::Vec3(hit.mHit.mContactPointOn2);
-                        c.groundNormal = normal;
-                    }
-                }
-            }
-        }
-
         // ---- sub-steps -------------------------------------------------------------------------
         // The tire's radial spring against 60-85 g of unsprung mass is ~45 Hz, the bump stop more;
         // 0.35 ms sub-steps keep the semi-implicit integration well inside its stable range.
@@ -1010,16 +1048,93 @@ namespace RCBuggy
         const double momentumBefore = DrivetrainMomentum();
         JPH::Vec3 torqueSum = JPH::Vec3::sZero();
 
-        int contacts = 0;
-        for (int i = 0; i < 4; i++)
-            contacts += corner[i].hasGround ? 1 : 0;
-        const double contactShare = contacts > 0 ? 1.0 / contacts : 1.0;
-
         double lastCurrent = 0, lastTorque = 0;
         WheelFrame wf[4];
 
+        // ---- predicted chassis ---------------------------------------------------------------------
+        // The sub-steps move a copy of the chassis the way gravity and the tires alone would, so each
+        // tire feels what its own force does. With the chassis frozen for a whole Jolt step, one step
+        // per frame (Physics::subSteps 1) put 16 ms of tire and bump-stop force on it blind: a 0.3 m
+        // flat drop (test bench) bounced 1.2 m and flipped. Jolt's contacts are not in the copy: Jolt
+        // is steered onto it below and solves them as usual.
+        struct Chassis { JPH::RMat44 transform; JPH::Quat rot; JPH::Vec3 com, v, w, up, forward; JPH::Mat44 invInertia; };
+        Chassis ch = { bodyTransform, rot, com, vLin, vAng, up, forward, invInertia };
+        const JPH::Vec3 originFromCom = rot.Conjugated() * (JPH::Vec3(bodyTransform.GetTranslation()) - com);
+        const JPH::Vec3 gravity = ctx.mPhysicsSystem->GetGravity() * b.GetMotionProperties()->GetGravityFactor();
+        auto advance = [&](JPH::Vec3Arg force, JPH::Vec3Arg torque, double step)
+        {
+            ch.v += (force * (float)invMass + gravity) * (float)step;
+            ch.w += ch.invInertia.Multiply3x3(torque) * (float)step;
+            ch.com += ch.v * (float)step;
+            float angle = ch.w.Length() * (float)step;
+            if (angle > 1e-9f)
+                ch.rot = (JPH::Quat::sRotation(ch.w.Normalized(), angle) * ch.rot).Normalized();
+            ch.transform = JPH::RMat44::sRotationTranslation(ch.rot, JPH::RVec3(ch.com + ch.rot * originFromCom));
+            ch.up = ch.rot * JPH::Vec3::sAxisY();
+            ch.forward = ch.rot * JPH::Vec3::sAxisZ();
+            ch.invInertia = b.GetMotionProperties()->GetInverseInertiaForRotation(JPH::Mat44::sRotation(ch.rot));
+        };
+
+        // ---- ground: one Jolt cylinder cast per tire, every ~1.7 ms ----------------------------------
+        // The tire as a cylinder along its axle, from 30 mm above where the wheel is now (predicted
+        // chassis), down the chassis' own down axis far enough to cover full droop. The hit is then
+        // treated as a plane until the next cast: 15 mm of road at 9 m/s. Cast once per Jolt step, one
+        // step per frame ran a tire 15 cm into a ramp or a kerb it had not seen (cars flipped on the track).
+        const JPH::IgnoreSingleBodyFilter bodyFilter(body);
+        const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
+        const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
+        const int castEvery = std::max(1, (int)(0.0017 / h + 0.5));
+        double contactShare = 1.0;      // 1 / tires on the ground
+        auto findGround = [&]()
+        {
+            int contacts = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                Corner& c = corner[i];
+                const EndParams& E = P.end[c.end];
+                Lookup pose;
+                ReadSide(E.table, c.theta, beta, c.side, pose);
+
+                JPH::Vec3 W = JPH::Vec3(ch.transform * J(pose.wheel));
+                JPH::Vec3 axle = ch.rot * J(pose.axle);
+                const float lift = 0.03f;
+                const float reach = lift + 0.06f + std::max(0.0f, -ch.v.Dot(ch.up)) * (float)(castEvery * h);     // full droop, and the fall until the next cast
+
+                JPH::CylinderShape cylinder((float)(0.5 * E.width), (float)E.radius, 0.002f);
+                cylinder.SetEmbedded();
+                JPH::Quat cylRot = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), axle.NormalizedOr(JPH::Vec3::sAxisX()));
+                JPH::RMat44 start = JPH::RMat44::sRotationTranslation(cylRot, JPH::RVec3(W + ch.up * lift));
+                JPH::RShapeCast cast(&cylinder, JPH::Vec3::sOne(), start, -ch.up * reach);
+
+                JPH::ShapeCastSettings settings;
+                settings.mUseShrunkenShapeAndConvexRadius = true;
+                settings.mReturnDeepestPoint = true;
+                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+                ctx.mPhysicsSystem->GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), hit, bpFilter, objFilter, bodyFilter);
+
+                c.hasGround = false;
+                if (hit.HadHit())
+                {
+                    JPH::Vec3 normal = -hit.mHit.mPenetrationAxis.NormalizedOr(-ch.up);
+                    // A wall is not ground: steeper than ~65 deg from the chassis' up is left to the
+                    // chassis collider (the tire cylinders in it, see ChassisCompound).
+                    if (normal.Dot(ch.up) > groundMinUp)
+                    {
+                        c.hasGround = true;
+                        c.groundPoint = JPH::Vec3(hit.mHit.mContactPointOn2);
+                        c.groundNormal = normal;
+                        contacts++;
+                    }
+                }
+            }
+            contactShare = contacts > 0 ? 1.0 / contacts : 1.0;
+        };
+
         for (int sub = 0; sub < n; sub++)
         {
+            const JPH::Vec3 forceBefore = forceSum, torqueBefore = torqueSum;
+            if (sub % castEvery == 0)
+                findGround();
             // ESC punch: the forward throttle (= current = torque) can only rise at 1/escPunch per
             // second, so the weight gets to the rear before the full torque does. Lifting, braking
             // and neutral are immediate, and the next squeeze ramps again from where it is.
@@ -1039,9 +1154,9 @@ namespace RCBuggy
                 ReadSide(E.table, c.theta + dTh, beta, c.side, f.poseUp);
                 ReadSide(E.table, c.theta - dTh, beta, c.side, f.poseDown);
 
-                f.W = JPH::Vec3(bodyTransform * J(f.pose.wheel));
-                f.dWdTheta = rot * J((f.poseUp.wheel - f.poseDown.wheel) * (1.0 / (2 * dTh)));
-                f.axleOut = (rot * J(f.pose.axle)).Normalized();
+                f.W = JPH::Vec3(ch.transform * J(f.pose.wheel));
+                f.dWdTheta = ch.rot * J((f.poseUp.wheel - f.poseDown.wheel) * (1.0 / (2 * dTh)));
+                f.axleOut = (ch.rot * J(f.pose.axle)).Normalized();
                 f.radius = E.radius;
                 f.contact = false;
                 f.load = 0; f.fx = 0; f.fy = 0; f.dfx = 0; f.pen = 0;
@@ -1050,7 +1165,7 @@ namespace RCBuggy
                 {
                     f.dCdTheta = f.dWdTheta;
                     f.dPdTheta = f.dWdTheta;
-                    f.C = f.W - up * (float)E.radius;
+                    f.C = f.W - ch.up * (float)E.radius;
                     continue;
                 }
 
@@ -1059,8 +1174,8 @@ namespace RCBuggy
                 // tread's half-width towards whichever edge leans into the ground (rounded sidewall).
                 auto contactPoint = [&](const Lookup& L) -> JPH::Vec3
                 {
-                    JPH::Vec3 Wp = JPH::Vec3(bodyTransform * J(L.wheel));
-                    JPH::Vec3 a = (rot * J(L.axle)).Normalized();
+                    JPH::Vec3 Wp = JPH::Vec3(ch.transform * J(L.wheel));
+                    JPH::Vec3 a = (ch.rot * J(L.axle)).Normalized();
                     JPH::Vec3 u = f.n - a * f.n.Dot(a);
                     float ul = u.Length();
                     JPH::Vec3 uh = ul > 1e-6f ? u / ul : f.n;
@@ -1074,7 +1189,7 @@ namespace RCBuggy
                 f.dCdTheta = (contactPoint(f.poseUp) - contactPoint(f.poseDown)) / (float)(2 * dTh);
                 {
                     // the hub's rotation per unit theta (camber / toe change), from the axle's turn
-                    JPH::Vec3 aUp = (rot * J(f.poseUp.axle)).Normalized(), aDown = (rot * J(f.poseDown.axle)).Normalized();
+                    JPH::Vec3 aUp = (ch.rot * J(f.poseUp.axle)).Normalized(), aDown = (ch.rot * J(f.poseDown.axle)).Normalized();
                     JPH::Vec3 spin = f.axleOut.Cross((aUp - aDown) / (float)(2 * dTh));
                     f.dPdTheta = f.dWdTheta + spin.Cross(f.C - f.W);
                 }
@@ -1082,7 +1197,7 @@ namespace RCBuggy
                 if (f.pen <= 0)
                     continue;
 
-                JPH::Vec3 vC = vLin + vAng.Cross(f.C - com) + f.dCdTheta * (float)c.thetaDot;
+                JPH::Vec3 vC = ch.v + ch.w.Cross(f.C - ch.com) + f.dCdTheta * (float)c.thetaDot;
                 double penRate = -vC.Dot(f.n);
                 f.load = E.tireRate * f.pen + E.tireDamping * penRate;
                 if (f.load <= 0)
@@ -1094,8 +1209,8 @@ namespace RCBuggy
 
                 // Tire frame: forward = axle x normal with the axle pointing to the chassis' right.
                 JPH::Vec3 axleRight = f.axleOut * (float)c.side;
-                f.fwd = axleRight.Cross(f.n).NormalizedOr(forward);
-                f.lat = (axleRight - f.n * axleRight.Dot(f.n)).NormalizedOr(rot * JPH::Vec3::sAxisX());
+                f.fwd = axleRight.Cross(f.n).NormalizedOr(ch.forward);
+                f.lat = (axleRight - f.n * axleRight.Dot(f.n)).NormalizedOr(ch.rot * JPH::Vec3::sAxisX());
                 f.vx = vC.Dot(f.fwd);
                 f.vy = vC.Dot(f.lat);
                 f.camber = -asin(Clamp(f.axleOut.Dot(f.n), -1, 1));  // negative = top in (RCKin::Linkage::Camber)
@@ -1112,16 +1227,16 @@ namespace RCBuggy
 
                 // Explicit coupling to the chassis is only stable while the tire's slip damping
                 // (force per m/s of slide) cannot reverse the contact point's velocity within one
-                // Jolt step. Cap at the force that would, shared between the touching tires.
+                // sub-step. Cap at the force that would, shared between the touching tires.
                 auto effMass = [&](JPH::Vec3Arg d)
                 {
-                    JPH::Vec3 r = f.C - com;
+                    JPH::Vec3 r = f.C - ch.com;
                     JPH::Vec3 rd = r.Cross(d);
-                    double inv = invMass + rd.Dot(invInertia.Multiply3x3(rd));
+                    double inv = invMass + rd.Dot(ch.invInertia.Multiply3x3(rd));
                     return inv > 1e-9 ? 1.0 / inv : 1e9;
                 };
-                f.capY = effMass(f.lat) * fabs(f.vy) / dt * contactShare;
-                f.capX = effMass(f.fwd) * fabs(f.vx) / dt * contactShare;
+                f.capY = effMass(f.lat) * fabs(f.vy) / h * contactShare;
+                f.capX = effMass(f.fwd) * fabs(f.vx) / h * contactShare;
 
                 TireOut t0 = Tire(c.omega, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
                 TireOut t1 = Tire(c.omega + 0.5, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
@@ -1370,20 +1485,35 @@ namespace RCBuggy
                 // accelerating the unsprung mass along its path.
                 JPH::Vec3 inertial = f.dWdTheta * (float)(-E.unsprungMass * thetaAcc);
                 forceSum += F + inertial;
-                torqueSum += (f.C - com).Cross(F) + (f.W - com).Cross(inertial);
+                torqueSum += (f.C - ch.com).Cross(F) + (f.W - ch.com).Cross(inertial);
 
                 c.spin += c.omega * h;
                 c.load = (float)f.load;
                 c.contact = f.contact;
                 c.shockLength = (float)Ls;
             }
+            advance(forceSum - forceBefore, torqueSum - torqueBefore, h);
         }
 
         UpdateColliderGate(up, dt);
 
-        const float inv = 1.0f / (float)n;
-        JPH::Vec3 force = forceSum * inv;
-        JPH::Vec3 torque = torqueSum * inv;
+        // Jolt is steered onto the predicted chassis: the force and torque that make its step move the
+        // body by exactly the predicted displacement and rotation (Jolt: v += a dt, then x += v dt), and
+        // the rest of the predicted velocity carried into the next step. Handing it the mean force gave
+        // the right velocity at the wrong place: a hard hit mid-step (a marker disc's edge) left the
+        // chassis ~1 cm off the prediction, felt by the next step's tires as 100 N spikes.
+        JPH::Vec3 meanVelocity = (ch.com - com) / (float)dt;
+        JPH::Quat turn = (ch.rot * rot.Conjugated()).Normalized();
+        if (turn.GetW() < 0.0f)
+            turn = -turn;
+        JPH::Vec3 turnAxis;
+        float turnAngle;
+        turn.GetAxisAngle(turnAxis, turnAngle);
+        JPH::Vec3 meanAngular = turnAxis * (turnAngle / (float)dt);
+        JPH::Vec3 force = ((meanVelocity - vLin) / (float)dt - gravity) / (float)invMass;
+        JPH::Vec3 torque = invInertia.Inversed3x3().Multiply3x3((meanAngular - vAng) / (float)dt);
+        JPH::Vec3 nextCarryVelocity = ch.v - meanVelocity;
+        JPH::Vec3 nextCarryAngular = ch.w - meanAngular;
 
         // Drivetrain reaction. The tire force is applied at the contact patch, and that ALREADY
         // carries the drive torque's reaction (bearing force at the axle + the gearbox's -T couple
@@ -1466,8 +1596,7 @@ namespace RCBuggy
         if (!chassisColliders.load(std::memory_order_relaxed) && probeCount > 0)
         {
             const double kProbe = 30000.0, cProbe = 60.0;   // per probe: N/m, N/(m/s)
-            float skidMu = collisionDebug.skidFriction.load(std::memory_order_relaxed);
-            if (skidMu < 0) skidMu = 0.3f;
+            float skidMu = collisionDebug.friction[partSkid].load(std::memory_order_relaxed);
             const JPH::IgnoreSingleBodyFilter bodyFilter(body);
             const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
             const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
@@ -1551,6 +1680,8 @@ namespace RCBuggy
         b.AddTorque(torque - appliedTorque);
         appliedForce = force;
         appliedTorque = torque;
+        carryVelocity = nextCarryVelocity;
+        carryAngular = nextCarryAngular;
 
         motorCurrent = (float)lastCurrent;
         motorTorque = (float)lastTorque;
@@ -2435,9 +2566,15 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
     const ColliderLayout L = ResolveColliderLayout(sanitised, ent.Get<Components::RCBuggyGeometry>());
 
     JPH::MutableCompoundShapeSettings settings;
-    JPH::Ref<JPH::BoxShapeSettings> tub = new JPH::BoxShapeSettings(JPH::Vec3(L.half[0], L.half[1], L.half[2]), L.rounding);
-    tub->mUserData = tubShapeTag;
-    settings.AddShape(JPH::Vec3(L.center[0], L.center[1], L.center[2]), JPH::Quat::sIdentity(), tub, chassisCompoundTag);
+    auto addBox = [&](const ColliderLayout::Box& b, JPH::uint64 tag, float density, JPH::uint32 compoundTag)
+    {
+        JPH::Ref<JPH::BoxShapeSettings> box = new JPH::BoxShapeSettings(JPH::Vec3(b.half[0], b.half[1], b.half[2]), b.rounding);
+        if (density > 0.0f) box->SetDensity(density);
+        box->mUserData = tag;
+        settings.AddShape(JPH::Vec3(b.center[0], b.center[1], b.center[2]), JPH::Quat::sIdentity(), box, compoundTag);
+    };
+    const ColliderLayout::Box& T = L.box[boxTub];
+    addBox(T, tubShapeTag, 0.0f, chassisCompoundTag);
 
     JPH::Quat acrossCar = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 0.5f * JPH::JPH_PI);
     for (int end = 0; end < 2; end++)
@@ -2446,7 +2583,7 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
         JPH::Ref<JPH::CapsuleShapeSettings> skid = new JPH::CapsuleShapeSettings(k.halfWidth, k.radius);
         skid->SetDensity(skidDensity);
         skid->mUserData = skidShapeTag | (JPH::uint64)end;
-        settings.AddShape(JPH::Vec3(L.center[0], k.y, k.z), acrossCar, skid);
+        settings.AddShape(JPH::Vec3(T.center[0], k.y, k.z), acrossCar, skid);
     }
 
     // Tires, at the design pose until the first UpdateWheelColliders. Corner order = Runtime's
@@ -2474,6 +2611,9 @@ bool RCBuggyChassisShape(World::Entity ent, const Components::CollisionShape& co
         tire->mUserData = wheelShapeTag | (JPH::uint64)i;
         settings.AddShape(J(wheel), JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), J(axle).NormalizedOr(JPH::Vec3::sAxisX())), tire);
     }
+
+    if (L.box[boxShell].present) addBox(L.box[boxShell], shellShapeTag, skidDensity, 0);
+    if (L.box[boxWing].present) addBox(L.box[boxWing], wingShapeTag, skidDensity, 0);
 
     JPH::ShapeSettings::ShapeResult result = settings.Create();
     if (result.HasError())
@@ -2520,17 +2660,15 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         if (compound == nullptr)
             return -1;
         JPH::uint64 tag = b.GetShape()->GetSubShapeUserData(subShape);
-        JPH::uint64 kind = tag & ~JPH::uint64(0xFF);
-        if (kind != tubShapeTag && kind != skidShapeTag && kind != wheelShapeTag)
+        int part = PartOfShape(tag);
+        if (part < 0)
             return -1;
         JPH::Vec3 up = b.GetRotation() * JPH::Vec3::sAxisY();
         JPH::Vec3 surface = other.GetWorldSpaceSurfaceNormal(otherSubShape, baseOffset + otherPoint);
         floor = surface.Dot(up) > groundMinUp;
-        // gated tub / skid shapes never get here: RCBuggyShapeFilter skips them before Jolt collides them
-        if (kind == tubShapeTag)
-            return partTub;
-        if (kind == skidShapeTag)
-            return partSkid;
+        // gated body shapes never get here: RCBuggyShapeFilter skips them before Jolt collides them
+        if (part != partTire)
+            return part;
         if (!dbg.enabled[partTire].load(std::memory_order_relaxed))
         {
             reject = true;
@@ -2564,7 +2702,7 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         for (int side = 0; side < 2; side++)
         {
             int part = side == 0 ? part1 : part2;
-            if (part != partTub && part != partSkid)
+            if (part < 0 || part == partTire)
                 continue;
             const JPH::Body& car = side == 0 ? body1 : body2;
             const JPH::Body& other = side == 0 ? body2 : body1;
@@ -2586,23 +2724,27 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
 }
 
 // Forward-declared in Physic.h, called by Jolt (OnContactAdded / OnContactPersisted) on its workers.
-// The skids are smooth plastic bumpers: they should glance off a step or a landing, not grab it --
-// with the track's friction a skid catching a step edge at speed stopped the car dead.
+// A buggy part's contact takes that part's friction and restitution (CollisionDebug), not the
+// bodies' combined ones: the skids glance off a step instead of grabbing it -- with the track's
+// friction a skid catching a step edge at speed stopped the car dead. Two buggies: the lower
+// friction and the higher restitution of the two parts.
 void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings)
 {
     using namespace RCBuggy;
+    bool first = true;
     for (int side = 0; side < 2; side++)
     {
         const JPH::Body& b = side == 0 ? body1 : body2;
         if (!b.IsDynamic() || ChassisCompound(b.GetShape()) == nullptr)
             continue;
-        JPH::uint64 kind = b.GetShape()->GetSubShapeUserData(side == 0 ? manifold.mSubShapeID1 : manifold.mSubShapeID2) & ~JPH::uint64(0xFF);
-        float friction = kind == skidShapeTag ? collisionDebug.skidFriction.load(std::memory_order_relaxed)
-                       : kind == tubShapeTag ? collisionDebug.tubFriction.load(std::memory_order_relaxed) : -1.0f;
-        if (friction >= 0.0f && friction < ioSettings.mCombinedFriction)
-            ioSettings.mCombinedFriction = friction;
-        if (kind == skidShapeTag)
-            ioSettings.mCombinedRestitution = 0.0f;
+        int part = PartOfShape(b.GetShape()->GetSubShapeUserData(side == 0 ? manifold.mSubShapeID1 : manifold.mSubShapeID2));
+        if (part < 0)
+            continue;
+        float friction = collisionDebug.friction[part].load(std::memory_order_relaxed);
+        float restitution = collisionDebug.restitution[part].load(std::memory_order_relaxed);
+        ioSettings.mCombinedFriction = first ? friction : std::min(ioSettings.mCombinedFriction, friction);
+        ioSettings.mCombinedRestitution = first ? restitution : std::max(ioSettings.mCombinedRestitution, restitution);
+        first = false;
     }
 }
 
@@ -2642,10 +2784,9 @@ private:
     static bool Wanted(const JPH::Body& b, const JPH::Shape* shape)
     {
         using namespace RCBuggy;
-        JPH::uint64 kind = shape->GetUserData() & ~JPH::uint64(0xFF);
-        if ((kind != tubShapeTag && kind != skidShapeTag) || !b.IsDynamic())
+        int part = PartOfShape(shape->GetUserData());
+        if (part < 0 || part == partTire || !b.IsDynamic())
             return true;
-        ColliderPart part = kind == tubShapeTag ? partTub : partSkid;
         return collisionDebug.enabled[part].load(std::memory_order_relaxed) && world.GetSystem<Manager>().ChassisCollidersOn(b);
     }
 };
@@ -2813,13 +2954,15 @@ public:
     int colDrag = -1, colDragView = -1;             // handle being dragged, and in which view
     enum ColHandle
     {
-        hTubMove, hTubFront, hTubRear, hTubTop, hTubBottom, hTubSidePos, hTubSideNeg, hTubRound,
-        hSkidMove = 10,         // + end (0 front, 1 rear)
-        hSkidRadius = 12,       // + end
-        hSkidWidthPos = 14,     // + end
-        hSkidWidthNeg = 16,     // + end
-        hCoM = 20,              // the centre of mass: side view Z/Y, top view Z/X
+        // a collider box's, + box * boxHandles (RCBuggy::ColliderBox)
+        hBoxMove, hBoxFront, hBoxRear, hBoxTop, hBoxBottom, hBoxSidePos, hBoxSideNeg, hBoxRound, boxHandles,
+        hSkidMove = 30,         // + end (0 front, 1 rear)
+        hSkidRadius = 32,       // + end
+        hSkidWidthPos = 34,     // + end
+        hSkidWidthNeg = 36,     // + end
+        hCoM = 40,              // the centre of mass: side view Z/Y, top view Z/X
     };
+    int colBox = RCBuggy::boxTub;   // the collider box whose handles are shown
 
     // ---- geometry: the hardpoints of one end, in the Front / Rear tabs ---------------------------
     // Left column (under the setup): wheel size, axis directions as angles, chassis bottom. The
@@ -3421,6 +3564,8 @@ public:
             {
                 key(IM_COL32(110, 170, 255, 255), "tub collider");
                 key(IM_COL32(255, 180, 90, 255), "skids");
+                if (L.box[RCBuggy::boxShell].present) key(IM_COL32(110, 220, 130, 255), "shell collider");
+                if (L.box[RCBuggy::boxWing].present) key(IM_COL32(200, 130, 255, 255), "wing collider");
             }
             if (n & 1) y += ImGui::GetTextLineHeight() + 2.0f;
             ImGui::Dummy(ImVec2(1.0f, y - a.y));
@@ -3454,11 +3599,13 @@ public:
                 }
             if (hasCollider)
             {
-                for (int s = -1; s <= 1; s += 2)
-                    grow(V3(L.center[0] + s * L.half[0], L.center[1] + s * L.half[1], L.center[2] + s * L.half[2]));
+                for (const RCBuggy::ColliderLayout::Box& B : L.box)
+                    if (B.present)
+                        for (int s = -1; s <= 1; s += 2)
+                            grow(V3(B.center[0] + s * B.half[0], B.center[1] + s * B.half[1], B.center[2] + s * B.half[2]));
                 for (const RCBuggy::ColliderLayout::Skid& k : L.skid)
                 {
-                    grow(V3(fabs(L.center[0]) + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius));
+                    grow(V3(fabs(L.box[RCBuggy::boxTub].center[0]) + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius));
                     grow(V3(0.0, k.y - k.radius, k.z - k.radius));
                 }
                 grow(V3(com[0], com[1], com[2]));
@@ -3712,23 +3859,26 @@ public:
         auto ColHandles = [&](int v, Handle* out)
         {
             int n = 0;
-            const float cz = L.center[2], hz = L.half[2];
-            const float tu = v == 1 ? L.center[1] : L.center[0], th = v == 1 ? L.half[1] : L.half[0];
-            const float cornerK = L.rounding * (1.0f - 0.70710678f);
+            const RCBuggy::ColliderLayout::Box& B = L.box[colBox];
+            const int base = colBox * boxHandles;
+            const float cz = B.center[2], hz = B.half[2];
+            const float tu = v == 1 ? B.center[1] : B.center[0], th = v == 1 ? B.half[1] : B.half[0];
+            const float cornerK = B.rounding * (1.0f - 0.70710678f);
             out[n++] = { hCoM, Pzu(v, com[2], v == 1 ? com[1] : com[0]) };
-            out[n++] = { hTubFront, Pzu(v, cz + hz, tu) };
-            out[n++] = { hTubRear, Pzu(v, cz - hz, tu) };
+            out[n++] = { base + hBoxFront, Pzu(v, cz + hz, tu) };
+            out[n++] = { base + hBoxRear, Pzu(v, cz - hz, tu) };
             if (v == 1)
             {
-                out[n++] = { hTubTop, Pzu(v, cz, tu + th) };
-                out[n++] = { hTubBottom, Pzu(v, cz, tu - th) };
-                out[n++] = { hTubRound, Pzu(v, cz + hz - cornerK, tu - th + cornerK) };
+                out[n++] = { base + hBoxTop, Pzu(v, cz, tu + th) };
+                out[n++] = { base + hBoxBottom, Pzu(v, cz, tu - th) };
+                out[n++] = { base + hBoxRound, Pzu(v, cz + hz - cornerK, tu - th + cornerK) };
             }
             else
             {
-                out[n++] = { hTubSidePos, Pzu(v, cz, tu + th) };
-                out[n++] = { hTubSideNeg, Pzu(v, cz, tu - th) };
+                out[n++] = { base + hBoxSidePos, Pzu(v, cz, tu + th) };
+                out[n++] = { base + hBoxSideNeg, Pzu(v, cz, tu - th) };
             }
+            const float tubX = L.box[RCBuggy::boxTub].center[0];
             for (int e = 0; e < 2; e++)
             {
                 const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
@@ -3736,8 +3886,8 @@ public:
                     out[n++] = { hSkidRadius + e, Pzu(v, k.z + (e == 0 ? 0.70710678f : -0.70710678f) * k.radius, k.y + 0.70710678f * k.radius) };
                 else
                 {
-                    out[n++] = { hSkidWidthPos + e, Pzu(v, k.z, L.center[0] + k.halfWidth + k.radius) };
-                    out[n++] = { hSkidWidthNeg + e, Pzu(v, k.z, L.center[0] - k.halfWidth - k.radius) };
+                    out[n++] = { hSkidWidthPos + e, Pzu(v, k.z, tubX + k.halfWidth + k.radius) };
+                    out[n++] = { hSkidWidthNeg + e, Pzu(v, k.z, tubX - k.halfWidth - k.radius) };
                 }
             }
             return n;
@@ -3748,20 +3898,25 @@ public:
             lo = ImVec2(fminf(p.x, q.x), fminf(p.y, q.y)); hi = ImVec2(fmaxf(p.x, q.x), fmaxf(p.y, q.y));
         };
         auto Inside = [](ImVec2 m, ImVec2 a, ImVec2 b) { return m.x >= a.x && m.x <= b.x && m.y >= a.y && m.y <= b.y; };
-        // the tub and a skid's extents as boxes (a skid: its capsule's bounds)
-        auto TubBox = [&](V3& a, V3& b)
+        // a collider box and a skid's extents as boxes (a skid: its capsule's bounds)
+        auto BoxExtent = [&](int box, V3& a, V3& b)
         {
-            a = V3(L.center[0] - L.half[0], L.center[1] - L.half[1], L.center[2] - L.half[2]);
-            b = V3(L.center[0] + L.half[0], L.center[1] + L.half[1], L.center[2] + L.half[2]);
+            const RCBuggy::ColliderLayout::Box& B = L.box[box];
+            a = V3(B.center[0] - B.half[0], B.center[1] - B.half[1], B.center[2] - B.half[2]);
+            b = V3(B.center[0] + B.half[0], B.center[1] + B.half[1], B.center[2] + B.half[2]);
         };
         auto SkidBox = [&](int e, V3& a, V3& b)
         {
             const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
-            a = V3(L.center[0] - k.halfWidth - k.radius, k.y - k.radius, k.z - k.radius);
-            b = V3(L.center[0] + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius);
+            const float x = L.box[RCBuggy::boxTub].center[0];
+            a = V3(x - k.halfWidth - k.radius, k.y - k.radius, k.z - k.radius);
+            b = V3(x + k.halfWidth + k.radius, k.y + k.radius, k.z + k.radius);
         };
+        const int boxHandleEnd = RCBuggy::boxCount * boxHandles;     // ids below: a box's
 
         int colHot = -1;
+        if (hasCollider && !L.box[colBox].present)
+            colBox = RCBuggy::boxTub;
         if (editCollider)
         {
             if (colDrag >= 0)
@@ -3770,7 +3925,7 @@ public:
                 for (int v : { 1, 3 })
                 {
                     if (!hovered[v]) continue;
-                    Handle hs[12];
+                    Handle hs[24];
                     const int n = ColHandles(v, hs);
                     float best = 8.0f * 8.0f;
                     for (int i = 0; i < n; i++)
@@ -3796,23 +3951,33 @@ public:
                             if (Inside(mouse, lo, hi)) colHot = hSkidMove + e;
                         }
                     }
-                    if (colHot < 0)
+                    // inside a box: the selected one first, then the small ones over the big ones
+                    const int order[RCBuggy::boxCount + 1] = { colBox, RCBuggy::boxWing, RCBuggy::boxShell, RCBuggy::boxTub };
+                    for (int box : order)
                     {
+                        if (colHot >= 0) break;
+                        if (!L.box[box].present) continue;
                         V3 a, b;
                         ImVec2 lo, hi;
-                        TubBox(a, b);
+                        BoxExtent(box, a, b);
                         Rect(v, a, b, lo, hi);
-                        if (Inside(mouse, lo, hi)) colHot = hTubMove;
+                        if (Inside(mouse, lo, hi)) colHot = box * boxHandles + hBoxMove;
                     }
-                    if (colHot >= 0 && activated[v]) { colDrag = colHot; colDragView = v; }
+                    if (colHot >= 0 && activated[v])
+                    {
+                        colDrag = colHot;
+                        colDragView = v;
+                        if (colHot < boxHandleEnd) colBox = colHot / boxHandles;
+                    }
                 }
             if (colDrag >= 0 && !active[colDragView]) { colDrag = -1; colDragView = -1; }
             if (colHot >= 0)
             {
                 ImGuiMouseCursor cursor = ImGuiMouseCursor_ResizeAll;
-                if (colHot == hTubFront || colHot == hTubRear) cursor = ImGuiMouseCursor_ResizeEW;
-                else if (colHot == hTubTop || colHot == hTubBottom || colHot == hTubSidePos || colHot == hTubSideNeg || (colHot >= hSkidWidthPos && colHot < hCoM)) cursor = ImGuiMouseCursor_ResizeNS;
-                else if (colHot == hTubRound || (colHot >= hSkidRadius && colHot < hSkidWidthPos)) cursor = ImGuiMouseCursor_ResizeNWSE;
+                const int k = colHot < boxHandleEnd ? colHot % boxHandles : -1;
+                if (k == hBoxFront || k == hBoxRear) cursor = ImGuiMouseCursor_ResizeEW;
+                else if (k == hBoxTop || k == hBoxBottom || k == hBoxSidePos || k == hBoxSideNeg || (colHot >= hSkidWidthPos && colHot < hCoM)) cursor = ImGuiMouseCursor_ResizeNS;
+                else if (k == hBoxRound || (colHot >= hSkidRadius && colHot < hSkidWidthPos)) cursor = ImGuiMouseCursor_ResizeNWSE;
                 ImGui::SetMouseCursor(cursor);
             }
 
@@ -3825,40 +3990,49 @@ public:
                 Unproject(v, mouse, ma, mb);
                 const float mz = (float)-ma, mu = (float)-mb;                                           // mouse, model units
                 const float minSpan = 2.0f * RCBuggy::minColliderSize;
-                float* c = L.center;
-                float* h = L.half;
-                switch (colDrag)
+                if (colDrag < boxHandleEnd)
                 {
-                case hTubMove:
-                    c[2] += dz;
-                    if (v == 1) c[1] += du;
-                    if (io.KeyShift)
-                        for (RCBuggy::ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 1) k.y += du; }
-                    break;
-                case hTubFront: case hTubRear: case hTubTop: case hTubBottom:
-                {
-                    int axis = (colDrag == hTubFront || colDrag == hTubRear) ? 2 : 1;
-                    bool upper = colDrag == hTubFront || colDrag == hTubTop;
-                    float hi = c[axis] + h[axis], lo = c[axis] - h[axis];
-                    if (upper) hi = fmaxf(hi + (axis == 2 ? dz : du), lo + minSpan);
-                    else       lo = fminf(lo + (axis == 2 ? dz : du), hi - minSpan);
-                    c[axis] = 0.5f * (hi + lo); h[axis] = 0.5f * (hi - lo);
-                    break;
+                    const int box = colDrag / boxHandles;
+                    RCBuggy::ColliderLayout::Box& B = L.box[box];
+                    float* c = B.center;
+                    float* h = B.half;
+                    switch (colDrag % boxHandles)
+                    {
+                    case hBoxMove:
+                        c[2] += dz;
+                        if (v == 1) c[1] += du;
+                        if (box == RCBuggy::boxTub && io.KeyShift)
+                            for (RCBuggy::ColliderLayout::Skid& k : L.skid) { k.z += dz; if (v == 1) k.y += du; }
+                        break;
+                    case hBoxFront: case hBoxRear: case hBoxTop: case hBoxBottom:
+                    {
+                        const int k = colDrag % boxHandles;
+                        int axis = (k == hBoxFront || k == hBoxRear) ? 2 : 1;
+                        bool upper = k == hBoxFront || k == hBoxTop;
+                        float hi = c[axis] + h[axis], lo = c[axis] - h[axis];
+                        if (upper) hi = fmaxf(hi + (axis == 2 ? dz : du), lo + minSpan);
+                        else       lo = fminf(lo + (axis == 2 ? dz : du), hi - minSpan);
+                        c[axis] = 0.5f * (hi + lo); h[axis] = 0.5f * (hi - lo);
+                        break;
+                    }
+                    case hBoxSidePos: h[0] = fmaxf(h[0] + du, RCBuggy::minColliderSize); break;
+                    case hBoxSideNeg: h[0] = fmaxf(h[0] - du, RCBuggy::minColliderSize); break;
+                    case hBoxRound:
+                    {
+                        // the dot sits where the arc crosses the corner's diagonal: r (1 - 1/sqrt 2) in from the sharp corner
+                        float t = 0.5f * ((c[2] + h[2] - mz) + (mu - (c[1] - h[1])));
+                        B.rounding = fmaxf(t / (1.0f - 0.70710678f), 0.0f);
+                        break;
+                    }
+                    }
                 }
+                else switch (colDrag)
+                {
                 case hCoM:
                     com[2] += dz;
                     if (v == 1) com[1] += du; else com[0] += du;
                     comEdited = true;
                     break;
-                case hTubSidePos: h[0] = fmaxf(h[0] + du, RCBuggy::minColliderSize); break;
-                case hTubSideNeg: h[0] = fmaxf(h[0] - du, RCBuggy::minColliderSize); break;
-                case hTubRound:
-                {
-                    // the dot sits where the arc crosses the corner's diagonal: r (1 - 1/sqrt 2) in from the sharp corner
-                    float t = 0.5f * ((c[2] + h[2] - mz) + (mu - (c[1] - h[1])));
-                    L.rounding = fmaxf(t / (1.0f - 0.70710678f), 0.0f);
-                    break;
-                }
                 default:
                 {
                     int e = colDrag & 1;
@@ -3910,7 +4084,8 @@ public:
         }
 
         // ---- draw
-        const ImU32 cTub = IM_COL32(70, 130, 220, editCollider ? 80 : 30), cTubLine = IM_COL32(110, 170, 255, editCollider ? 255 : 90);
+        const ImU32 cBoxFill[RCBuggy::boxCount] = { IM_COL32(70, 130, 220, editCollider ? 80 : 30), IM_COL32(70, 190, 100, editCollider ? 60 : 25), IM_COL32(160, 90, 230, editCollider ? 80 : 30) };
+        const ImU32 cBoxLine[RCBuggy::boxCount] = { IM_COL32(110, 170, 255, editCollider ? 255 : 90), IM_COL32(110, 220, 130, editCollider ? 255 : 90), IM_COL32(200, 130, 255, editCollider ? 255 : 90) };
         const ImU32 cSkid = IM_COL32(255, 150, 50, editCollider ? 90 : 30), cSkidLine = IM_COL32(255, 180, 90, editCollider ? 255 : 90);
         auto Dim = [](ImU32 col, bool dim) { return dim ? ((col & 0x00FFFFFFu) | ((((col >> 24) & 0xFF) * 2 / 5) << 24)) : col; };
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3946,14 +4121,20 @@ public:
             if (hasCollider)
             {
                 const float scale = (float)sc[v];
-                const float round = L.rounding * scale;
                 V3 ta, tb;
                 ImVec2 lo, hi;
-                TubBox(ta, tb);
-                Rect(v, ta, tb, lo, hi);
-                const bool tubHot = colHot >= hTubMove && colHot <= hTubRound;
-                dl->AddRectFilled(lo, hi, cTub, round);
-                dl->AddRect(lo, hi, tubHot ? cHot : cTubLine, round, 0, tubHot ? 2.0f : 1.5f);
+                for (int box = 0; box < RCBuggy::boxCount; box++)
+                {
+                    const RCBuggy::ColliderLayout::Box& B = L.box[box];
+                    if (!B.present) continue;
+                    const float round = B.rounding * scale;
+                    BoxExtent(box, ta, tb);
+                    Rect(v, ta, tb, lo, hi);
+                    const bool boxHot = colHot >= box * boxHandles && colHot < (box + 1) * boxHandles;
+                    const bool selected = editCollider && box == colBox;
+                    dl->AddRectFilled(lo, hi, cBoxFill[box], round);
+                    dl->AddRect(lo, hi, boxHot ? cHot : cBoxLine[box], round, 0, boxHot || selected ? 2.0f : 1.5f);
+                }
                 for (int e = 0; e < 2; e++)
                 {
                     const RCBuggy::ColliderLayout::Skid& k = L.skid[e];
@@ -4048,7 +4229,7 @@ public:
             // collider handles
             if (editCollider && (v == 1 || v == 3))
             {
-                Handle hs[12];
+                Handle hs[24];
                 const int n = ColHandles(v, hs);
                 for (int i = 0; i < n; i++)
                 {
@@ -4133,12 +4314,24 @@ public:
                 colChanged = true;
             }
         };
+        RCBuggy::ColliderLayout::Box& T = L.box[RCBuggy::boxTub];
+        auto boxFields = [&](RCBuggy::ColliderLayout::Box& B)
+        {
+            mm("length", B.half[2], 2.0f, 2.0f);
+            mm("width", B.half[0], 2.0f, 2.0f);
+            mm("height", B.half[1], 2.0f, 2.0f);
+            mm("centre z", B.center[2], 1.0f, -1000.0f);
+            mm("centre y", B.center[1], 1.0f, -1000.0f);
+            mm("rounding", B.rounding, 1.0f, 0.0f);
+            ImGui::Text("bottom %.1f mm", (B.center[1] - B.half[1]) * 1000.0f);
+            ImGui::SetItemTooltip("Above the ground of the design pose.");
+        };
         ImGui::TextDisabled(L.authored ? "saved with the car" : "auto layout (derived from the tub) -- the first edit saves it with the car");
         ImGui::SameLine();
         if (ImGui::SmallButton("mirror front -> rear"))
         {
             L.skid[1] = L.skid[0];
-            L.skid[1].z = 2.0f * L.center[2] - L.skid[0].z;
+            L.skid[1].z = 2.0f * T.center[2] - L.skid[0].z;
             colChanged = true;
         }
         ImGui::SameLine();
@@ -4151,24 +4344,29 @@ public:
                 car.Get<Components::State>().flags |= Components::State::Flags::physicsDirty;
             return changed;
         }
-        ImGui::SetItemTooltip("Skids back to the derived layout (R 30 mm, tub width, bottom 5 mm above the tub flat).\nThe tub box keeps its size; its rounding is at least 15 mm again.");
+        ImGui::SetItemTooltip("Skids back to the derived layout (R 30 mm, tub width, bottom 5 mm above the tub flat).\nThe tub box keeps its size; its rounding is at least 15 mm again. The shell and the wing stay.");
+        ImGui::TextUnformatted("handles on:");
+        const char* boxNames[RCBuggy::boxCount] = { "tub", "shell", "wing" };
+        for (int box = 0; box < RCBuggy::boxCount; box++)
+        {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!L.box[box].present);
+            ImGui::RadioButton(boxNames[box], &colBox, box);
+            ImGui::EndDisabled();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(?)");
+        ImGui::SetItemTooltip("Which box shows its handles in the views. Clicking inside a box selects it too.\nTub: the metal chassis, carries the mass. Shell and wing: massless, softer and bouncier contacts.");
         if (ImGui::BeginTable("colfields", 3, ImGuiTableFlags_SizingStretchSame))
         {
-            ImGui::TableSetupColumn("tub");
+            ImGui::TableSetupColumn("tub (metal chassis)");
             ImGui::TableSetupColumn("front skid");
             ImGui::TableSetupColumn("rear skid");
             ImGui::TableHeadersRow();
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::PushItemWidth(-70);
-            mm("length", L.half[2], 2.0f, 2.0f);
-            mm("width", L.half[0], 2.0f, 2.0f);
-            mm("height", L.half[1], 2.0f, 2.0f);
-            mm("centre z", L.center[2], 1.0f, -1000.0f);
-            mm("centre y", L.center[1], 1.0f, -1000.0f);
-            mm("rounding", L.rounding, 1.0f, 0.0f);
-            ImGui::Text("bottom %.1f mm", (L.center[1] - L.half[1]) * 1000.0f);
-            ImGui::SetItemTooltip("Above the ground of the design pose.");
+            boxFields(T);
             ImGui::PopItemWidth();
             for (int e = 0; e < 2; e++)
             {
@@ -4181,9 +4379,37 @@ public:
                 ImGui::SetItemTooltip("Straight part of the capsule; the round caps add a radius on each side.");
                 mm("axis z", k.z, 1.0f, -1000.0f);
                 mm("axis y", k.y, 1.0f, -1000.0f);
-                float aboveTub = (k.y - k.radius) - (L.center[1] - L.half[1]);
+                float aboveTub = (k.y - k.radius) - (T.center[1] - T.half[1]);
                 ImGui::Text("bottom %+.1f mm", aboveTub * 1000.0f);
                 ImGui::SetItemTooltip("Skid bottom vs the tub's flat bottom (+ = above).\nAt or below the tub flat it catches track steps the front tires would climb\n(measured: dead stop or launch at a 16 mm step); +5 mm never touches them\nand still lands first when the car is pitched past ~16 deg.");
+                ImGui::PopItemWidth();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (ImGui::BeginTable("colfieldsFlex", 2, ImGuiTableFlags_SizingStretchSame))
+        {
+            ImGui::TableSetupColumn("body shell");
+            ImGui::TableSetupColumn("wing");
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+            for (int box = RCBuggy::boxShell; box < RCBuggy::boxCount; box++)
+            {
+                RCBuggy::ColliderLayout::Box& B = L.box[box];
+                ImGui::TableSetColumnIndex(box - RCBuggy::boxShell);
+                ImGui::PushID(box);
+                ImGui::PushItemWidth(-70);
+                if (B.present)
+                {
+                    boxFields(B);
+                    if (ImGui::SmallButton("remove")) { B = RCBuggy::ColliderLayout::Box(); colChanged = true; }
+                }
+                else if (ImGui::SmallButton(box == RCBuggy::boxShell ? "add shell" : "add wing"))
+                {
+                    B = RCBuggy::DefaultBox(box, L, g);
+                    colBox = box;
+                    colChanged = true;
+                }
                 ImGui::PopItemWidth();
                 ImGui::PopID();
             }
@@ -4229,8 +4455,11 @@ public:
         }
         if (colChanged)
         {
-            float maxR = RCBuggy::MaxRounding(L.half);
-            if (L.rounding > maxR) L.rounding = maxR;
+            for (RCBuggy::ColliderLayout::Box& B : L.box)
+            {
+                float maxR = RCBuggy::MaxRounding(B.half);
+                if (B.rounding > maxR) B.rounding = maxR;
+            }
             RCBuggy::WriteColliderLayout(car, L);
         }
         return changed;
@@ -4389,7 +4618,9 @@ public:
         };
 
         ImGui::SeparatorText("colliders (live)");
-        check("tub", d.enabled[partTub], "The rounded box: chassis plate + body shell.\nOff = the car falls through the floor once the tires stop holding it.");
+        check("tub", d.enabled[partTub], "The rounded box of the metal chassis.\nOff = the car falls through the floor once the tires stop holding it.");
+        check("body shell", d.enabled[partShell], "The shell's rounded box, when the car has one.");
+        check("wing", d.enabled[partWing], "The wing's rounded box, when the car has one.");
         check("nose / tail skids", d.enabled[partSkid], "The two capsules across the car at the bottom front and rear edges.");
         check("tire cylinders", d.enabled[partTire], "Rigid tire colliders: walls, other cars, car on its side / roof.\nThe tire MODEL (ground cast, suspension, grip) is not affected.");
         ImGui::Indent();
@@ -4425,15 +4656,26 @@ public:
                 ImGui::SetItemTooltip("While the Jolt tub/skid colliders are off, points on the tub bottom corners and the skids push the chassis back out of the ground (stiff spring + damper, skid friction), so a hard landing cannot sink the chassis through the floor.");
             }
         }
-        auto friction = [](const char* label, std::atomic<float>& v, const char* tip)
+        auto partSlider = [](const char* label, std::atomic<float>& v, const char* tip)
         {
             float f = v.load(std::memory_order_relaxed);
-            if (ImGui::SliderFloat(label, &f, -0.05f, 1.0f, f < 0.0f ? "body's" : "%.2f"))
-                v.store(f < 0.0f ? -1.0f : f, std::memory_order_relaxed);
+            if (ImGui::SliderFloat(label, &f, 0.0f, 1.0f, "%.2f"))
+                v.store(f, std::memory_order_relaxed);
             ImGui::SetItemTooltip("%s", tip);
         };
-        friction("skid friction", d.skidFriction, "Friction of skid contacts (only ever lowers the combined friction).\nLeft end = the bodies' own combined friction.");
-        friction("tub friction", d.tubFriction, "Friction of tub contacts (only ever lowers the combined friction).\nLeft end = the bodies' own combined friction (chassis 0.3).");
+        const char* partNames[RCBuggy::partCount] = { "tub", "skid", "tire", "shell", "wing" };
+        for (int p = 0; p < RCBuggy::partCount; p++)
+        {
+            ImGui::PushID(p);
+            ImGui::SetNextItemWidth(120.0f);
+            partSlider("##friction", d.friction[p], "Friction of this part's contacts, whatever it touches (global debug value, not saved).");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120.0f);
+            partSlider("##restitution", d.restitution[p], "Restitution (bounce) of this part's contacts, whatever it touches (global debug value, not saved).");
+            ImGui::SameLine();
+            ImGui::Text("%s friction / restitution", partNames[p]);
+            ImGui::PopID();
+        }
 
         ImGui::SeparatorText("tire colliders (rebuild)");
         ImGui::SliderFloat("tire collider radius", &d.tireRadiusScale, 0.5f, 1.05f, "%.2f x");
@@ -4454,7 +4696,7 @@ public:
             ImGui::TableSetupColumn("deepest");
             ImGui::TableSetupColumn("peak");
             ImGui::TableHeadersRow();
-            const char* names[partCount] = { "tub", "skids", "tires" };
+            const char* names[partCount] = { "tub", "skids", "tires", "shell", "wing" };
             for (int p = 0; p < partCount; p++)
             {
                 ImGui::TableNextRow();
