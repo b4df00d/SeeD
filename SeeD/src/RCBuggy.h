@@ -6,7 +6,7 @@
 //
 // WHAT JOLT DOES. The chassis is an ordinary dynamic Jolt body (RigidBody + CollisionShape on the
 // same entity): Jolt integrates it, collides it with the track, rolls it over, lands it. Each tire
-// finds the ground with a Jolt narrow-phase CYLINDER cast the size of that tire, every physics step.
+// finds the ground with a Jolt narrow-phase SPHERE cast of that tire's radius, every ~0.7 ms.
 // The body's collider is a compound (RCBuggy::ChassisCompound): rounded tub, nose / tail skids,
 // and the four tires as cylinders that only take the contacts the tire cast does not.
 //
@@ -700,7 +700,7 @@ namespace RCBuggy
         double omega = 0;                   // wheel spin, rad/s, positive = rolling forward
         double spin = 0;                    // accumulated spin angle, for the wheel mesh
 
-        // ground, refreshed every Jolt step by the cylinder cast
+        // ground, refreshed every ~0.7 ms by the sphere cast
         bool hasGround = false;
         JPH::Vec3 groundPoint, groundNormal;
 
@@ -1038,10 +1038,11 @@ namespace RCBuggy
 
         // ---- sub-steps -------------------------------------------------------------------------
         // The tire's radial spring against 60-85 g of unsprung mass is ~45 Hz, the bump stop more;
-        // 0.35 ms sub-steps keep the semi-implicit integration well inside its stable range.
-        int n = (int)ceil(dt / 0.00035);
+        // 0.175 ms sub-steps keep the semi-implicit integration well inside its stable range.
+        const double subStepSeconds = 0.000175;
+        int n = (int)ceil(dt / subStepSeconds);
         if (n < 1) n = 1;
-        if (n > 64) n = 64;
+        if (n > 128) n = 128;
         const double h = dt / n;
 
         JPH::Vec3 forceSum = JPH::Vec3::sZero();
@@ -1075,15 +1076,28 @@ namespace RCBuggy
             ch.invInertia = b.GetMotionProperties()->GetInverseInertiaForRotation(JPH::Mat44::sRotation(ch.rot));
         };
 
-        // ---- ground: one Jolt cylinder cast per tire, every ~1.7 ms ----------------------------------
-        // The tire as a cylinder along its axle, from 30 mm above where the wheel is now (predicted
-        // chassis), down the chassis' own down axis far enough to cover full droop. The hit is then
-        // treated as a plane until the next cast: 15 mm of road at 9 m/s. Cast once per Jolt step, one
+        // ---- ground: one Jolt sphere cast per tire, every ~0.7 ms ------------------------------------
+        // A sphere of the tire's radius (2.5x cheaper than a cylinder), from 30 mm above where the wheel
+        // is now (predicted chassis), down the chassis' own down axis far enough to cover full droop. The
+        // hit is then treated as a plane until the next cast: 6 mm of road at 9 m/s. Cast once per Jolt step, one
         // step per frame ran a tire 15 cm into a ramp or a kerb it had not seen (cars flipped on the track).
         const JPH::IgnoreSingleBodyFilter bodyFilter(body);
         const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
         const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
-        const int castEvery = std::max(1, (int)(0.0017 / h + 0.5));
+        const double groundCastSeconds = 0.0007;
+        const int castEvery = std::max(1, (int)(groundCastSeconds / h + 0.5));
+        // A wall is not ground: steeper than ~65 deg from the chassis' up is left to the chassis
+        // collider (the tire cylinders in it, see ChassisCompound). Skipped inside the cast, because
+        // the sphere is wider than the tire and a wall beside it would hide the floor.
+        struct GroundCollector : JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector>
+        {
+            JPH::Vec3 up;
+            void AddHit(const JPH::ShapeCastResult& result) override
+            {
+                if (-result.mPenetrationAxis.NormalizedOr(-up).Dot(up) > groundMinUp)
+                    ClosestHitCollisionCollector::AddHit(result);
+            }
+        };
         double contactShare = 1.0;      // 1 / tires on the ground
         auto findGround = [&]()
         {
@@ -1096,35 +1110,26 @@ namespace RCBuggy
                 ReadSide(E.table, c.theta, beta, c.side, pose);
 
                 JPH::Vec3 W = JPH::Vec3(ch.transform * J(pose.wheel));
-                JPH::Vec3 axle = ch.rot * J(pose.axle);
                 const float lift = 0.03f;
                 const float reach = lift + 0.06f + std::max(0.0f, -ch.v.Dot(ch.up)) * (float)(castEvery * h);     // full droop, and the fall until the next cast
 
-                JPH::CylinderShape cylinder((float)(0.5 * E.width), (float)E.radius, 0.002f);
-                cylinder.SetEmbedded();
-                JPH::Quat cylRot = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), axle.NormalizedOr(JPH::Vec3::sAxisX()));
-                JPH::RMat44 start = JPH::RMat44::sRotationTranslation(cylRot, JPH::RVec3(W + ch.up * lift));
-                JPH::RShapeCast cast(&cylinder, JPH::Vec3::sOne(), start, -ch.up * reach);
+                JPH::SphereShape sphere((float)E.radius);
+                sphere.SetEmbedded();
+                JPH::RMat44 start = JPH::RMat44::sTranslation(JPH::RVec3(W + ch.up * lift));
+                JPH::RShapeCast cast(&sphere, JPH::Vec3::sOne(), start, -ch.up * reach);
 
                 JPH::ShapeCastSettings settings;
-                settings.mUseShrunkenShapeAndConvexRadius = true;
                 settings.mReturnDeepestPoint = true;
-                JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+                GroundCollector hit;
+                hit.up = ch.up;
                 ctx.mPhysicsSystem->GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), hit, bpFilter, objFilter, bodyFilter);
 
-                c.hasGround = false;
-                if (hit.HadHit())
+                c.hasGround = hit.HadHit();
+                if (c.hasGround)
                 {
-                    JPH::Vec3 normal = -hit.mHit.mPenetrationAxis.NormalizedOr(-ch.up);
-                    // A wall is not ground: steeper than ~65 deg from the chassis' up is left to the
-                    // chassis collider (the tire cylinders in it, see ChassisCompound).
-                    if (normal.Dot(ch.up) > groundMinUp)
-                    {
-                        c.hasGround = true;
-                        c.groundPoint = JPH::Vec3(hit.mHit.mContactPointOn2);
-                        c.groundNormal = normal;
-                        contacts++;
-                    }
+                    c.groundPoint = JPH::Vec3(hit.mHit.mContactPointOn2);
+                    c.groundNormal = -hit.mHit.mPenetrationAxis.NormalizedOr(-ch.up);
+                    contacts++;
                 }
             }
             contactShare = contacts > 0 ? 1.0 / contacts : 1.0;
