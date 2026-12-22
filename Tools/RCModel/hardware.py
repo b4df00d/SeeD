@@ -1,4 +1,4 @@
-"""Hardware both cars are built from: screws, links, bearings, shocks, wheels, electronics. Millimetres."""
+"""Hardware the cars are built from: screws, links, bearings, shocks, wheels, electronics. Millimetres."""
 import math
 
 from mathutils import Matrix, Vector
@@ -45,7 +45,7 @@ def ball_stud(center, direction, shim=1.0, reach=5.5):
     cyl("BallStuds", "Steel", c + n * 2, c + n * 4, 1.6)
     with at(frame(c + n * 3.6, c + n * reach)):
         lathe("BallStuds", "Steel", [(g.ngon(6, 5), 0), (g.ngon(6, 5), reach - 3.6)], 24)
-    ring("BallStuds", "AnodizedBlue", c + n * reach, c + n * (reach + shim), 3.6, 1.5, 24)
+    ring("BallStuds", "Anodized", c + n * reach, c + n * (reach + shim), 3.6, 1.5, 24)
     cyl("BallStuds", "Steel", c + n * (reach + shim), c + n * (reach + shim + 4), 1.45)
 
 
@@ -57,12 +57,12 @@ def turnbuckle(a, b, exposed, up=(0, 0, 1)):
     up = Vector(up)
     up = (up - axis * up.dot(axis)).normalized()
     for end, sign in ((a, 1), (b, -1)):
-        ring("Ballcups", "NylonGrey", end - up * 2.6, end + up * 2.6, 4.5, 2.3, 28, 0.7)
+        ring("Ballcups", "NylonLinks", end - up * 2.6, end + up * 2.6, 4.5, 2.3, 28, 0.7)
         neck = end + axis * sign * 3.4
         tip = middle - axis * sign * exposed / 2
         with at(frame(neck, tip)):
             length = (tip - neck).length
-            lathe("Ballcups", "NylonGrey", [(2.2, 0), (2.6, length * .25), (2.85, length * .45), (2.85, length - .5),
+            lathe("Ballcups", "NylonLinks", [(2.2, 0), (2.6, length * .25), (2.85, length * .45), (2.85, length - .5),
                                             (2.4, length)], 24)
     half = axis * (exposed / 2 + 1)
     cyl("Turnbuckle", "Steel", middle - half, middle + half, 1.6)
@@ -75,7 +75,7 @@ def bearing(a, b, outer, inner):
     a, b = Vector(a), Vector(b)
     n = (b - a).normalized()
     ring("Bearings", "Steel", a, b, outer, outer * .84, 32, .15)
-    ring("Bearings", "AnodizedBlue", a + n * .3, b - n * .3, outer * .84, inner * 1.25, 32, .1)
+    ring("Bearings", "BearingSeal", a + n * .3, b - n * .3, outer * .84, inner * 1.25, 32, .1)
     ring("Bearings", "Steel", a, b, inner * 1.25, inner, 32, .1)
 
 
@@ -95,7 +95,7 @@ def shock(top, bottom, bodyLength, inverted, coils, topAxis=(0, 1, 0), bottomAxi
         socket_screw('S', (0, 4.2, L), (0, 1, 0), 3)
         # Body: knurled lip, threads, smooth end, bottom cap
         lip = g.knurl(60, 9.0, .45)
-        lathe("Body", "Aluminium", [(7, L - 11), (lip, L - 11.2), (lip, L - 13.4), (7, L - 13.6)], 240)
+        lathe("Body", "ShockBody", [(7, L - 11), (lip, L - 11.2), (lip, L - 13.4), (7, L - 13.6)], 240)
         threadTop, threadEnd, bodyEnd = L - 13.6, L - 11 - bodyLength * .72, L - 11 - bodyLength
         turns = int((threadTop - threadEnd) / .7)
         profile = [(7.2, threadTop)]
@@ -103,23 +103,23 @@ def shock(top, bottom, bodyLength, inverted, coils, topAxis=(0, 1, 0), bottomAxi
             z = threadTop - i * .7
             profile += [(7.35, z - .15), (6.95, z - .5)]
         profile += [(6.7, threadEnd), (6.7, bodyEnd + 2.5), (6, bodyEnd + 1.5), (5.2, bodyEnd)]
-        lathe("Body", "Aluminium", profile, 40)
+        lathe("Body", "ShockBody", profile, 40)
         collar = L - 18.2
         blue = g.knurl(48, 9.2, .5)
-        lathe("Collar", "AnodizedBlue", [(7.2, collar + 4), (blue, collar + 3.8), (blue, collar + 1.2), (8.2, collar + 1),
+        lathe("Collar", "Anodized", [(7.2, collar + 4), (blue, collar + 3.8), (blue, collar + 1.2), (8.2, collar + 1),
                                          (8.2, collar), (7.2, collar)], 192)
         cap = g.knurl(36, 5.8, .45)
-        lathe("BottomCap", "AnodizedBlue", [(5, bodyEnd + .6), (cap, bodyEnd + .3), (cap, bodyEnd - 5), (4.6, bodyEnd - 5.6),
+        lathe("BottomCap", "Anodized", [(5, bodyEnd + .6), (cap, bodyEnd + .3), (cap, bodyEnd - 5), (4.6, bodyEnd - 5.6),
                                             (0, bodyEnd - 5.6)], 144)
-        cyl("Shaft", "TitaniumNitride", (0, 0, 7), (0, 0, bodyEnd - 5), 1.5, .1)
+        cyl("Shaft", "ShockShaft", (0, 0, 7), (0, 0, bodyEnd - 5), 1.5, .1)
         spacer = 5 if inverted else 2
         cyl("Limiter", "NylonWhite", (0, 0, bodyEnd - 5.6 - spacer), (0, 0, bodyEnd - 5.6), 2.7, .2)
         # Eyelet and spring cup
         axis = _local_axis(shaftEye, capEye, capAxis, shaftAxis)
-        ring("Eyelet", "NylonGrey", axis * -2.6, axis * 2.6, 4.3, 2.4, 28, .6)
+        ring("Eyelet", "NylonLinks", axis * -2.6, axis * 2.6, 4.3, 2.4, 28, .6)
         ball("Eyelet", "SteelBlack", (0, 0, 0), 2.7)
         cyl("EyeletPin", "SteelBlack", axis * -5, axis * 6, 1.5)
-        cyl("Eyelet", "NylonGrey", (0, 0, 3.6), (0, 0, 9), 2.7, .4)
+        cyl("Eyelet", "NylonLinks", (0, 0, 3.6), (0, 0, 9), 2.7, .4)
         lathe("SpringCup", "NylonBlack", [(2.7, 6.5), (4.6, 6.8), (6.4, 10.2), (9.3, 11), (9.3, 12.2), (7.2, 12.4),
                                           (7.0, 15), (6.2, 15), (5.8, 11.6), (1.7, 11)], 40)
         # Spring with closed ends
@@ -143,7 +143,8 @@ def _local_axis(origin, target, side, worldAxis):
 
 
 def tire(outerR, halfWidth, rows, count, pin, pinHeight, staggerRows=True, bead=30.5):
-    """Lathed carcass plus real tread pins. Wheel frame: Z = outboard axis."""
+    """Lathed carcass plus real tread pins. Wheel frame: Z = outboard axis. pin: size, or one size per row."""
+    pins = pin if isinstance(pin, list) else [pin] * rows
     r = outerR - pinHeight
     hw = halfWidth
     crown = lambda z: r - 1.6 * (abs(z) / hw) ** 3
@@ -158,7 +159,7 @@ def tire(outerR, halfWidth, rows, count, pin, pinHeight, staggerRows=True, bead=
         for k in range(count):
             a = 360 * (k + (.5 if staggerRows and i % 2 else 0)) / count
             with at(rot('Z', a) @ move(base, 0, z) @ rot('Y', -lean)):
-                _pin(pin, pinHeight + .4)
+                _pin(pins[i], pinHeight + .4)
 
 
 def _pin(size, height):
@@ -192,8 +193,8 @@ def wheel_axis(camber):
 AXIAL = Matrix(((0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 0), (0, 0, 0, 1)))  # car X, Y, Z -> along the motor, sideways, up
 
 
-def motor():
-    """Reedy Sonic 540. Local Z runs from the pinion end to the endbell, Y is up, solder tabs on the +X side."""
+def motor(name="SONIC", mark="R"):
+    """540 brushless motor. Local Z runs from the pinion end to the endbell, Y is up, solder tabs on the +X side."""
     R = 17.9
     with at(rot('Z', -90)):
         lathe("Motor", "ElectronicsBlack", [(0, 0), (R - 1.2, 0), (R - .6, .6), (R - .6, 5), (R, 5.6), (R, 40), (R - .8, 40.6)], 64)
@@ -203,7 +204,7 @@ def motor():
         ringTicks = g.knurl(60, 14.8, .4)
         lathe("Motor", "Aluminium", [(11.4, 48.9), (11.4, 49.25), (ringTicks, 49.25), (ringTicks, 48.9)], 240, closed=True)
         with at(move(0, 0, 51.6) @ rot('Z', -90)):
-            g.text("Motor", "LabelWhite", "R", 11, .12, .2, .6)
+            g.text("Motor", "LabelWhite", mark, 11, .12, .2, .6)
         for a in (30, 150, 270):
             a = math.radians(a)
             socket_screw('B', (14 * math.cos(a), 14 * math.sin(a), 49), (0, 0, 1), 3, 2.5)
@@ -214,10 +215,10 @@ def motor():
         a = math.radians(72 * k + 18)
         box("Motor", "Aluminium", ((R - .25) * math.cos(a), (R - .25) * math.sin(a), 7.5), (.9, 9, 7), .3, rot('Z', math.degrees(a)))
     with at(move(-7, 16.75, 24.5) @ AXIAL @ rot('X', 23)):
-        g.text("Motor", "LabelWhite", "SONIC", 7.5, .3, .3, .2)
+        g.text("Motor", "LabelWhite", name, 7.5, .3, .3, .2)
 
 
-def fan():
+def fan(mark="R"):
     """30 mm fan, air along local Z."""
     plate("Fan", "ElectronicsBlack", [(-15, -15, 2), (15, -15, 2), (15, 15, 2), (-15, 15, 2)], 10, [circle(0, 0, 13.2, 36)], .8, 0)
     cyl("Fan", "ElectronicsBlack", (0, 0, -4), (0, 0, 4.4), 7.2, .5)
@@ -225,7 +226,7 @@ def fan():
         with at(rot('Z', k * 360 / 7)):
             box("Fan", "ElectronicsBlack", (9.8, 0, 0), (6.4, 7.5, .9), .3, rot('X', 38))
     with at(move(0, 0, 4.5)):
-        g.text("Fan", "LabelWhite", "R", 9, .12, .2, .5)
+        g.text("Fan", "LabelWhite", mark, 9, .12, .2, .5)
     for x in (-12, 12):
         for y in (-12, 12):
             socket_screw('B', (x, y, 5), (0, 0, 1), 4, 2.5)
@@ -234,17 +235,17 @@ def fan():
             box("Fan", "Aluminium", (s * 15, 4 + k * 3, 0), (.3, 1.2, 8), .1)
 
 
-def battery():
+def battery(name="ZAPPERS", brand="REEDY", stripes=("LabelBlue", "LabelRed")):
     """Shorty LiPo, 96 x 47 along local X, standing on Z = 0."""
     box("Battery", "ElectronicsBlack", (0, 0, 11.5), (96, 47, 21), 1.6)
     for y, turn in ((16, 180), (-16, 0)):
         box("Battery", "LabelWhite", (0, y, 22.05), (80, 13, .3), .1)
-        for x, mat in ((-34, "LabelBlue"), (31, "LabelBlue"), (-38, "LabelRed")):
-            box("Battery", mat, (x, y, 22.15), (8 if mat == "LabelBlue" else 5, 12.8, .3), .1)
+        for x, mat in ((-34, stripes[0]), (31, stripes[0]), (-38, stripes[1])):
+            box("Battery", mat, (x, y, 22.15), (5 if x == -38 else 8, 12.8, .3), .1)
         with at(move(4, y, 22.4) @ rot('Z', turn)):
-            g.text("Battery", "LabelBlack", "ZAPPERS", 11, .12, .3, .3)
+            g.text("Battery", "LabelBlack", name, 11, .12, .3, .3)
     with at(move(0, 0, 22.3)):
-        g.text("Battery", "NylonGrey", "REEDY", 12, .5, .25, .4)
+        g.text("Battery", "NylonLinks", brand, 12, .5, .25, .4)
     for x in (-41, 41):
         for y in (17.5, -17.5):
             cyl("Battery", "Gold", (x, y, 21.5), (x, y, 22.3), 2.2)

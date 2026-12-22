@@ -29,7 +29,7 @@ def build(car, shell, views):
     bpy.context.scene.unit_settings.length_unit = 'MILLIMETERS'
     os.makedirs(textures, exist_ok=True)
 
-    materials.create(textures)
+    materials.create(textures, car.FINISHES)
     shell.paint(textures)
     car.build()
     with geometry.group("Body"):

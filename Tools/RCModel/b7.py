@@ -22,8 +22,8 @@ def rear_hub(axle, camberOuter, joint, hexLength):
         cyl("HubCarrier", "NylonBlack", (87, y + dy, z + 13.5), (95.2, y + dy, z + 13.5), 4.4, .7)
         socket_screw('B', (95.2, y + dy, z + 13.5), (1, 0, 0), 9)
     with at(move(85.6, y, z + 13.5) @ rot('Y', 90)):
-        plate("LinkMount", "AnodizedBlue", hull([(0, -8, 4.4), (0, 8, 4.4)]), 2.8, [], .4, 0)
-    box("LinkMount", "AnodizedBlue", (88.5, 147, z + 16), (8, 8, 4), .8)
+        plate("LinkMount", "Anodized", hull([(0, -8, 4.4), (0, 8, 4.4)]), 2.8, [], .4, 0)
+    box("LinkMount", "Anodized", (88.5, 147, z + 16), (8, 8, 4), .8)
     ball_stud(camberOuter, (0, 0, -1), .6, 4)
     hub = Vector((88, y, z))
     cyl("DriveShaft", "SteelBlack", joint, hub, 2.1, .3)
@@ -31,9 +31,9 @@ def rear_hub(axle, camberOuter, joint, hexLength):
     cyl("DriveShaft", "Steel", joint + Vector((0, 0, -6)), joint + Vector((0, 0, 6)), 1, .2)
     cyl("DriveShaft", "SteelBlack", hub + Vector((-5, 0, 0)), hub + Vector((3, 0, 0)), 5.6, .8)
     cyl("Axle", "SteelBlack", (90, y, z), (face + 14, y, z), 2.45, .4)
-    ring("Axle", "AnodizedBlue", (98.7, y, z), (100, y, z), 5, 2.5, 24)
+    ring("Axle", "Anodized", (98.7, y, z), (100, y, z), 5, 2.5, 24)
     with at(frame((100, y, z), (face, y, z))):
-        lathe("Axle", "AnodizedBlue", [(g.ngon(6, 11), 0), (g.ngon(6, 12), .5), (g.ngon(6, 12), hexLength - .5), (g.ngon(6, 11), hexLength)], 36)
+        lathe("Axle", "Anodized", [(g.ngon(6, 11), 0), (g.ngon(6, 12), .5), (g.ngon(6, 12), hexLength - .5), (g.ngon(6, 11), hexLength)], 36)
 
 
 # ---------------------------------------------------------------- rear wing

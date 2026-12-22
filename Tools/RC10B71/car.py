@@ -14,6 +14,7 @@ from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, 
                       wheel_axis)
 
 NAME = "RC10B7.1"
+FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
 SHOCK_INVERTED = {"FrontShock": False, "RearShock": True}  # True: cap on the arm, shaft up
 WHEELBASE = 285.0
 FRONT_Y, REAR_Y = -WHEELBASE / 2, WHEELBASE / 2
@@ -95,7 +96,7 @@ def front_brace():
 
 def bulkhead():
     with at(KICK):
-        box("Bulkhead", "AnodizedBlue", (0, -36, -3.5), (22, 8, 7), 1.2)
+        box("Bulkhead", "Anodized", (0, -36, -3.5), (22, 8, 7), 1.2)
         box("Bulkhead", "NylonBlack", (0, -50, -3.5), (27, 34, 7), 1.2)
         # Ball-stud mount, -2 mm version: arms that carry the inner camber balls and the tower foot.
         half = [(0, -36), (13, -36), (15, -45), (25, -45, 3), (26.5, -48, 3), (26, -56, 3), (19, -59, 3), (12, -63, 2),
@@ -129,11 +130,11 @@ def steering_bellcrank(s):
     """Inside the kick frame: post, high-position bellcrank and half of the steering rack."""
     x = s * 11.5
     cyl("Steering", "NylonBlack", (x, -20, 2.5), (x, -20, 20), 5.5, .6)
-    ring("Steering", "AnodizedBlue", (x, -20, 20), (x, -20, 21), 4.6, 2, 24)
+    ring("Steering", "Anodized", (x, -20, 20), (x, -20, 21), 4.6, 2, 24)
     socket_screw('S', (x, -20, 21), (0, 0, 1), 10)
     beam("Steering", "NylonBlack", [(x, -20, 17, 10, 6), (x + s * 1.5, -4, 17, 7.5, 6)], smooth=1, chamfer=1.4)
     cyl("Steering", "NylonBlack", (x + s * 1.5, -3, 14), (x + s * 1.5, -3, 20), 4.2, .8)
-    ring("Steering", "AnodizedBlue", (x + s * 1.5, -3, 13), (x + s * 1.5, -3, 14), 4.6, 2, 24)
+    ring("Steering", "Anodized", (x + s * 1.5, -3, 13), (x + s * 1.5, -3, 14), 4.6, 2, 24)
     beam("Steering", "NylonBlack", [(0, -3, 10, 8, 5.5), (x + s * 1.5, -3, 10, 8, 5.5), (s * 21, -7, 10, 6, 8)], smooth=1)
 
 
@@ -163,10 +164,10 @@ def servo():
         for end, other in ((a, b), (b, a)):
             axis = (other - end).normalized()
             up = Vector((0, 1, 0)) if end is a else Vector((0, 0, 1))
-            ring("ServoLink", "NylonGrey", end - up * 2.6, end + up * 2.6, 4.4, 2.3, 28, .7)
-            cyl("ServoLink", "NylonGrey", end + axis * 3.4, end + axis * 11, 2.7)
+            ring("ServoLink", "NylonLinks", end - up * 2.6, end + up * 2.6, 4.4, 2.3, 28, .7)
+            cyl("ServoLink", "NylonLinks", end + axis * 3.4, end + axis * 11, 2.7)
         middle, axis = (a + b) / 2, (b - a).normalized()
-        cyl("ServoLink", "AnodizedBlue", middle - axis, middle + axis, 3.3)
+        cyl("ServoLink", "Anodized", middle - axis, middle + axis, 3.3)
 
 
 # ---------------------------------------------------------------- front end
@@ -187,7 +188,7 @@ def front_tower():
         for x, z in ((12.8, 34), (15.5, 15)):
             socket_screw('F', (s * x, -46.05, z), (0, -1, 0), 8)
         socket_screw('B', (s * 10.5, -50.2, 53.8), (0, -1, 0), 6, 2.5)
-        cyl("ShockMounts", "AnodizedBlue", (s * 31, -42, 60), (s * 31, -36, 60), 3.4, .4)
+        cyl("ShockMounts", "Anodized", (s * 31, -42, 60), (s * 31, -36, 60), 3.4, .4)
 
 
 FRONT_AXLE = Vector((FRONT_TRACK, FRONT_Y, FRONT_TIRE_R))
@@ -274,10 +275,10 @@ def steering_block():
     ball_stud(STEER_OUTER, (0, 0, -1), .8, 1.2)
     # Axle with its 6.5 mm hex
     y, z = axle.y, axle.z
-    cyl("Axle", "AnodizedBlue", (94, y, z), (126, y, z), 2.45, .4)
-    ring("Axle", "AnodizedBlue", (108.2, y, z), (110.5, y, z), 4.2, 2.4, 24)
+    cyl("Axle", "Anodized", (94, y, z), (126, y, z), 2.45, .4)
+    ring("Axle", "Anodized", (108.2, y, z), (110.5, y, z), 4.2, 2.4, 24)
     with at(frame((110.5, y, z), (115, y, z))):
-        lathe("Axle", "AnodizedBlue", [(g.ngon(6, 11), 0), (g.ngon(6, 12), .5), (g.ngon(6, 12), 4), (g.ngon(6, 11), 4.5)], 36)
+        lathe("Axle", "Anodized", [(g.ngon(6, 11), 0), (g.ngon(6, 12), .5), (g.ngon(6, 12), 4), (g.ngon(6, 11), 4.5)], 36)
 
 
 # ---------------------------------------------------------------- rear end
@@ -327,7 +328,7 @@ def gearbox():
         motorPlate = hull([(MOTOR[0], MOTOR[1], 18.5), (TOP_SHAFT[0], TOP_SHAFT[1], 14), (113, 58, 6), (90, 18.5, 3)])
         with at(move(-22.8, 0, 0) @ alongX):
             plate("MotorPlate", "NylonBlack", motorPlate, 3.4, [circle(MOTOR[0], MOTOR[1], 6.5)], .5, 0)
-            plate("MotorPlate", "AnodizedBlue", circle(MOTOR[0], MOTOR[1], 18.9, 48), 2.2,
+            plate("MotorPlate", "Anodized", circle(MOTOR[0], MOTOR[1], 18.9, 48), 2.2,
                   [circle(MOTOR[0], MOTOR[1], 6.6)], .3, 0)
         y, z = TOP_SHAFT
         arc = [math.radians(a) for a in range(10, 121, 10)]
@@ -363,23 +364,23 @@ def gearbox():
 def rear_mounts():
     """Blue C and D arm mounts, camber-link mount and rear bumper-side parts."""
     for s in (-1, 1):
-        box("ArmMounts", "AnodizedBlue", (s * 19, 121.5, 21), (13, 6, 12), 2.4)
+        box("ArmMounts", "Anodized", (s * 19, 121.5, 21), (13, 6, 12), 2.4)
         box("ArmMounts", "NylonWhite", (s * 19.5, 118.4, 21.5), (6.5, .8, 6.5), .3)
-        box("ArmMounts", "AnodizedBlue", (s * 20, 164, 21), (14, 6.5, 12), 2.6)
+        box("ArmMounts", "Anodized", (s * 20, 164, 21), (14, 6.5, 12), 2.6)
         box("ArmMounts", "NylonWhite", (s * 20.5, 167.2, 21.5), (6.5, .8, 6.5), .3)
         cyl("Hardware", "Steel", (s * 19.5, 119, 21.5), (s * 19.5, 167, 21.5), 1.5)
         socket_screw('B', (s * 10, 160, 58.5), (0, 0, 1), 8)
         ball_stud(REAR_CAMBER_INNER if s > 0 else g.MIRROR @ REAR_CAMBER_INNER, (0, 0, -1), 3, 3)
-    box("ArmMounts", "AnodizedBlue", (0, 164, 19), (28, 6.5, 6), 1.2)
-    beam("LinkMount", "AnodizedBlue", [(-25, 158, 55.5), (-12, 160, 55.5), (12, 160, 55.5), (25, 158, 55.5)], 10, 5, smooth=1)
+    box("ArmMounts", "Anodized", (0, 164, 19), (28, 6.5, 6), 1.2)
+    beam("LinkMount", "Anodized", [(-25, 158, 55.5), (-12, 160, 55.5), (12, 160, 55.5), (25, 158, 55.5)], 10, 5, smooth=1)
     # Anti-roll bar, 1.2 mm
     box("AntiRollBar", "NylonBlack", (0, 166, 36), (30, 9, 9), 1.5)
     for s in (-1, 1):
-        cyl("AntiRollBar", "AnodizedBlue", (s * 16, 169, 36), (s * 21, 169, 36), 3.6, .5)
-        cyl("AntiRollBar", "AnodizedBlue", (s * 55, 146, 37), (s * 50, 149, 37), 3.4, .5)
-        tube("AntiRollBar", "NylonGrey", [(s * 53, 147.5, 37), (s * 53, 148, 31), (s * 52, 149, 27)], 2.2)
-        ball("AntiRollBar", "NylonGrey", (s * 53, 147.5, 37), 4)
-        ball("AntiRollBar", "NylonGrey", (s * 52, 149, 27), 3.6)
+        cyl("AntiRollBar", "Anodized", (s * 16, 169, 36), (s * 21, 169, 36), 3.6, .5)
+        cyl("AntiRollBar", "Anodized", (s * 55, 146, 37), (s * 50, 149, 37), 3.4, .5)
+        tube("AntiRollBar", "NylonLinks", [(s * 53, 147.5, 37), (s * 53, 148, 31), (s * 52, 149, 27)], 2.2)
+        ball("AntiRollBar", "NylonLinks", (s * 53, 147.5, 37), 4)
+        ball("AntiRollBar", "NylonLinks", (s * 52, 149, 27), 3.6)
     tube("AntiRollBar", "SteelBlack", [(-56, 145.5, 37), (-24, 168, 36), (-21, 169, 36), (21, 169, 36), (24, 168, 36),
                                        (56, 145.5, 37)], .6, 10)
 
@@ -400,7 +401,7 @@ def rear_arm():
     cyl("Hardware", "Steel", (95, 125, 28), (95, 161, 28), 1.5)
     x, y, z = REAR_SHOCK_BOTTOM
     with at(frame((x, 118, z), (x, y + 3, z))):
-        lathe("ShockMounts", "AnodizedBlue", [(g.ngon(6, 7), 0), (g.ngon(6, 7), 2.6), (3, 4)], 36)
+        lathe("ShockMounts", "Anodized", [(g.ngon(6, 7), 0), (g.ngon(6, 7), 2.6), (3, 4)], 36)
     cyl("Hardware", "SteelBlack", (x, 122, z), (x, y - 5, z), 1.5)
     lock_nut((x, y - 4.2, z), (0, -1, 0), 5.5, 4, flange=3.8)
     for p in ((95, 126.5, 28),):
@@ -429,7 +430,7 @@ def rear_tower():
                 socket_screw('B', (s * x, TOWER_Y - 2, z - dz), (0, -1, 0), 10)
             x = REAR_SHOCK_TOP.x
             with at(frame((s * x, TOWER_Y - 2, REAR_SHOCK_TOP.z), (s * x, TOWER_Y - 8.5, REAR_SHOCK_TOP.z))):
-                lathe("ShockMounts", "AnodizedBlue", [(4, 0), (4, 1), (g.ngon(6, 7.5), 1.2), (g.ngon(6, 7.5), 5), (3, 6.5)], 36)
+                lathe("ShockMounts", "Anodized", [(4, 0), (4, 1), (g.ngon(6, 7.5), 1.2), (g.ngon(6, 7.5), 5), (3, 6.5)], 36)
             cyl("Hardware", "SteelBlack", (s * x, TOWER_Y + 4, REAR_SHOCK_TOP.z), (s * x, 122, REAR_SHOCK_TOP.z), 1.5)
             lock_nut((s * x, 125.5, REAR_SHOCK_TOP.z), (0, -1, 0), 5.5, 4.2, flange=3.8)
 
@@ -499,9 +500,9 @@ def rear_wheel():
 def front_roll_bar():
     with at(KICK):
         for s in (-1, 1):
-            cyl("AntiRollBar", "AnodizedBlue", (s * 17, -34, 3), (s * 28, -34, 3), 3.4, .6)
-            ball("AntiRollBar", "NylonGrey", (s * 34, -49, 6), 3.4)
-            cyl("AntiRollBar", "NylonGrey", (s * 34, -49, 6), (s * 34, -49, -2), 2)
+            cyl("AntiRollBar", "Anodized", (s * 17, -34, 3), (s * 28, -34, 3), 3.4, .6)
+            ball("AntiRollBar", "NylonLinks", (s * 34, -49, 6), 3.4)
+            cyl("AntiRollBar", "NylonLinks", (s * 34, -49, 6), (s * 34, -49, -2), 2)
         tube("AntiRollBar", "SteelBlack", [(-34, -50, 6), (-33, -36, 3.5), (-29, -34, 3), (29, -34, 3), (33, -36, 3.5),
                                            (34, -50, 6)], .55, 10)
 
