@@ -26,3 +26,6 @@ __pycache__/
 /Tools/B71Model/Match/work/
 assetLibrary.txt
 /Deploy
+
+# RC car models (RC10B71, RC10B84...): build.py regenerates everything in out.
+/Tools/*/out/

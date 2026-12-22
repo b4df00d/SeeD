@@ -1,0 +1,99 @@
+# SeeD RC buggy setup -- [section] then key = value, '#' comments.
+# car: RC10B7.1 modelled from scratch (Tools\RC10B71 of the SeeD repo writes this file: build.py --seed)
+# Sheet, mass and colliders: 'b71 10.rcsetup', with this model's tires, the colliders and centre of mass moved
+# with the wheels, and the bellcrank throw raised for this model's longer steering arms.
+
+[RCBuggy]
+fourWheelDrive = 0
+motorTurns = 13.5
+motorTiming = 0
+batteryVoltage = 7.4
+batteryResistance = 0.006
+currentLimit = 60
+dragBrake = 0.07
+brakeStrength = 0.8
+reverseStrength = 0.5
+pinion = 24
+spur = 72
+transmissionRatio = 2.6
+slipperTorque = 0.45000002
+rearDiffType = 0
+rearDiffOil = 20000
+frontDiffType = 0
+frontDiffOil = 10000
+ballDiffTorque = 0.15
+rideHeightFront = 13
+camberFront = -2
+toeFront = -0.5
+springRateFront = 2.3
+shockOilFront = 40
+pistonHolesFront = 2
+pistonHoleFront = 1.8
+shockStrokeFront = 23
+shockLengthFront = 0
+antiRollBarFront = 1.1
+rideHeightRear = 14
+camberRear = -1.5
+springRateRear = 2.3
+shockOilRear = 35
+pistonHolesRear = 2
+pistonHoleRear = 1.9
+shockStrokeRear = 29
+shockLengthRear = 0
+antiRollBarRear = 1.4
+shockBore = 13
+pistonThickness = 1.6
+steeringThrow = 24
+servoSpeed = 0.11
+tireGripFront = 1.9
+tireGripRear = 2.25
+tireRateFront = 6
+tireRateRear = 8
+surfaceGrip = 1
+tirePeakSlipAngle = 12
+tirePeakSlipRatio = 0.15
+wingAngle = 3
+unsprungMassFront = 60
+unsprungMassRear = 85
+tireSlideGrip = 0.81
+tireWidthFront = 27
+tireWidthRear = 40
+escPunch = 0.15
+tireDiameterFront = 80
+tireDiameterRear = 82
+
+[RigidBody]
+mass = 1.492
+friction = 0.3
+restitution = 0.1
+linearDamping = 0
+angularDamping = 0.01
+gravityFactor = 1
+allowSleeping = 0
+
+[CollisionShape]
+halfExtent = 0.058 0.00736358 0.158
+offset = 0 0.0411 -0.0173
+convexRadius = 0.00368179
+overrideCenterOfMass = 1
+centerOfMass = 0 0.0345 -0.0203
+
+[RCBuggyGeometry]
+colliderAuthored = 1
+skidRadiusFront = 0.03
+skidHalfWidthFront = 0.058
+skidYFront = 0.0644
+skidZFront = 0.1295
+skidRadiusRear = 0.03
+skidHalfWidthRear = 0.058
+skidYRear = 0.0498
+skidZRear = -0.1593
+shellHalfExtent = 0.058 0.01734 0.1159
+shellCenter = 0 0.0658 -0.0165
+shellRounding = 0.00867
+wingHalfExtent = 0.085 0.0186 0.034
+wingCenter = 0 0.108 -0.186
+wingRounding = 0.0015
+constraintCount = 0
+onboardCameraPosition = 0 0.106 -0.172
+onboardCameraAngles = 10 0 0
