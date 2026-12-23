@@ -2776,7 +2776,7 @@ public:
                             state.flags |= Components::State::Flags::vehicleDirty;
 
                             // Mesh data (noRayTracing) is baked into each referencing instance's
-                            // rtFlags by UpdateInstances, which only revisits dirty instances
+                            // flags by UpdateInstances, which only revisits dirty instances
                             if (metaData.mask == Components::Mesh::mask)
                             {
                                 World::EntityList result = world.Query(Components::Instance::mask, 0, false);

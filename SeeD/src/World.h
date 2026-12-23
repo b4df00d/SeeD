@@ -295,6 +295,7 @@ namespace Components
         Handle<Mesh> mesh;
         Handle<Material> material;
         float4 boundingSphereOverride;
+        bool hidden = false; // kept up to date and streamed in, but neither drawn nor ray traced. Set instanceDirty with it
     };
 
     struct State : ComponentBase<State>

@@ -27,3 +27,4 @@ pivot, a direct child of `XB2-26`: `FrontWheel_L`, `FrontKnuckle_L`, `FrontArm_L
 - Estimated from the photos: heights, body shell, wings, livery.
 - Taken from the RC10B7.1 for want of a figure: ride height, camber, toe, spring rates, mass, centre of mass, tire grip.
 - Motor, speed control, servo, receiver, battery, wheels and tires are not in the kit and are generic. No wiring.
+  Front tires are 22 mm wide, the figure Pro-Line publishes for its 2WD carpet fronts.

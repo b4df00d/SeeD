@@ -81,9 +81,10 @@ namespace ImportAssimp
                     v.tx = m->mTangents[j].x;
                     v.ty = m->mTangents[j].y;
                     v.tz = m->mTangents[j].z;
-                    v.bx = m->mBitangents[j].x;
-                    v.by = m->mBitangents[j].y;
-                    v.bz = m->mBitangents[j].z;
+                    // MakeLeftHanded turns the bitangent toward +v (green down); normal maps are green up
+                    v.bx = -m->mBitangents[j].x;
+                    v.by = -m->mBitangents[j].y;
+                    v.bz = -m->mBitangents[j].z;
                 }
             }
 

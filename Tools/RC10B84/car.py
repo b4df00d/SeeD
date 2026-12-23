@@ -10,8 +10,9 @@ from mathutils import Matrix, Vector
 import b7
 import geometry as g
 from geometry import at, ball, beam, box, circle, cyl, frame, group, hull, lathe, move, plate, ring, rot, symmetric, tube
-from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, tire, turnbuckle, wheel,
+from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, turnbuckle,
                       wheel_axis)
+from wheels import tire, wheel
 
 NAME = "RC10B84"
 FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
@@ -671,7 +672,7 @@ def wires():
 def front_wheel():
     hw, axle = FRONT_TIRE_W / 2, FRONT_AXLE
     with at(frame(axle, axle + wheel_axis(FRONT_CAMBER))):
-        tire(FRONT_TIRE_R, hw, 13, 64, 2.0, 1.7)
+        tire("FrontTread", FRONT_TIRE_R, hw, 13, 64, 2.0, 1.7)
         wheel(hw, 6, 9.5)
         lock_nut((0, 0, 8.7), (0, 0, 1), 7, 5.2, "SteelBlack", 5)
 
@@ -679,7 +680,7 @@ def front_wheel():
 def rear_wheel():
     hw, axle = REAR_TIRE_W / 2, REAR_AXLE
     with at(frame(axle, axle + wheel_axis(REAR_CAMBER))):
-        tire(REAR_TIRE_R, hw, 23, 100, 1.25, 1.3)
+        tire("RearTread", REAR_TIRE_R, hw, 23, 100, 1.25, 1.3)
         wheel(hw, 2, 12.5)
         lock_nut((0, 0, 11.7), (0, 0, 1), 7, 5.2, "SteelBlack", 5)
 

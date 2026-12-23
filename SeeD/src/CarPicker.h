@@ -172,6 +172,8 @@ private:
             world.Unload(pickedLoad);
         pickedLoad = loaded;
 
+        if (!c.visual.empty())
+            RCBuggyVisual::SetFile(next, c.visual);     // prefabs saved before the car carried it
         world.GetSystem<RCBuggy::Driver>().vehicle = next;
         world.StructureChanged();
         picked = next;

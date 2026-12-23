@@ -9,8 +9,9 @@ from mathutils import Matrix, Vector
 
 import geometry as g
 from geometry import at, ball, beam, box, circle, cyl, frame, group, hull, lathe, move, plate, ring, rot, symmetric, tube
-from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, tire, turnbuckle, wheel,
+from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, turnbuckle,
                       wheel_axis)
+from wheels import tire, wheel
 
 NAME = "XB2-26"
 FINISHES = {
@@ -28,7 +29,7 @@ FRONT_Y, REAR_Y = -WHEELBASE / 2, WHEELBASE / 2
 RIDE_HEIGHT = 13.0
 BASE = RIDE_HEIGHT + 2.5  # top of the chassis plate
 FRONT_TIRE_R, REAR_TIRE_R = 40.0, 41.5
-FRONT_TIRE_W, REAR_TIRE_W = 28.0, 42.0
+FRONT_TIRE_W, REAR_TIRE_W = 22.0, 42.0
 KICK_UP = 22.0
 KICK_Y = -107.5
 CASTER = 24.5  # kick-up plus the 2.5 degree insert
@@ -631,15 +632,15 @@ def speed_control():
 def front_wheel():
     hw = FRONT_TIRE_W / 2
     with at(frame(FRONT_AXLE, FRONT_AXLE + wheel_axis(FRONT_CAMBER))):
-        tire(FRONT_TIRE_R, hw, 11, 66, [2.8, 2.4, 1.6, 1.6, 1.9, 1.6, 1.9, 1.6, 1.6, 2.4, 2.8], 1.7)
-        wheel(hw, 5, 10)
-        lock_nut((0, 0, 9.2), (0, 0, 1), 7, 5.2, "Steel", 5)
+        tire("FrontTread", FRONT_TIRE_R, hw, 9, 66, [2.4, 1.9, 1.6, 1.6, 1.9, 1.6, 1.6, 1.9, 2.4], 1.7)
+        wheel(hw, 5, 8.5)
+        lock_nut((0, 0, 7.7), (0, 0, 1), 7, 5.2, "Steel", 5)
 
 
 def rear_wheel():
     hw = REAR_TIRE_W / 2
     with at(frame(REAR_AXLE, REAR_AXLE + wheel_axis(REAR_CAMBER))):
-        tire(REAR_TIRE_R, hw, 24, 100, 1.25, 1.3)
+        tire("RearTread", REAR_TIRE_R, hw, 24, 100, 1.25, 1.3)
         wheel(hw, 3.5, 14.5)
         lock_nut((0, 0, 13.7), (0, 0, 1), 7, 5.2, "Steel", 5)
 

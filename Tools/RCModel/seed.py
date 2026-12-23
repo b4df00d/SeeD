@@ -6,6 +6,8 @@ import os
 import bpy
 from mathutils import Matrix, Vector
 
+from geometry import DETAILED
+
 NODES = {
     "FrontWheel": "Front {} Wheel", "FrontArm": "Front {} Lower Arm", "FrontHub": "Front {} Caster Block",
     "FrontKnuckle": "Front {} Steering Block", "FrontCamberLink": "Front {} Camber Link",
@@ -53,23 +55,36 @@ def new_empty(name, location=(0, 0, 0)):
     return empty
 
 
+def version(obj):
+    """SeeD swaps the light and detailed versions of a wheel, by the names of their meshes."""
+    if obj.name.endswith(DETAILED):
+        return " Detailed"
+    return " Light" if obj.name + DETAILED in bpy.data.objects else ""
+
+
 def regroup(shockInverted):
-    """One joined mesh per SeeD part, in place, under an empty of that part's name."""
-    nodes = {}
+    """One joined mesh per SeeD part (and version of it), in place, under an empty of that part's name."""
+    meshes = {}
     for obj in [o for o in bpy.data.objects if o.type == 'MESH']:
-        nodes.setdefault(node_name(obj, shockInverted), []).append(obj)
-    for obj in [o for members in nodes.values() for o in members]:
+        meshes.setdefault((node_name(obj, shockInverted), version(obj)), []).append(obj)
+    objects = [o for members in meshes.values() for o in members]
+    for obj in objects:
+        obj.hide_viewport = False
+    bpy.context.view_layer.update()  # hidden objects have no up to date matrix_world
+    for obj in objects:
         world = obj.matrix_world.copy()
         obj.parent = None
         obj.data.transform(world)
         obj.matrix_world = Matrix.Identity(4)
     for empty in [o for o in bpy.data.objects if o.type == 'EMPTY']:
         bpy.data.objects.remove(empty)
-    for name, members in nodes.items():
+    nodes = {name: new_empty(name) for name in dict.fromkeys(name for name, _ in meshes)}
+    for (name, suffix), members in meshes.items():
         with bpy.context.temp_override(active_object=members[0], object=members[0], selected_editable_objects=members):
             bpy.ops.object.join()
-        members[0].name = members[0].data.name = name + " mesh"
-        members[0].parent = new_empty(name)
+        members[0].name = members[0].data.name = name + suffix + " mesh"
+        members[0].parent = nodes[name]
+        members[0].modifiers.new("Triangulate", "TRIANGULATE").min_vertices = 5  # tangents need triangles or quads
     return nodes
 
 
@@ -87,6 +102,6 @@ def export(car, out):
     lexan["Alpha"].default_value = 1
     lexan["Transmission Weight"].default_value = 1
     bpy.ops.export_scene.gltf(filepath=os.path.join(folder, car.NAME + ".gltf"), export_format='GLTF_SEPARATE',
-                              export_yup=True, export_tangents=False)
+                              export_yup=True, export_apply=True, export_tangents=True)
     write_setup(car, folder)
     print(f"[{car.NAME}] SeeD: {len(nodes)} part nodes, {len(points)} hardpoints in {folder}")

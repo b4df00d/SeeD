@@ -5,6 +5,8 @@ import os
 import bpy
 from mathutils import Vector
 
+from geometry import DETAILED
+
 
 def _area(name, location, target, size, power):
     light = bpy.data.lights.new(name, 'AREA')
@@ -69,7 +71,8 @@ def render_all(folder, views, names=None):
             continue
         for obj in bpy.data.objects:
             if obj.type == 'MESH':
-                obj.hide_render = any(h in obj.name.split("_")[0] for h in hidden)
+                replaced = obj.name + DETAILED in bpy.data.objects
+                obj.hide_render = replaced or any(h in obj.name.split("_")[0] for h in hidden)
         position, target = Vector(position) * 0.001, Vector(target) * 0.001
         camera.location = position
         camera.rotation_euler = (target - position).to_track_quat('-Z', 'Y').to_euler()

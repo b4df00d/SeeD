@@ -11,9 +11,9 @@ import seed
 
 
 def export(path):
-    bpy.ops.export_scene.gltf(filepath=path + ".glb", export_format='GLB', export_yup=True, export_tangents=False)
+    bpy.ops.export_scene.gltf(filepath=path + ".glb", export_format='GLB', export_yup=True, export_apply=True, use_visible=True)
     bpy.ops.export_scene.fbx(filepath=path + ".fbx", path_mode='COPY', embed_textures=True, mesh_smooth_type='EDGE',
-                             object_types={'EMPTY', 'MESH'}, apply_scale_options='FBX_SCALE_UNITS')
+                             object_types={'EMPTY', 'MESH'}, use_visible=True, apply_scale_options='FBX_SCALE_UNITS')
     bpy.ops.wm.usd_export(filepath=path + ".usdc", export_materials=True, generate_preview_surface=True,
                           export_textures_mode='NEW', relative_paths=True)
     bpy.ops.wm.usd_export(filepath=path + ".usdz", export_materials=True, generate_preview_surface=True,
@@ -41,7 +41,7 @@ def build(car, shell, views):
     geometry.build_objects(root, car.pivots())
 
     bpy.context.view_layer.update()
-    meshes = [o for o in bpy.data.objects if o.type == 'MESH']
+    meshes = [o for o in bpy.data.objects if o.type == 'MESH' and not o.hide_viewport]
     corners = [o.matrix_world @ v.co for o in meshes for v in o.data.vertices]
     size = [(max(c[i] for c in corners) - min(c[i] for c in corners)) * 1000 for i in range(3)]
     low = min(c.z for c in corners) * 1000

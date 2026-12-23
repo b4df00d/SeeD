@@ -4024,7 +4024,7 @@ public:
                     instance.current = instance.pack(matrixCmp.matrix);
                     instance.previous = instance.pack(previousWorldMatrix);
                     instance.objectID = ent.ToUInt();
-                    instance.rtFlags = 0;
+                    instance.flags = 0;
                     instance.boundingSphereOverride = instanceCmp.boundingSphereOverride;
                     // the mesh's OMM was baked against one albedo: if the instance uses a
                     // different texture the baked opacity states are wrong, fall back to pure any-hit
@@ -4032,9 +4032,11 @@ public:
                     // naturally a no-op for overridden instances)
                     if (effectiveMesh->omm.textureHash != 0
                         && (!materialCmp.baseColorTexture.IsValid() || materialCmp.baseColorTexture.Get().id.hash != effectiveMesh->omm.textureHash))
-                        instance.rtFlags |= HLSL::RTInstanceFlagDisableOMMs;
+                        instance.flags |= HLSL::RTInstanceFlagDisableOMMs;
                     if (meshCmp.noRayTracing)
-                        instance.rtFlags |= HLSL::RTInstanceFlagNoRayTracing;
+                        instance.flags |= HLSL::RTInstanceFlagNoRayTracing;
+                    if (instanceCmp.hidden)
+                        instance.flags |= HLSL::InstanceFlagHidden;
 
                     viewWorld.instances.AddOrUpdate(ent, instance);
                     localMeshletCount += effectiveMesh->LODs[0].meshletCount;
@@ -4884,7 +4886,7 @@ public:
             ImGui::TableSetupColumn("meshIndex");
             ImGui::TableSetupColumn("materialIndex");
             ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rtFlags");
+            ImGui::TableSetupColumn("flags");
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
@@ -4899,7 +4901,7 @@ public:
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%u", item.objectID);
                 ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rtFlags);
+                ImGui::Text("%u", item.flags);
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
                 ImGui::TableSetColumnIndex(col++);
@@ -4914,7 +4916,7 @@ public:
             ImGui::TableSetupColumn("meshIndex");
             ImGui::TableSetupColumn("materialIndex");
             ImGui::TableSetupColumn("objectID");
-            ImGui::TableSetupColumn("rtFlags");
+            ImGui::TableSetupColumn("flags");
             ImGui::TableSetupColumn("current");
             ImGui::TableSetupColumn("previous");
             ImGui::TableHeadersRow();
@@ -4929,7 +4931,7 @@ public:
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%u", item.objectID);
                 ImGui::TableSetColumnIndex(col++);
-                ImGui::Text("%u", item.rtFlags);
+                ImGui::Text("%u", item.flags);
                 ImGui::TableSetColumnIndex(col++);
                 ImGui::Text("%4.1f %4.1f %4.1f", item.current[3][0], item.current[3][1], item.current[3][2]);
                 ImGui::TableSetColumnIndex(col++);

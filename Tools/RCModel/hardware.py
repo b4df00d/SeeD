@@ -142,47 +142,6 @@ def _local_axis(origin, target, side, worldAxis):
     return v.normalized()
 
 
-def tire(outerR, halfWidth, rows, count, pin, pinHeight, staggerRows=True, bead=30.5):
-    """Lathed carcass plus real tread pins. Wheel frame: Z = outboard axis. pin: size, or one size per row."""
-    pins = pin if isinstance(pin, list) else [pin] * rows
-    r = outerR - pinHeight
-    hw = halfWidth
-    crown = lambda z: r - 1.6 * (abs(z) / hw) ** 3
-    profile = [(bead, -hw * .82), (bead + 1.5, -hw * .93), (bead + (r - bead) * .5, -hw - .6), (r - 2.6, -hw * .97)]
-    profile += [(crown(-hw * .9 + hw * 1.8 * i / 8), -hw * .9 + hw * 1.8 * i / 8) for i in range(9)]
-    profile += [(p[0], -p[1]) for p in reversed(profile[:4])]
-    lathe("Tire", "Rubber", profile, 96, closed=True)
-    for i in range(rows):
-        z = -hw * .92 + hw * 1.84 * i / (rows - 1)
-        base = crown(z) - .4
-        lean = math.degrees(math.atan2(4.8 * (abs(z) / hw) ** 2, hw)) * (1 if z > 0 else -1)
-        for k in range(count):
-            a = 360 * (k + (.5 if staggerRows and i % 2 else 0)) / count
-            with at(rot('Z', a) @ move(base, 0, z) @ rot('Y', -lean)):
-                _pin(pins[i], pinHeight + .4)
-
-
-def _pin(size, height):
-    s, t = size / 2, size / 2 * .72
-    g.loft("Tire", "Rubber", [[(0, -s, -s), (0, s, -s), (0, s, s), (0, -s, s)],
-                              [(height, -t, -t), (height, t, -t), (height, t, t), (height, -t, t)]])
-
-
-def wheel(halfWidth, hubFace, dishZ, bead=30.5):
-    """2.2 inch dish wheel. Outboard is +Z, hubFace is where the hex seats."""
-    hw = halfWidth * .84
-    white = "WheelWhite"
-    lathe("Rim", white, [(bead - 2, -hw), (bead + 1.2, -hw), (bead + 1.2, -hw + 1.5), (bead, -hw + 2), (bead - 1.2, 0), (bead, hw - 2),
-                         (bead + 1.2, hw - 1.5), (bead + 1.2, hw), (bead - .6, hw + .3), (bead - 2, hw - .6),
-                         (22, dishZ - .2), (12, dishZ), (6, dishZ), (5.2, dishZ - .8), (2.6, dishZ - .8), (2.6, hubFace + 1),
-                         (g.ngon(6, 12.4), hubFace + 1), (g.ngon(6, 12.4), hubFace - 3), (9, hubFace - 3), (10, dishZ - 2.2),
-                         (22, dishZ - 2), (bead - 3.4, hw - 3), (bead - 2.6, 0)], 96, closed=True)
-    for k in range(10):
-        with at(rot('Z', 36 * k)):
-            g.loft("Rim", white, [[(9, y, hubFace - 1), (9, y, dishZ - 1.6), (22, y, dishZ - 1.4), (bead - 3, y, hw - 2.6), (bead - 2.4, y, -1)]
-                                  for y in (-.7, .7)])
-
-
 def wheel_axis(camber):
     """Outward axle of the left wheel."""
     return Vector((1, 0, -math.sin(math.radians(camber))))

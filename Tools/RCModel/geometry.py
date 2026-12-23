@@ -8,6 +8,7 @@ from mathutils import Matrix, Vector
 
 SHARP_ANGLE = math.radians(32)
 UV_MM = 8.0  # one texture tile covers 8 mm
+DETAILED = "Detailed"  # a part of that suffix replaces the one without in beauty shots, and is hidden otherwise
 
 materials = {}   # name -> bpy material, filled by materials.py
 parts = {}       # (group, part) -> bmesh
@@ -62,6 +63,7 @@ def frame(origin, target, side=(0, 1, 0)):
 # ---------------------------------------------------------------- output
 
 def _emit(bm, part, mat, uv=None):
+    """uv: loop -> (u, v); without it the texture is projected along each face's main axis."""
     key = (_group, part)
     target = parts.setdefault(key, bmesh.new())
     slots = partSlots.setdefault(key, [])
@@ -89,7 +91,7 @@ def _emit(bm, part, mat, uv=None):
         axis = n.index(max(n))
         for src, dst in zip(loop, nf.loops):
             if uv:
-                dst[uvLayer].uv = uv[src.vert]
+                dst[uvLayer].uv = uv(src)
             else:
                 c = src.vert.co
                 dst[uvLayer].uv = ((c.y, c.z), (c.x, c.z), (c.x, c.y))[axis][0] / UV_MM, \
@@ -121,6 +123,9 @@ def build_objects(root, pivots):
         obj = bpy.data.objects.new(mesh.name, mesh)
         obj.parent = empties[groupName]
         bpy.context.scene.collection.objects.link(obj)
+        weighted = obj.modifiers.new("WeightedNormal", "WEIGHTED_NORMAL")  # flat panels stay flat up to their fillets
+        weighted.keep_sharp = True
+        obj.hide_viewport = obj.hide_render = partName.endswith(DETAILED)
 
 
 # ---------------------------------------------------------------- primitives
@@ -363,19 +368,22 @@ def tube(part, mat, points, r, seg=10, smooth=1):
 
 
 def sheet(part, mat, grid, thickness, uv=None):
-    """Thickened open surface from a grid[row][column] of 3D points; uv has the same layout."""
+    """Thickened open surface from a grid[row][column] of 3D points; uv has the same layout.
+    A point equal to the one of the previous row is the same vertex: that is how an edge is trimmed at an angle."""
     bm = bmesh.new()
-    rows = [[bm.verts.new(p) for p in row] for row in grid]
-    faces = [bm.faces.new((a[i], a[i + 1], b[i + 1], b[i]))
-             for a, b in zip(rows, rows[1:]) for i in range(len(a) - 1)]
+    rows = []
+    for row in grid:
+        before = rows[-1] if rows else [None] * len(row)
+        rows.append([v if v and v.co == Vector(p) else bm.verts.new(p) for v, p in zip(before, row)])
+    corners = (dict.fromkeys((a[i], a[i + 1], b[i + 1], b[i])) for a, b in zip(rows, rows[1:]) for i in range(len(a) - 1))
+    faces = [bm.faces.new(c) for c in corners if len(c) > 2]
     bm.normal_update()
     back = {}
     coords = {v: uv[r][c] for r, row in enumerate(rows) for c, v in enumerate(row)} if uv else None
-    for row in rows:
-        for v in row:
-            back[v] = bm.verts.new(v.co - v.normal * thickness)
-            if uv:
-                coords[back[v]] = coords[v]
+    for v in list(bm.verts):
+        back[v] = bm.verts.new(v.co - v.normal * thickness)
+        if uv:
+            coords[back[v]] = coords[v]
     rim = [e for e in bm.edges if len(e.link_faces) == 1]
     rimLoops = [e.link_loops[0] for e in rim]
     rimPairs = [(l.vert, l.link_loop_next.vert) for l in rimLoops]
@@ -383,4 +391,4 @@ def sheet(part, mat, grid, thickness, uv=None):
         bm.faces.new([back[v] for v in reversed(f.verts)])
     for a, b in rimPairs:
         bm.faces.new((b, a, back[a], back[b]))
-    _emit(bm, part, mat, coords)
+    _emit(bm, part, mat, (lambda loop: coords[loop.vert]) if uv else None)

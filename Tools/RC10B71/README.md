@@ -30,4 +30,7 @@ first time, use its Refresh button.
 - From manual 90046 (22 Jan 2026): ride height, kick-up, camber, caster, link lengths, hexes, shock bodies, screws.
 - Scaled from the manufacturer's photos on the 390 mm overall length: everything else, typically 2 to 3 mm, up to about 5 mm off.
   Wheelbase 285 mm is measured this way; the manufacturer does not publish it.
+- Body shell: creases traced on the photogrammetry scan of the real one (`..\B71Model\B7.1_Photogrammetry`), the tail
+  adjusted on the photos.
 - Motor, ESC, servo, receiver, battery, wheels and tires are not in the kit. They follow the product photos.
+  Front tires are 22 mm wide, the figure Pro-Line publishes for its 2WD carpet fronts.

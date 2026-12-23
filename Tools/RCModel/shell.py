@@ -8,7 +8,11 @@ import geometry as g
 import materials
 
 GIRTH = 150.0  # texture height in mm for one half
-ROWS_PER_SPAN = 6
+CORNER = 1.2  # mm from a crease to where its rounding starts
+CORNER_ROWS = 3  # quads around a crease
+ROW = 1.8  # mm, height of the quads between two creases
+COLUMN = 1.4  # mm between two cross-sections
+BEVEL = 2.0  # mm, width of a recess's wall when it is not deeper than that
 
 TEX_W, TEX_H = 4096, 2048  # two halves stacked
 SUPERSAMPLE = 2
@@ -26,42 +30,96 @@ class Label:
     quarterTurn: bool = False
 
 
+@dataclass
+class Recess:
+    polygon: list  # (y, line)
+    depth: float  # mm
+    ramp: bool = False  # deepens from the front of the polygon to its back, as an air scoop
+
+
+@dataclass
+class Bulge:
+    center: tuple  # x, y in mm; x < 0: on the car's right side
+    radius: tuple
+    height: float
+
+
 class Shell:
-    def __init__(self, sections, rearTrim, shapes, labels, frontTrim=None):
-        """sections: y -> (x, z) of the half section's feature lines, from the sill to the centre line.
-        Trims: y where each feature line ends. shapes: the base colour, then (colour, polygon in (y, line) space)."""
-        self.ys = np.array(list(sections), float)
-        self.lines = np.array(list(sections.values()), float)  # [section][line][x z]
-        self.y0, self.y1 = self.ys[0], self.ys[-1]
-        self.rearTrim = rearTrim
-        self.frontTrim = frontTrim or [self.y0] * len(rearTrim)
-        self.shapes, self.labels = shapes, labels
+    def __init__(self, creases, shapes, labels, recesses=(), bulges=()):
+        """creases: line number -> its (y, x, z) points from front to rear, from the sill (0) to the centre line (6).
+        The panels between them are flat, and the shell is cut where the creases end.
+        shapes: the base colour, then (colour, polygon in (y, line) space)."""
+        self.numbers = np.array(list(creases), float)
+        self.creases = [np.array(points, float) for points in creases.values()]
+        self.frontTrim = np.array([c[0, 0] for c in self.creases])
+        self.rearTrim = np.array([c[-1, 0] for c in self.creases])
+        self.y0, self.y1 = self.frontTrim.min(), self.rearTrim.max()
+        longest = np.max([self.spans(y) for y in np.arange(self.y0, self.y1, 4)], axis=0)
+        self.rows = np.ceil(longest / ROW).astype(int)  # quads between two creases
+        self.shapes, self.labels, self.recesses, self.bulges = shapes, labels, recesses, bulges
 
     def feature_lines(self, y):
-        """(x, z) of every line at y. Panels are flat between sections, creases have a 6 mm radius."""
-        window = np.clip(y + np.array([-6, -3, 0, 3, 6]), self.y0, self.y1)
-        return np.array([[np.interp(window, self.ys, self.lines[:, l, c]).mean() for c in range(2)]
-                         for l in range(self.lines.shape[1])])
+        """(x, z) of every crease at y; the folds across the car have a 1.5 mm radius."""
+        window = y + np.array([-1.5, -0.75, 0, 0.75, 1.5])
+        return np.array([[np.interp(window, c[:, 0], c[:, k]).mean() for k in (1, 2)] for c in self.creases])
+
+    def spans(self, y):
+        return np.linalg.norm(np.diff(self.feature_lines(y), axis=0), axis=1)
 
     def cross_section(self, y):
-        """Rounded half section at y: points, girth from the sill, and feature-line parameter of each point."""
+        """Half section at y, creases rounded: points, girth from the sill, and line number of each point."""
         lines = self.feature_lines(y)
-        points, params = [], []
-        for i in range(len(lines) - 1):
-            a, b = lines[i], lines[i + 1]
-            for k in range(ROWS_PER_SPAN):
-                t = k / ROWS_PER_SPAN
-                points.append(a + (b - a) * t)
-                params.append(i + t)
-        points.append(lines[-1])
-        params.append(len(lines) - 1.0)
+        spans = self.spans(y)
+        points, numbers = [lines[0]], [self.numbers[0]]
+        start = 0.0  # where the previous corner ends, as a fraction of the current span
+        for i, span in enumerate(spans):
+            last = i == len(spans) - 1
+            corner = 0 if last else min(CORNER, span * 0.45, spans[i + 1] * 0.45)
+            end = 1 - corner / max(span, 1e-6)
+            for t in np.linspace(start, end, self.rows[i] + 1)[1:]:
+                points.append(lines[i] + (lines[i + 1] - lines[i]) * t)
+                numbers.append(self.numbers[i] + (self.numbers[i + 1] - self.numbers[i]) * t)
+            if last:
+                break
+            start = corner / max(spans[i + 1], 1e-6)
+            a, b, c = points[-1], lines[i + 1], lines[i + 1] + (lines[i + 2] - lines[i + 1]) * start
+            na, nb = numbers[-1], self.numbers[i + 1]
+            nc = nb + (self.numbers[i + 2] - nb) * start
+            for t in np.linspace(0, 1, CORNER_ROWS + 1)[1:]:
+                points.append(a * (1 - t) ** 2 + b * 2 * t * (1 - t) + c * t * t)
+                numbers.append(na * (1 - t) ** 2 + nb * 2 * t * (1 - t) + nc * t * t)
         points = np.array(points)
-        sill, top = points[0].copy(), points[-1].copy()
-        for _ in range(2):  # soft vacuum-formed corners
-            points[1:-1] = points[:-2] * 0.25 + points[1:-1] * 0.5 + points[2:] * 0.25
-            points[0], points[-1] = sill, (0, points[-2][1])
         girth = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
-        return points, girth, np.array(params)
+        return points, girth, np.array(numbers)
+
+    def girth_at(self, y, number):
+        """Numbers above 6 are on the other half, so that a polygon can cross the centre line."""
+        _, girth, numbers = self.cross_section(y)
+        return np.interp(number, np.append(numbers, 12 - numbers[-2::-1]), np.append(girth, 2 * girth[-1] - girth[-2::-1]))
+
+    def trimmed_ends(self, trim):
+        """y where each row of the mesh is cut; a row's line number changes a little with y, hence the iterations."""
+        ends = np.interp(self.cross_section(0)[2], self.numbers, trim)
+        for _ in range(4):
+            ends = np.array([np.interp(self.cross_section(y)[2][i], self.numbers, trim) for i, y in enumerate(ends)])
+        return ends
+
+    def surface(self, y, side):
+        """The section's points with the recesses pressed in and the bulges pushed out, and its girth."""
+        points, girth, _ = self.cross_section(y)
+        tangent = np.gradient(points, axis=0)
+        tangent /= np.maximum(np.linalg.norm(tangent, axis=1), 1e-9)[:, None]
+        outward = np.stack([tangent[:, 1], -tangent[:, 0]], 1)
+        for recess, polygon in zip(self.recesses, self.recessOutlines):
+            ys = [p[0] for p in recess.polygon]
+            depth = recess.depth * ((y - min(ys)) / (max(ys) - min(ys)) if recess.ramp else 1)
+            wall = np.clip(_depth_inside(polygon, y, girth - girth[-1]) / max(BEVEL, recess.depth), 0, 1)
+            points = points - outward * (depth * wall * wall * (3 - 2 * wall))[:, None]
+        for bulge in self.bulges:
+            if bulge.center[0] * side > 0:
+                r = (points[:, 0] * side - bulge.center[0]) ** 2 / bulge.radius[0] ** 2 + (y - bulge.center[1]) ** 2 / bulge.radius[1] ** 2
+                points[:, 1] += bulge.height * np.clip(1 - r * r, 0, 1)
+        return points, girth
 
     def paint(self, folder):
         """Rasterises the livery and creates the BodyPaint material."""
@@ -87,7 +145,7 @@ class Shell:
             for label in self.labels:
                 center = label.rightCenter if flip < 0 and label.rightCenter else label.center
                 if center[1] is None:
-                    center = (center[0], self.cross_section(center[0])[1][-1])
+                    center = (center[0], self.girth_at(center[0], 6))
                 if label.outline is not None:
                     _stamp(half, (Y0, Y1), label, center, label.outline, label.extent[1] * 0.13, flip)
                 _stamp(half, (Y0, Y1), label, center, label.color, 0, flip)
@@ -100,26 +158,40 @@ class Shell:
         materials.add("BodyPaint", roughness=0.3, colorMap=image, coat=0.6)
 
     def build(self):
-        count = 86
-        params = self.cross_section(0)[2]
-        lines = range(len(self.rearTrim))
-        rear, front = np.interp(params, lines, self.rearTrim), np.interp(params, lines, self.frontTrim)
-        sections = {}
+        self.recessOutlines = [[(y, self.girth_at(y, number) - self.girth_at(y, 6)) for y, number in _subdivided(recess.polygon)]
+                               for recess in self.recesses]
+        front, rear = self.trimmed_ends(self.frontTrim), self.trimmed_ends(self.rearTrim)
+        columns = np.linspace(self.y0, self.y1, round((self.y1 - self.y0) / COLUMN) + 1)
         for side, vOffset in ((1, 0.0), (-1, 0.5)):
+            sections = {}
             grid, uv = [], []
-            for t in np.linspace(0, 1, count):
+            for column in columns:
                 row, rowUV = [], []
-                for i, (start, end) in enumerate(zip(front, rear)):
-                    y = start + (end - start) * t
-                    key = round(y, 2)
-                    if key not in sections:
-                        sections[key] = self.cross_section(key)
-                    points, girth, _ = sections[key]
+                for i, y in enumerate(np.clip(column, front, rear)):
+                    if y not in sections:
+                        sections[y] = self.surface(y, side)
+                    points, girth = sections[y]
                     row.append((side * points[i][0], y, points[i][1]))
                     rowUV.append(((y - self.y0) / (self.y1 - self.y0), vOffset + girth[i] / GIRTH / 2))
                 grid.append(row[::-side])
                 uv.append(rowUV[::-side])
             g.sheet("Shell", "BodyPaint", grid, 0.8, uv)
+
+
+def _subdivided(polygon, steps=8):
+    """The sides of a polygon in (y, line) space are curves on the shell."""
+    return [(a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps)
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]) for k in range(steps)]
+
+
+def _depth_inside(polygon, y, girth):
+    """Distance in mm from the points (y, girth[i]) to the polygon's outline, 0 outside."""
+    a = np.array(polygon)
+    edge = np.roll(a, -1, axis=0) - a
+    p = np.stack([np.full_like(girth, y), girth], 1)[:, None] - a
+    t = np.clip((p * edge).sum(2) / np.maximum((edge ** 2).sum(1), 1e-9), 0, 1)
+    distance = np.linalg.norm(p - edge * t[..., None], axis=2).min(1)
+    return distance * _inside(polygon, np.full_like(girth, y), girth)
 
 
 def _inside(polygon, y, r):

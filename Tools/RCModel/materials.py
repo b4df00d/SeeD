@@ -26,9 +26,9 @@ def save_image(name, pixels, folder, isColor=True):
     return image
 
 
-def normal_map(height, strength):
-    dx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * strength
-    dy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * strength
+def normal_map(height, strengthU, strengthV=None):
+    dx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * strengthU
+    dy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * (strengthV or strengthU)
     n = np.dstack([-dx, -dy, np.ones_like(height)])
     return n / np.linalg.norm(n, axis=2, keepdims=True) * 0.5 + 0.5
 
@@ -84,8 +84,17 @@ def add(name, color=None, metallic=0.0, roughness=0.5, colorMap=None, normalMap=
     materials[name] = m
 
 
+def add_tread(name, height, pixelU, pixelV):
+    """height and pixel sizes in mm."""
+    normals = save_image(name.lower() + "_normal", normal_map(height, .5 / pixelU, .5 / pixelV), textureFolder, isColor=False)
+    add(name, "161616", roughness=0.85, normalMap=normals)
+
+
 def create(folder, finishes):
     """finishes: name -> the values a car changes, such as the colour of its anodized parts."""
+    global textureFolder
+    textureFolder = folder
+
     def finish(name, color=None, **values):
         add(name, **{"color": color, **values, **finishes.get(name, {})})
 

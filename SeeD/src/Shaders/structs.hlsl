@@ -470,13 +470,15 @@ namespace HLSL
     // instance points at the low-detail BLAS, so hit shaders fetch triangles from the matching LOD.
     static const uint RTInstanceLowLodBit = 1u << 23;
 
-    // Instance::rtFlags bits (written by UpdateInstances, consumed by culling.hlsl)
+    // Instance::flags bits (written by UpdateInstances, consumed by culling.hlsl)
     // set when the instance's material differs from the one the mesh's OMM was baked against:
     // culling.hlsl then adds D3D12_RAYTRACING_INSTANCE_FLAG_DISABLE_OMMS for that instance
     static const uint RTInstanceFlagDisableOMMs = 1u << 0;
     // set when the instance's Components::Mesh has noRayTracing: culling.hlsl writes a null BLAS
     // (inactive TLAS instance). The material's own opt-out is read on the GPU (MaterialFlagNoRayTracing)
     static const uint RTInstanceFlagNoRayTracing = 1u << 1;
+    // Components::Instance::hidden: neither drawn nor in the TLAS
+    static const uint InstanceFlagHidden = 1u << 2;
 
     // D3D12_RAYTRACING_INSTANCE_DESC.InstanceMask (culling.hlsl). Every ray traces with 0xFF; the
     // DLSS-RR responsivity mask (pathtracer.hlsl) re-traces an occluded primary shadow ray
@@ -491,7 +493,7 @@ namespace HLSL
         uint meshIndex;
         uint materialIndex;
         uint objectID; // map to entityBase
-        uint rtFlags;
+        uint flags;
         // World-space bounding-sphere override for CPU-computed culling volumes the generic
         // mesh-AABB-derived sphere can't express (currently: terrain quadtree nodes, see World.h
         // Systems::TerrainStreaming::CreateNodeInstance). w <= 0 means "no override, use

@@ -208,6 +208,21 @@ namespace Components
                             // 4 camber link, 5 steering link, 6 shock body (hangs from the top
                             // eyelet), 7 driveshaft, 8 bellcrank, 9 shock shaft (rides the bottom eyelet)
     };
+
+    // On the meshes of a wheel that comes in two versions: the light one is shown while the wheel
+    // turns, the detailed one when it is (nearly) still. See Manager::SwitchWheelMeshes.
+    struct RCBuggyWheelMesh : ComponentBase<RCBuggyWheelMesh>
+    {
+        Handle<RCBuggyPart> wheel;
+        bool detailed = false;
+    };
+
+    // On the chassis: the source file its meshes come from ("Load visual..."), project-relative.
+    struct RCBuggyVisualFile : ComponentBase<RCBuggyVisualFile>
+    {
+        #define ECS_VISUAL_PATH 256
+        char path[ECS_VISUAL_PATH] = {};
+    };
 }
 
 // =================================================================================================
@@ -701,6 +716,7 @@ namespace RCBuggy
         double theta = 0, thetaDot = 0;
         double omega = 0;                   // wheel spin, rad/s, positive = rolling forward
         double spin = 0;                    // accumulated spin angle, for the wheel mesh
+        bool still = true;                  // slow enough for the detailed wheel mesh
 
         // ground, refreshed every ~0.7 ms by the sphere cast
         bool hasGround = false;
@@ -2235,6 +2251,7 @@ namespace RCBuggy
                 UpdateWheelColliders(*rt);
                 WriteParts(ent, *rt);
             }
+            SwitchWheelMeshes(world);
 
             for (auto it = cars.begin(); it != cars.end();)
             {
@@ -2350,6 +2367,36 @@ namespace RCBuggy
         {
             q = RCKin::FromTo(RCKin::Normalize(designB - designA), RCKin::Normalize(nowB - nowA));
             t = nowA - q.Rotate(designA);
+        }
+
+        // Shows the detailed or the light meshes of each wheel, from its own spin. Two thresholds, so a
+        // wheel creeping around one does not flicker.
+        void SwitchWheelMeshes(World* world)
+        {
+            static constexpr double stillBelow = 1.0, turningAbove = 2.0;   // rad/s, 2 = 0.3 km/h
+            for (auto& [id, rt] : cars)
+                for (Corner& c : rt->corner)
+                    c.still = fabs(c.omega) < (c.still ? turningAbove : stillBelow);
+
+            World::EntityList meshes = world->Query(Components::RCBuggyWheelMesh::mask | Components::Instance::mask);
+            for (uint i = 0; i < (uint)meshes.size(); i++)
+            {
+                World::Entity ent = meshes[i];
+                auto& mesh = ent.Get<Components::RCBuggyWheelMesh>();
+                World::Entity wheel = World::Entity(mesh.wheel);
+                if (!wheel.IsValid() || !wheel.Has<Components::RCBuggyPart>() || !wheel.Has<Components::Parent>())
+                    continue;
+                auto car = cars.find(wheel.Get<Components::Parent>().entity.id);
+                uint corner = wheel.Get<Components::RCBuggyPart>().corner;
+                if (car == cars.end() || corner > 3)
+                    continue;
+                bool hidden = mesh.detailed != car->second->corner[corner].still;
+                auto& instance = ent.Get<Components::Instance>();
+                if (instance.hidden == hidden)
+                    continue;
+                instance.hidden = hidden;
+                ent.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;
+            }
         }
 
         void WriteParts(World::Entity ent, Runtime& rt)
@@ -2481,6 +2528,8 @@ String RCBuggyPartName(uint corner, uint part)
 //   * meshes IN PLACE in the car's model frame as Blender sees it: front toward -Y, +X = the car's
 //     left, +Z up, origin on the ground of the design pose (the RCBuggyGeometry hardpoints),
 //     exported with Blender's default FBX axes. No re-pivoting needed;
+//   * a wheel may come in two versions, meshes named "... Light" and "... Detailed" below its node:
+//     SeeD shows the detailed one while the wheel is still (RCBuggyWheelMesh);
 //   * a mesh under no recognised node is attached to the chassis and listed in the report.
 // Defined in RCEditor.h (needs the importer and the file browser).
 namespace RCBuggyVisual
@@ -2489,7 +2538,19 @@ namespace RCBuggyVisual
     void Dialog(World::Entity car);         // file browser on the project's Source dir, then Load
     inline String status;
     inline String lastPath;
-    inline std::unordered_map<uint, String> carVisual;     // chassis id -> its visual, project-relative ("Save setup..." names it)
+
+    // The car's visual file, project-relative, or "". Saved with the car; "Save setup..." names it.
+    static String FileOf(World::Entity car)
+    {
+        return car.Has<Components::RCBuggyVisualFile>() ? String(car.Get<Components::RCBuggyVisualFile>().path) : String();
+    }
+
+    static void SetFile(World::Entity car, const String& relative)
+    {
+        if (!car.Has<Components::RCBuggyVisualFile>())
+            car.Add(Components::RCBuggyVisualFile::mask);
+        strcpy_s(car.Get<Components::RCBuggyVisualFile>().path, ECS_VISUAL_PATH, relative.c_str());
+    }
 
     // RE-FIT. The model files are authored at RCBuggyReferenceGeometry() (the B5M CAD), but the parts
     // animate as deltas from the car's OWN design pose. When the car's hardpoints differ (measured
@@ -2913,15 +2974,18 @@ namespace RCSetupFile
         return out;
     }
 
+    static String VisualOf(const String& path);
     static bool Save(World::Entity car, const String& path, String& error)
     {
+        String visual = RCBuggyVisual::FileOf(car);
+        if (visual.empty())
+            visual = VisualOf(path);     // a car saved before it knew its visual: keep the overwritten file's
         std::string out = "# SeeD RC buggy setup -- [section] then key = value, '#' comments.\n"
                           "# Loading is partial: keys left out keep the car's current values.\n";
         if (car.Has<Components::Name>())
             out += std::format("# car: {}\n", (const char*)car.Get<Components::Name>().name);
-        auto visual = RCBuggyVisual::carVisual.find(car.id);
-        if (visual != RCBuggyVisual::carVisual.end())
-            out += std::format("# visual: {}\n", visual->second.c_str());
+        if (!visual.empty())
+            out += std::format("# visual: {}\n", visual.c_str());
         ComponentTextFile::Write(out, TextSections(car), true);
         std::ofstream f(std::filesystem::path(path.c_str()), std::ios::binary);
         if (!f)

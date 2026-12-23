@@ -133,8 +133,9 @@ float SampleHeightBlurred(Texture2D<float4> tex, SamplerState samp, float2 uv, f
 float3 WorldNormal(float3 nrm, float3x3 tbn, float scale)
 {
 	//nrm = float3(0.5, 0.5, 1);
-    float3 tangentSpaceNorm = (nrm * 2 - 1) * scale;
-    tangentSpaceNorm.z = 1 - sqrt(tangentSpaceNorm.x * tangentSpaceNorm.x + tangentSpaceNorm.y * tangentSpaceNorm.y);
+    float3 tangentSpaceNorm = nrm * 2 - 1;
+    tangentSpaceNorm.z = sqrt(saturate(1 - dot(tangentSpaceNorm.xy, tangentSpaceNorm.xy)));
+    tangentSpaceNorm.xy *= scale;
     float3 worldSpaceNorm = mul(tangentSpaceNorm, tbn);
     return normalize(worldSpaceNorm);
 }

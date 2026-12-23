@@ -74,6 +74,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     // mesh LOD from distance; also picks which of the two BLAS the TLAS instance references
     float rawLod = log2(dist * viewContext.lodDistanceMultiplier / boundingSphere.w + 1) * 3;
     uint lodIndex = max(min(rawLod, 3), 0);
+    bool hidden = (instance.flags & HLSL::InstanceFlagHidden) != 0;
     
     
     if (rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
@@ -93,7 +94,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         
         // material swapped since the mesh's OMM bake: opt this instance out of the (now wrong)
         // opacity states; its BLAS was built with ALLOW_DISABLE_OMMS so the flag is legal
-        if (instance.rtFlags & HLSL::RTInstanceFlagDisableOMMs)
+        if (instance.flags & HLSL::RTInstanceFlagDisableOMMs)
             instanceDesc.Flags |= HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_DISABLE_OMMS;
 
         // Moving this frame (previous is re-uploaded == current on the frame after an instance stops,
@@ -104,8 +105,8 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         
     
         // mesh or material opted out of ray tracing: only in the TLAS when neither did
-        bool noRayTracing = (instance.rtFlags & HLSL::RTInstanceFlagNoRayTracing) || (material.flags & HLSL::MaterialFlagNoRayTracing) != 0;
-        bool culled = noRayTracing || rawLod > viewContext.distanceCullingValueRT;
+        bool noRayTracing = (instance.flags & HLSL::RTInstanceFlagNoRayTracing) || (material.flags & HLSL::MaterialFlagNoRayTracing) != 0;
+        bool culled = hidden || noRayTracing || rawLod > viewContext.distanceCullingValueRT;
         if(culled)
             instanceDesc.AccelerationStructure = 0;
         else
@@ -138,7 +139,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         instanceRaytracing[instanceRTIndex] = instanceDesc;
     }
     
-    bool culled = FrustumCulling(camera, boundingSphere);
+    bool culled = hidden || FrustumCulling(camera, boundingSphere);
     if(!culled) culled = OcclusionCulling(camera, boundingSphere);
     culled |= rawLod > viewContext.distanceCullingValue;
     

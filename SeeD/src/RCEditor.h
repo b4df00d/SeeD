@@ -286,6 +286,26 @@ namespace RCBuggyVisual
             node.Get<Components::Parent>().entity.Set(target);
         };
 
+        // The two versions of a wheel, told apart by their mesh names. A car starts at rest: detailed.
+        auto tagWheelMeshes = [&](World::Entity node, World::Entity wheel)
+        {
+            for (auto& e : world.CollectHierarchy(node))
+            {
+                World::Entity ent = e;
+                if (!ent.Has<Components::Instance>() || !ent.Has<Components::Name>())
+                    continue;
+                const char* name = ent.Get<Components::Name>().name;
+                bool detailed = strstr(name, " Detailed") != nullptr;
+                if (!detailed && strstr(name, " Light") == nullptr)
+                    continue;
+                ent.Add(Components::RCBuggyWheelMesh::mask);
+                auto& mesh = ent.Get<Components::RCBuggyWheelMesh>();
+                mesh.wheel.Set(wheel);
+                mesh.detailed = detailed;
+                ent.Get<Components::Instance>().hidden = !detailed;
+            }
+        };
+
         std::vector<EntityBase> stack = childrenOf[root.id];
         while (!stack.empty())
         {
@@ -304,6 +324,8 @@ namespace RCBuggyVisual
                 float4x4 correction;
                 bool onPart = corner < 4 && target == parts[corner][part];
                 attach(node, target, onPart && refitMatrix(corner, part, correction) ? &correction : nullptr);
+                if (onPart && part == 0)
+                    tagWheelMeshes(node, target);
                 found[corner][part] = true;
                 matched++;
                 continue;
@@ -356,11 +378,7 @@ namespace RCBuggyVisual
             report += std::format("\n{} mesh(es) under no part node, put on the chassis: {}{}", unmatchedMeshes, join(unknown).c_str(), unmatchedMeshes > unknown.size() ? ", ..." : "");
         IOs::Log("RC visual: {}", report.c_str());
 
-        String relative = project.Relative(path);
-        if (relative.empty())
-            carVisual.erase(car.id);
-        else
-            carVisual[car.id] = relative;
+        SetFile(car, project.Relative(path));
 
         world.StructureChanged();
         editorState.dirtyHierarchy = true;

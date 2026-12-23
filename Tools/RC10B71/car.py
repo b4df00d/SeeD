@@ -10,8 +10,9 @@ from mathutils import Matrix, Vector
 import b7
 import geometry as g
 from geometry import at, ball, beam, box, circle, cyl, frame, group, hull, lathe, move, plate, ring, rot, symmetric, tube
-from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, tire, turnbuckle, wheel,
+from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, turnbuckle,
                       wheel_axis)
+from wheels import tire, wheel
 
 NAME = "RC10B7.1"
 FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
@@ -20,7 +21,7 @@ WHEELBASE = 285.0
 FRONT_Y, REAR_Y = -WHEELBASE / 2, WHEELBASE / 2
 RIDE_HEIGHT = 13.0
 FRONT_TIRE_R, REAR_TIRE_R = 40.0, 41.0
-FRONT_TIRE_W, REAR_TIRE_W = 27.0, 40.0
+FRONT_TIRE_W, REAR_TIRE_W = 22.0, 40.0
 KICK_UP = 22.5
 KICK_Y = -107.0
 CASTER = 25.0
@@ -463,7 +464,7 @@ def electronics():
             box("Receiver", "Gold", (-24 + i * 4, -45, base + 11.7), (2.6, 7, .4), .1)
         with at(frame((-20.5, *MOTOR), (31, *MOTOR), (0, 0, 1))):
             motor()
-        with at(move(33, 104, 35) @ rot('Z', -35) @ rot('X', 90)):
+        with at(move(40.5, 84, 47) @ rot('Z', -78) @ rot('X', 90)):
             fan()
         wires(base)
 
@@ -482,15 +483,15 @@ def wires(base):
 def front_wheel():
     hw, axle = FRONT_TIRE_W / 2, FRONT_AXLE
     with at(frame(axle, axle + wheel_axis(FRONT_CAMBER))):
-        tire(FRONT_TIRE_R, hw, 11, 66, 1.9, 1.7)
-        wheel(hw, 5, 9.5)
-        lock_nut((0, 0, 8.7), (0, 0, 1), 7, 5.2, "SteelBlack", 5)
+        tire("FrontTread", FRONT_TIRE_R, hw, 9, 66, 1.9, 1.7)
+        wheel(hw, 5, 8)
+        lock_nut((0, 0, 7.2), (0, 0, 1), 7, 5.2, "SteelBlack", 5)
 
 
 def rear_wheel():
     hw, axle = REAR_TIRE_W / 2, REAR_AXLE
     with at(frame(axle, axle + wheel_axis(REAR_CAMBER))):
-        tire(REAR_TIRE_R, hw, 23, 100, 1.25, 1.3)
+        tire("RearTread", REAR_TIRE_R, hw, 23, 100, 1.25, 1.3)
         wheel(hw, 2, 12.5)
         lock_nut((0, 0, 11.7), (0, 0, 1), 7, 5.2, "SteelBlack", 5)
 
