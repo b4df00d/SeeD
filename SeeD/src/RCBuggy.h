@@ -305,7 +305,7 @@ namespace RCBuggy
     {
         std::atomic<bool> enabled[partCount] = { true, true, true, true, true };
         std::atomic<bool> tireGroundFilter = true;      // drop tire contacts whose normal is "ground"
-        std::atomic<bool> tireHeightFilter = true;      // drop tire contacts below -0.5 r
+        std::atomic<bool> tireHeightFilter = true;      // drop tire contacts below -0.5 r, while the tire model has ground
         std::atomic<bool> edgeRemoval = true;           // Jolt enhanced internal edge removal
         // On: tub + skids collide only while the car is flipping (Runtime::UpdateColliderGate).
         // Off (default since the landing-force fix): every collider is active at all times.
@@ -2049,6 +2049,12 @@ namespace RCBuggy
             auto it = byBody.find(b.GetID().GetIndexAndSequenceNumber());
             return it == byBody.end() || it->second->chassisColliders.load(std::memory_order_relaxed);
         }
+        // Whether the tire model found ground to hold this wheel on, this step.
+        bool TireHasGround(const JPH::Body& b, int corner) const
+        {
+            auto it = byBody.find(b.GetID().GetIndexAndSequenceNumber());
+            return it == byBody.end() || it->second->corner[corner].hasGround;
+        }
         std::unordered_set<uint> warned;
         std::unordered_map<uint, std::vector<World::Entity>> partsByChassis;
         uint frame = 0;
@@ -2682,7 +2688,8 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
 
     // A tire contact is kept only when it is clearly NOT the tire model's: the surface it touches is
-    // not "ground" relative to the chassis, AND it touches the tire above its lower quarter.
+    // not "ground" relative to the chassis, AND it touches the tire above its lower quarter or the tire
+    // model has no ground at all: a car lying 65 to 90 deg over, its wheels' lowest point on the floor.
     // The surface's own normal, not the contact's: a tire landing 20 mm deep in a flat floor gets an
     // EPA axis out through its flat side (along the axle) -- kept as a wall, that hit took a landing
     // car from 8 to 1.5 m/s in one frame and flipped it (2026-12-19, AI driver runs).
@@ -2733,9 +2740,10 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
             reject = true;
             return partTire;
         }
-        if (dbg.tireHeightFilter.load(std::memory_order_relaxed))
+        const int corner = (int)(tag & 3);
+        if (dbg.tireHeightFilter.load(std::memory_order_relaxed) && world.GetSystem<Manager>().TireHasGround(b, corner))
         {
-            const JPH::CompoundShape::SubShape& tire = compound->GetSubShape(chassisFirstWheel + (JPH::uint)(tag & 3));
+            const JPH::CompoundShape::SubShape& tire = compound->GetSubShape(chassisFirstWheel + corner);
             float radius = static_cast<const JPH::CylinderShape*>(tire.mShape.GetPtr())->GetRadius();
             JPH::Vec3 centerShape = tire.GetPositionCOM() + compound->GetCenterOfMass();      // body shape frame
             JPH::RVec3 center = b.GetCenterOfMassPosition() + b.GetRotation() * (centerShape - b.GetShape()->GetCenterOfMass());
@@ -4678,7 +4686,7 @@ public:
         ImGui::Indent();
         ImGui::BeginDisabled(!d.enabled[partTire].load(std::memory_order_relaxed));
         check("drop ground under tire", d.tireGroundFilter, "Drop tire contacts whose normal is within ~65 deg of the chassis' up\n(the tire model carries those). Off = the tires also collide rigidly with the floor.");
-        check("drop low contacts", d.tireHeightFilter, "Drop tire contacts touching the tire below half its radius under the axle\n(edges of crests, seams, ramp feet).");
+        check("drop low contacts", d.tireHeightFilter, "Drop tire contacts touching the tire below half its radius under the axle\n(edges of crests, seams, ramp feet), while the tire model has ground under it.");
         ImGui::EndDisabled();
         ImGui::Unindent();
         check("enhanced internal edge removal", d.edgeRemoval, "Jolt's fix for ghost collisions on the internal edges of a triangle-mesh track.");
