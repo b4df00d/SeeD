@@ -14,6 +14,7 @@ public:
 	INT64 deltaTicks{};
 
 	float deltaSeconds{};
+	float fixedDeltaSeconds{};	// > 0: every frame lasts this long, however fast it rendered (scripted runs)
 	float seconds{};
 
 	void On()
@@ -51,7 +52,7 @@ public:
 
 		deltaTicks = currentTicks - previousTicks;
 
-		deltaSeconds = deltaTicks / ticksPerMs / 1000.0f;
+		deltaSeconds = fixedDeltaSeconds > 0.0f ? fixedDeltaSeconds : deltaTicks / ticksPerMs / 1000.0f;
 
 		seconds = (currentTicks - startTicks) / ticksPerMs / 1000.0f;
 	}

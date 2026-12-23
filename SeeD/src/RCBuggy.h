@@ -284,6 +284,8 @@ namespace RCBuggy
     // A contact whose normal is within ~65 deg of the chassis' up is ground for a tire, steeper is a
     // wall. Shared by the tire cast and the contact filter so the two hand over exactly.
     static constexpr float groundMinUp = 0.42f;
+    // A contact not touching yet is face on when its normal is within 5 deg of the surface's own.
+    static constexpr float faceOnMinCos = 0.996f;
     static constexpr float skidDensity = 1.0e-3f;                           // kg/m^3, i.e. massless
 
     // ---- collision debugging (RC Setup > Collision) ----------------------------------------------
@@ -336,7 +338,7 @@ namespace RCBuggy
         JPH::uint lastWallTouching[partCount] = {};
         float lastWallGap[partCount] = {};
 
-        // The kept tub / skid contact that most opposes the car's motion this frame: closing =
+        // The kept contact that most opposes the car's motion this frame: closing =
         // push-out . chassis velocity (m/s, < 0 = pushes against the motion). A floor contact under
         // a car driving along is ~0; a ghost edge or a wall is about minus the speed.
         struct Worst { float closing = 0, up = 1, depth = 0; int part = -1; JPH::uint otherSubType = 0, otherBody = 0; float point[3] = {}; };
@@ -793,8 +795,33 @@ namespace RCBuggy
         JPH::MassProperties massTarget;
         JPH::Vec3 appliedInvInertia = JPH::Vec3::sZero();
 
+        // What Jolt's contacts did to the chassis, for the test bench: the difference between where and how
+        // fast OnStep steered it and what the step made of it. Summed until the reader clears it.
+        struct ContactEffect
+        {
+            float push = 0, spin = 0, shift = 0;            // m/s, rad/s, m: sums of the steps' lengths
+            JPH::Vec3 velocity = JPH::Vec3::sZero();        // m/s, the vector sum
+        };
+        ContactEffect contactEffect;
+        bool steered = false;                               // the next four are the last step's
+        JPH::Vec3 steeredVelocity, steeredAngular, steeredFrom;
+        float steeredTime = 0;
+        float peakLoad = 0, peakStop = 0;                   // N, highest tire load / shock stop force since cleared, any corner
+
+        void MeasureContacts(JPH::Vec3Arg com, JPH::Vec3Arg v, JPH::Vec3Arg w)
+        {
+            if (!steered)
+                return;
+            steered = false;
+            contactEffect.push += (v - steeredVelocity).Length();
+            contactEffect.velocity += v - steeredVelocity;
+            contactEffect.spin += (w - steeredAngular).Length();
+            contactEffect.shift += (com - steeredFrom - v * steeredTime).Length();
+        }
+
         void Reset()
         {
+            steered = false;
             carryVelocity = JPH::Vec3::sZero();
             carryAngular = JPH::Vec3::sZero();
             for (int i = 0; i < 4; i++)
@@ -1004,6 +1031,7 @@ namespace RCBuggy
         JPH::Body& b = lock.GetBody();
         if (!b.IsDynamic() || !b.IsActive())
             return;
+        MeasureContacts(JPH::Vec3(b.GetCenterOfMassPosition()), b.GetLinearVelocity(), b.GetAngularVelocity());
         b.SetLinearVelocityClamped(b.GetLinearVelocity() + carryVelocity);
         b.SetAngularVelocityClamped(b.GetAngularVelocity() + carryAngular);
         carryVelocity = JPH::Vec3::sZero();
@@ -1120,6 +1148,9 @@ namespace RCBuggy
 
                 JPH::ShapeCastSettings settings;
                 settings.mReturnDeepestPoint = true;
+                // The true normal at a triangle's edge. By default Jolt can answer with the triangle's own:
+                // a wheel dropping behind a kicker got the ramp's slope from its back edge, and 500 N.
+                settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideWithAll;
                 GroundCollector hit;
                 hit.up = ch.up;
                 ctx.mPhysicsSystem->GetNarrowPhaseQueryNoLock().CastShape(cast, settings, JPH::RVec3::sZero(), hit, bpFilter, objFilter, bodyFilter);
@@ -1434,6 +1465,8 @@ namespace RCBuggy
                 if (Ls > T.shockLengthMax) stop -= kStop * (Ls - T.shockLengthMax) + (vLs > 0 ? cStop * vLs : 0);
                 if (Ls < T.shockLengthMin) stop += kStop * (T.shockLengthMin - Ls) - (vLs < 0 ? cStop * vLs : 0);
                 double shockForce = spring + stop;                       // + = pushes the shock longer
+                peakStop = std::max(peakStop, (float)fabs(stop));
+                peakLoad = std::max(peakLoad, (float)f.load);
                 double Q = shockForce * dLs;
                 double dampLin = E.dampLinear + E.dampQuadratic * fabs(vLs);    // damper, treated implicitly
 
@@ -1687,6 +1720,11 @@ namespace RCBuggy
         appliedTorque = torque;
         carryVelocity = nextCarryVelocity;
         carryAngular = nextCarryAngular;
+        steered = true;
+        steeredVelocity = vLin + (force * (float)invMass + gravity) * (float)dt;
+        steeredAngular = vAng + invInertia.Multiply3x3(torque) * (float)dt;
+        steeredFrom = com;
+        steeredTime = (float)dt;
 
         motorCurrent = (float)lastCurrent;
         motorTorque = (float)lastTorque;
@@ -2652,9 +2690,15 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     // over (jump crests, seams, the foot of a ramp), and EPA's normal there is sideways or forward
     // -- a rigid contact on that is a kick out of nowhere. A wall, another car, or the floor when
     // the car is on its side or on its roof touches the tire at mid height or above.
+    // Whatever the part, a contact still apart (Jolt looks 20 mm ahead) is kept only face on. Against an
+    // edge -- a ramp's foot, a lip -- its normal leans back, and Jolt stops the car at the endless plane
+    // through that edge although the chassis would pass over it: a kick from something it never touched.
     // Which part of a buggy the hit is on (-1 = not a buggy's), and whether to drop it.
     CollisionDebug& dbg = collisionDebug;
-    auto judge = [&](const JPH::Body& b, const JPH::SubShapeID& subShape, JPH::Vec3Arg point,
+    // mPenetrationAxis moves shape 2 out of shape 1: body 2 is pushed along it, body 1 against it.
+    const JPH::Vec3 axis = result.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+    const bool apart = result.mPenetrationDepth < 0.0f;
+    auto judge = [&](const JPH::Body& b, const JPH::SubShapeID& subShape, JPH::Vec3Arg point, JPH::Vec3Arg pushOut,
                      const JPH::Body& other, const JPH::SubShapeID& otherSubShape, JPH::Vec3Arg otherPoint, bool& reject, bool& floor) -> int
     {
         reject = false;
@@ -2671,6 +2715,11 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         JPH::Vec3 up = b.GetRotation() * JPH::Vec3::sAxisY();
         JPH::Vec3 surface = other.GetWorldSpaceSurfaceNormal(otherSubShape, baseOffset + otherPoint);
         floor = surface.Dot(up) > groundMinUp;
+        if (apart && surface.Dot(pushOut) < faceOnMinCos)
+        {
+            reject = true;
+            return part;
+        }
         // gated body shapes never get here: RCBuggyShapeFilter skips them before Jolt collides them
         if (part != partTire)
             return part;
@@ -2695,11 +2744,9 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         }
         return partTire;
     };
-    // mPenetrationAxis moves shape 2 out of shape 1: body 2 is pushed along it, body 1 against it.
-    JPH::Vec3 axis = result.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     bool reject1, reject2, floor1, floor2;
-    int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, body2, result.mSubShapeID2, result.mContactPointOn2, reject1, floor1);
-    int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, body1, result.mSubShapeID1, result.mContactPointOn1, reject2, floor2);
+    int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, -axis, body2, result.mSubShapeID2, result.mContactPointOn2, reject1, floor1);
+    int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, axis, body1, result.mSubShapeID1, result.mContactPointOn1, reject2, floor2);
     bool reject = reject1 || reject2;
     if (part1 >= 0) dbg.Record(part1, !reject, floor1, result.mPenetrationDepth);
     if (part2 >= 0) dbg.Record(part2, !reject, floor2, result.mPenetrationDepth);
@@ -2707,7 +2754,7 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
         for (int side = 0; side < 2; side++)
         {
             int part = side == 0 ? part1 : part2;
-            if (part < 0 || part == partTire)
+            if (part < 0)
                 continue;
             const JPH::Body& car = side == 0 ? body1 : body2;
             const JPH::Body& other = side == 0 ? body2 : body1;

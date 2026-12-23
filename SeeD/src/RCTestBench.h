@@ -8,7 +8,9 @@
 //   lateral    holds a speed, ramps the steering in: the lateral limit and which end lets go
 //   slide      starts the car sideways, no input: the sliding friction the tires actually deliver
 //   brakeTurn  holds a speed, then brakes and steers together: does it spin
-//   jump       a kicker ramp, a throttle setting in the air: pitch in flight and at landing
+//   jump       the track's kicker (Track.h, 0.1 m high and 1 m long unless told otherwise), at a speed and
+//              an approach angle, with its own throttle on the ramp and in the air, turning or not. Every phase (approach,
+//              ramp, lip, flight, landing) reports what pushed the car, see JumpPhase
 //   accelLift  full throttle, then back to neutral (drag brake): ride height and pitch on and off power
 //   drop       released above the pad, pitched, rolling forward, no input: what the landing gives back
 //              (rebound) and any roll / yaw / sideways speed, which a straight drop must not get
@@ -19,10 +21,11 @@
 // run, and the car goes back where it was.
 //
 // Batch mode, for scripted checks (no clicks): -rcBench="launch;lateral 25 1 4;slide 15" runs
-// those tests once the scene is up, then exits. Each test is "name [speed km/h] [a] [b]", see
+// those tests once the scene is up, then exits. Each test is "name [speed km/h] [a] [b] ...", see
 // Defaults. -rcBenchOut=<dir> receives summary.txt, the car's setup and one CSV per test;
 // -rcBenchSetup=<file.rcsetup> and -rcBenchSet="tireGripRear=2,surfaceGrip=0.9"
-// (RCBuggy fields) are applied first, in that order.
+// (RCBuggy fields) are applied first, in that order. -rcBenchFast: every frame is 1/60 s of physics,
+// rendered as fast as it goes: quicker, and the same run gives the same numbers.
 // -rcBenchPick="<car>;<car>": the Cars window's pick of each car prefab in turn, 60 frames
 // apart, then exits. For timing a spawn with CPU_PROFILE (Profiling.h).
 
@@ -31,8 +34,10 @@ namespace RCBench
     enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, count };
     static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop" };
 
-    // speed: km/h. a, b: per kind, see Defaults.
-    struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0; };
+    // speed: km/h. a, b, c, d, e, f: per kind, see Defaults.
+    struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; };
+
+    static constexpr float holdThrottle = 2.0f;     // jump's b, c: whatever throttle keeps the speed
 
     static Test Defaults(Kind k)
     {
@@ -42,7 +47,7 @@ namespace RCBench
         case Kind::lateral:   return { k, 35.0f, 0.5f, 3.0f };   // speed held; a: final steering (sign = side), b: ramp seconds
         case Kind::slide:     return { k, 15.0f, 0.0f, 0.0f };   // speed: sideways, to the right
         case Kind::brakeTurn: return { k, 30.0f, 0.6f, 0.8f };   // speed held, then a: brake, b: steering, for 2 s
-        case Kind::jump:      return { k, 0.0f, 0.0f, 15.0f };   // a: throttle in the air, b: ramp angle deg
+        case Kind::jump:      return { k, 25.0f, 0.0f, holdThrottle, 0.0f, 0.1f, 1.0f, 0.0f };   // a: approach angle deg, + = heading right; throttle b: on the ramp, c: in the air; d: height, e: length m; f: steering, held from 1 m before the ramp to the landing
         case Kind::accelLift: return { k, 0.0f, 1.0f, 2.0f };    // a: throttle, b: seconds of it, then 4 s at neutral
         case Kind::stepSteer: return { k, 35.0f, 0.6f, 1.5f };   // speed held; a: steering snapped in (servo speed), b: seconds held
         case Kind::powerExit: return { k, 25.0f, 0.7f, 1.0f };   // speed held; a: steering, 1 s to settle in the corner, then b: throttle for 1.5 s
@@ -50,6 +55,7 @@ namespace RCBench
         default:              return { k };
         }
     }
+    static std::string ThrottleName(float t) { return t >= holdThrottle ? "hold" : std::format("{:+.1f}", t); }
     static std::string Describe(const Test& t)
     {
         switch (t.kind)
@@ -58,7 +64,7 @@ namespace RCBench
         case Kind::lateral:   return std::format("lateral {:.0f} km/h steer 0->{:+.2f} in {:.1f} s", t.speed, t.a, t.b);
         case Kind::slide:     return std::format("slide {:.0f} km/h sideways", t.speed);
         case Kind::brakeTurn: return std::format("brakeTurn {:.0f} km/h brake {:.2f} steer {:+.2f}", t.speed, t.a, t.b);
-        case Kind::jump:      return std::format("jump {:.0f} deg ramp, thr {:.2f} in the air", t.b, t.a);
+        case Kind::jump:      return std::format("jump {:.0f} km/h at {:+.0f} deg, thr {} ramp {} air, steer {:+.2f}, {:.2f} x {:.2f} m", t.speed, t.a, ThrottleName(t.b), ThrottleName(t.c), t.f, t.d, t.e);
         case Kind::accelLift: return std::format("accelLift thr {:.2f} for {:.1f} s, then neutral", t.a, t.b);
         case Kind::stepSteer: return std::format("stepSteer {:.0f} km/h steer {:+.2f} held {:.1f} s", t.speed, t.a, t.b);
         case Kind::powerExit: return std::format("powerExit {:.0f} km/h steer {:+.2f} then thr {:.2f}", t.speed, t.a, t.b);
@@ -66,7 +72,7 @@ namespace RCBench
         default:              return "?";
         }
     }
-    // "name [speed] [a] [b]", missing numbers keep the defaults
+    // "name [speed] [a] [b] ...", missing numbers keep the defaults
     static bool Parse(const std::string& text, Test& out)
     {
         std::istringstream in(text);
@@ -76,14 +82,18 @@ namespace RCBench
         {
             if (_stricmp(name.c_str(), kindNames[k]) != 0) continue;
             out = Defaults((Kind)k);
-            float v;
-            if (in >> v) out.speed = v;
-            if (in >> v) out.a = v;
-            if (in >> v) out.b = v;
+            for (float* v : { &out.speed, &out.a, &out.b, &out.c, &out.d, &out.e, &out.f })
+                if (float read; in >> read) *v = read;
             return true;
         }
         return false;
     }
+
+    // A jump's phases, by where the wheels are: the front ones reach the ramp's foot, then its lip; the
+    // rear ones clear the lip; then a tire touches down.
+    enum class JumpPhase : uint { approach, ramp, lip, flight, landing, count };
+    static const char* jumpPhaseNames[] = { "approach", "ramp", "lip", "flight", "landing" };
+    static const char* partNames[RCBuggy::partCount] = { "tub", "skid", "tire", "shell", "wing" };
 
     struct Sample
     {
@@ -93,13 +103,19 @@ namespace RCBench
         float vx, vy, vz;           // world velocity of the centre of mass
         float fx, fz, rx, rz;       // chassis forward / right, flattened onto the ground plane
         float fwd, lat;             // chassis-frame speeds, m/s
-        float yawRate, pitchRate;   // deg/s
+        float yawRate, pitchRate, rollRate;   // deg/s
         float pitch, roll, upY;     // deg, deg, chassis up . world up
         float current;
         bool slipping, air;
         float load[4], kappa[4], alpha[4], force[4], mu[4];     // N, -, deg, N, -
         float fy[4], travel[4], jackN[4], jackX[4], jackY[4];     // lateral tire force (N, + = to the chassis' right), wheel travel from static (mm, + = bump)
         int probes = 0; float probeDepth = 0; bool colliders = false;    // chassis floor probes touching / deepest mm, Jolt tub+skids on
+        // Jolt's contacts since the last sample (Runtime::ContactEffect), and the worst of them
+        float push = 0, spin = 0, shift = 0, pushX = 0, pushY = 0, pushZ = 0;     // m/s, deg/s, mm, m/s
+        uint touching[RCBuggy::partCount] = {};
+        int worstPart = -1; float worstUp = 0;
+        float peakLoad = 0, peakStop = 0;     // N, highest tire load / shock stop force since the last sample
+        JumpPhase phase = JumpPhase::approach;
         float ax = 0, ay = 0;       // filled after the run: g, chassis frame, 0.2 s central difference
     };
 
@@ -263,15 +279,26 @@ public:
             return true;
         }
         const RCBench::Test& test = queue[current];
-        MakePad(bi, test.kind == RCBench::Kind::jump ? test.b : rampAngle);
+        const bool jump = test.kind == RCBench::Kind::jump;
+        MakePad(bi, jump ? test.d : kickerHeight, jump ? test.e : kickerLength);
+
+        DrawPad(jump);
 
         float thr = 0, steer = 0;
         switch (phase)
         {
         case Phase::place:
         {
-            float3 p = test.kind == RCBench::Kind::jump ? float3(padCenter.x + jumpLaneX, 0.0f, padCenter.z + startZ) : float3(padCenter.x + laneX, 0.0f, padCenter.z + startZ);
-            PhysicsSetWorldPose(car, p, quaternion(0, 0, 0, 1));
+            float3 p = float3(padCenter.x + laneX, 0.0f, padCenter.z + startZ);
+            float heading = 0.0f;
+            if (jump)
+            {
+                // aimed at the middle of the lip, from far enough to reach the speed
+                heading = test.a / 57.2958f;
+                float runUp = 6.0f + 1.4f * test.speed / 3.6f;
+                p = float3(padCenter.x + kickerX - sinf(heading) * runUp, 0.0f, padCenter.z + kickerLength - cosf(heading) * runUp);
+            }
+            PhysicsSetWorldPose(car, p, quaternion(0, sinf(0.5f * heading), 0, cosf(0.5f * heading)));
             world.GetSystem<Physics>().StopBody(car);
             rt->resetRequested = true;
             phase = Phase::settle;
@@ -283,7 +310,7 @@ public:
             result.peakSlipRatio = (float)rt->P.tirePeakSlipRatio;
             holdReachedAt = -1;
             steadyThrottle = -1;
-            airborne = false; landedAt = -1; airTime = 0;
+            jumpPhase = RCBench::JumpPhase::approach; landedAt = -1;
             status = std::format("{}/{} {}: settling", current + 1, queue.size(), result.name);
             break;
         }
@@ -307,6 +334,8 @@ public:
                     bi.SetPositionAndRotation(rt->body, bi.GetPosition(rt->body) + JPH::RVec3(0, test.a, 0), rot, JPH::EActivation::Activate);
                     bi.SetLinearAndAngularVelocity(rt->body, rot * JPH::Vec3::sAxisZ() * (test.speed / 3.6f), JPH::Vec3::sZero());
                 }
+                rt->steered = false;    // this velocity is the test's, not a contact's
+                ClearEffects(*rt);
                 status = std::format("{}/{} {}: driving", current + 1, queue.size(), result.name);
             }
             break;
@@ -315,6 +344,7 @@ public:
             phaseTime += dt;
             RCBench::Sample s = Measure(*rt, bi);
             s.t = (float)phaseTime;
+            if (jump) s.phase = jumpPhase = NextJumpPhase(*rt, bi, s);
             bool done = Drive(test, s, thr, steer);
             s.thr = thr; s.steer = steer;
             result.trace.push_back(s);
@@ -351,7 +381,9 @@ public:
 
     static std::string CsvHeader()
     {
-        std::string h = "t,thr,steer,x,y,z,speed_kmh,fwd,lat,ax_g,ay_g,yawRate,pitchRate,pitch,roll,upY,current,slipping,air,probes,probeDepth,colliders";
+        std::string h = "t,thr,steer,x,y,z,speed_kmh,fwd,lat,ax_g,ay_g,yawRate,pitchRate,rollRate,pitch,roll,upY,current,slipping,air,probes,probeDepth,colliders,phase,push,spin,shift,pushX,pushY,pushZ,worst,worstUp,peakLoad,peakStop";
+        for (const char* part : RCBench::partNames)
+            h += std::format(",touch_{}", part);
         for (int i = 0; i < 4; i++)
             h += std::format(",load{0},kappa{0},alpha{0},force{0},mu{0},fy{0},travel{0},jackN{0},jackX{0},jackY{0}", RCBench::wheelNames[i]);
         return h + "\n";
@@ -361,10 +393,14 @@ public:
         std::string out = std::format("# {}\n# {}\n# {}\n", r.name, r.setup, r.outcome) + CsvHeader();
         for (const RCBench::Sample& s : r.trace)
         {
-            out += std::format("{:.4f},{:.3f},{:.3f},{:.3f},{:.4f},{:.3f},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.1f},{:.1f},{:.2f},{:.2f},{:.3f},{:.1f},{},{}",
-                s.t, s.thr, s.steer, s.px, s.py, s.pz, sqrtf(s.vx * s.vx + s.vz * s.vz) * 3.6f, s.fwd, s.lat, s.ax, s.ay, s.yawRate, s.pitchRate,
+            out += std::format("{:.4f},{:.3f},{:.3f},{:.3f},{:.4f},{:.3f},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.1f},{:.1f},{:.1f},{:.2f},{:.2f},{:.3f},{:.1f},{},{}",
+                s.t, s.thr, s.steer, s.px, s.py, s.pz, sqrtf(s.vx * s.vx + s.vz * s.vz) * 3.6f, s.fwd, s.lat, s.ax, s.ay, s.yawRate, s.pitchRate, s.rollRate,
                 s.pitch, s.roll, s.upY, s.current, s.slipping ? 1 : 0, s.air ? 1 : 0);
             out += std::format(",{},{:.2f},{}", s.probes, s.probeDepth, s.colliders ? 1 : 0);
+            out += std::format(",{},{:.4f},{:.2f},{:.2f},{:.4f},{:.4f},{:.4f},{},{:.2f},{:.1f},{:.1f}", RCBench::jumpPhaseNames[(uint)s.phase], s.push, s.spin, s.shift,
+                s.pushX, s.pushY, s.pushZ, s.worstPart < 0 ? "-" : RCBench::partNames[s.worstPart], s.worstUp, s.peakLoad, s.peakStop);
+            for (uint touching : s.touching)
+                out += std::format(",{}", touching);
             for (int i = 0; i < 4; i++)
                 out += std::format(",{:.3f},{:.4f},{:.2f},{:.3f},{:.3f},{:.3f},{:.2f},{:.3f},{:.3f},{:.3f}", s.load[i], s.kappa[i], s.alpha[i], s.force[i], s.mu[i], s.fy[i], s.travel[i], s.jackN[i], s.jackX[i], s.jackY[i]);
             out += "\n";
@@ -414,16 +450,17 @@ private:
 
     // test pad, far from the scene's origin
     const float3 padCenter = float3(600.0f, 0.0f, 0.0f);
-    static constexpr float padHalf = 70.0f, laneX = -30.0f, jumpLaneX = 40.0f, startZ = -62.0f, rampZ = 3.0f;
-    JPH::BodyID padBody, rampBody;
-    float rampAngle = 15.0f;
+    static constexpr float padHalf = 70.0f, laneX = -30.0f, startZ = -62.0f, kickerX = 30.0f, kickerHalfWidth = 2.0f;
+    JPH::BodyID padBody, kickerBody;
+    float kickerHeight = 0.1f, kickerLength = 1.0f;
 
     // per-test drive state
     double holdReachedAt = -1;
     float steadyThrottle = -1;          // stepSteer / powerExit: the throttle at turn-in, then held -- a driver does not floor it mid-corner
-    bool airborne = false; double landedAt = -1, airTime = 0;
+    RCBench::JumpPhase jumpPhase = RCBench::JumpPhase::approach; double landedAt = -1;
+    float pastFoot = 0;                 // jump: m, the front wheels past the ramp's foot
 
-    void MakePad(JPH::BodyInterface& bi, float wantRamp)
+    void MakePad(JPH::BodyInterface& bi, float height, float length)
     {
         if (padBody.IsInvalid())
         {
@@ -431,18 +468,60 @@ private:
             pad.mFriction = 0.6f;
             padBody = bi.CreateAndAddBody(pad, JPH::EActivation::DontActivate);
         }
-        if (rampBody.IsInvalid() || wantRamp != rampAngle)
+        if (kickerBody.IsInvalid() || height != kickerHeight || length != kickerLength)
         {
-            RemoveBody(bi, rampBody);
-            rampAngle = wantRamp;
-            // 0.6 m long, rising towards +z, its low edge flush with the pad
-            float ang = rampAngle * 0.0174533f;
-            JPH::BodyCreationSettings ramp(new JPH::BoxShape(JPH::Vec3(0.5f, 0.02f, 0.3f)),
-                JPH::RVec3(padCenter.x + jumpLaneX, 0.3 * sin(ang) - 0.02 * cos(ang), padCenter.z + startZ + rampZ + 0.3 * cos(ang)),
-                JPH::Quat::sRotation(JPH::Vec3::sAxisX(), -ang), JPH::EMotionType::Static, PhysicsLayers::nonMoving);
-            ramp.mFriction = 0.6f;
-            rampBody = bi.CreateAndAddBody(ramp, JPH::EActivation::DontActivate);
+            RemoveBody(bi, kickerBody);
+            kickerHeight = height;
+            kickerLength = length;
+            JPH::BodyCreationSettings kicker(KickerShape(height, length), JPH::RVec3(padCenter.x + kickerX, 0.0, padCenter.z), JPH::Quat::sIdentity(), JPH::EMotionType::Static, PhysicsLayers::nonMoving);
+            kicker.mFriction = 0.6f;
+            kickerBody = bi.CreateAndAddBody(kicker, JPH::EActivation::DontActivate);
         }
+    }
+    // The pad and the kicker have no mesh: their outline, in the debug lines Physics cleared this frame.
+    void DrawPad(bool withKicker) const
+    {
+#ifdef JPH_DEBUG_RENDERER
+        JPH::DebugRenderer* lines = world.GetSystem<Physics>().debugRenderer;
+        auto line = [&](float x0, float y0, float z0, float x1, float y1, float z1, JPH::ColorArg color)
+        {
+            const float ox = (float)padCenter.x, oz = (float)padCenter.z;
+            lines->DrawLine(JPH::RVec3(ox + x0, y0, oz + z0), JPH::RVec3(ox + x1, y1, oz + z1), color);
+        };
+        for (float at = -padHalf; at <= padHalf; at += 2.0f)
+        {
+            line(at, 0, -padHalf, at, 0, padHalf, JPH::Color::sGrey);
+            line(-padHalf, 0, at, padHalf, 0, at, JPH::Color::sGrey);
+        }
+        if (!withKicker)
+            return;
+        const float left = kickerX - kickerHalfWidth, right = kickerX + kickerHalfWidth;
+        for (int i = 0; i <= 10; i++)
+        {
+            const float k = i / 10.0f, x = left + (right - left) * k;
+            line(left, kickerHeight * k, kickerLength * k, right, kickerHeight * k, kickerLength * k, JPH::Color::sYellow);
+            line(x, 0, 0, x, kickerHeight, kickerLength, JPH::Color::sYellow);
+            line(x, 0, kickerLength, x, kickerHeight, kickerLength, JPH::Color::sRed);
+        }
+#endif
+    }
+    // The mesh a track gives its kickers, unworn: 4 m wide, its foot at the origin, rising towards +z.
+    static JPH::ShapeRefC KickerShape(float height, float length)
+    {
+        Components::Track track;
+        track.jumpType[0] = TrackGen::jumpKicker;
+        track.jumpHeight[0] = height;
+        track.jumpUpLength[0] = length;
+        track.jumpSmooth[0] = false;
+        TrackGen::MeshSet mesh;
+        TrackGen::JumpMesh(mesh, TrackGen::JumpProfiles(track, 0), kickerHalfWidth, track.surfaceResolution, TrackGen::Wear(), TrackGen::Relief(), false, 0.0f,
+                           { 0.0f, 0.5f * length }, { 0.0f, 1.0f }, { 1.0f, 0.0f });
+        JPH::TriangleList triangles;
+        auto corner = [&](uint k) { const TrackGen::V3& p = mesh.pos[mesh.corners[k]]; return JPH::Float3(p.x, p.y, p.z); };
+        for (const TrackGen::MeshSet::Face& f : mesh.faces)
+            for (uint k = 1; k + 1 < f.count; k++)
+                triangles.push_back(JPH::Triangle(corner(f.first), corner(f.first + k), corner(f.first + k + 1)));
+        return JPH::MeshShapeSettings(triangles).Create().Get();
     }
     static void RemoveBody(JPH::BodyInterface& bi, JPH::BodyID& id)
     {
@@ -466,15 +545,52 @@ private:
                 rt->resetRequested = true;
         }
         RemoveBody(bi, padBody);
-        RemoveBody(bi, rampBody);
+        RemoveBody(bi, kickerBody);
         status = std::format("{} ({} result{})", why, results.size(), results.size() == 1 ? "" : "s");
         IOs::Log("RC bench: {}", status.c_str());
         restorePending = true;
     }
 
-    RCBench::Sample Measure(const RCBuggy::Runtime& rt, JPH::BodyInterface& bi) const
+    static void ClearEffects(RCBuggy::Runtime& rt)
+    {
+        rt.contactEffect = {};
+        rt.peakLoad = rt.peakStop = 0;
+    }
+
+    RCBench::JumpPhase NextJumpPhase(const RCBuggy::Runtime& rt, JPH::BodyInterface& bi, const RCBench::Sample& s)
+    {
+        using RCBench::JumpPhase;
+        float first = -1e9f, last = 1e9f;       // the wheels' centres along the ramp, from its foot
+        for (const RCBuggy::Corner& c : rt.corner)
+        {
+            const RCKin::V3 wheel = rt.P.end[c.end].geometry.wheelCenter;
+            JPH::RVec3 p = bi.GetPosition(rt.body) + bi.GetRotation(rt.body) * JPH::Vec3((float)wheel.x * c.side, (float)wheel.y, (float)wheel.z);
+            first = std::max(first, (float)p.GetZ() - (float)padCenter.z);
+            last = std::min(last, (float)p.GetZ() - (float)padCenter.z);
+        }
+        pastFoot = first;
+        switch (jumpPhase)
+        {
+        case JumpPhase::approach: return first > 0.0f ? JumpPhase::ramp : JumpPhase::approach;
+        case JumpPhase::ramp:     return first > kickerLength ? JumpPhase::lip : JumpPhase::ramp;
+        case JumpPhase::lip:      return last < kickerLength + 0.05f ? JumpPhase::lip : s.air ? JumpPhase::flight : JumpPhase::landing;
+        case JumpPhase::flight:   return s.air ? JumpPhase::flight : JumpPhase::landing;
+        default:                  return JumpPhase::landing;
+        }
+    }
+
+    RCBench::Sample Measure(RCBuggy::Runtime& rt, JPH::BodyInterface& bi) const
     {
         RCBench::Sample s = {};
+        rt.MeasureContacts(JPH::Vec3(bi.GetCenterOfMassPosition(rt.body)), bi.GetLinearVelocity(rt.body), bi.GetAngularVelocity(rt.body));
+        const RCBuggy::Runtime::ContactEffect& e = rt.contactEffect;
+        s.push = e.push; s.spin = e.spin * 57.2958f; s.shift = e.shift * 1000.0f;
+        s.pushX = e.velocity.GetX(); s.pushY = e.velocity.GetY(); s.pushZ = e.velocity.GetZ();
+        s.peakLoad = rt.peakLoad; s.peakStop = rt.peakStop;
+        ClearEffects(rt);
+        const RCBuggy::CollisionDebug& seen = RCBuggy::collisionDebug;
+        std::copy(std::begin(seen.lastTouching), std::end(seen.lastTouching), s.touching);
+        s.worstPart = seen.lastWorst.part; s.worstUp = seen.lastWorst.up;
         JPH::Vec3 v = bi.GetLinearVelocity(rt.body), w = bi.GetAngularVelocity(rt.body);
         JPH::Quat q = bi.GetRotation(rt.body);
         JPH::RVec3 p = bi.GetPosition(rt.body);
@@ -485,7 +601,7 @@ private:
         JPH::Vec3 rf = JPH::Vec3(right.GetX(), 0, right.GetZ()).NormalizedOr(JPH::Vec3::sAxisX());
         s.fx = ff.GetX(); s.fz = ff.GetZ(); s.rx = rf.GetX(); s.rz = rf.GetZ();
         s.fwd = v.Dot(fwd); s.lat = v.Dot(right);
-        s.yawRate = w.Dot(up) * 57.2958f; s.pitchRate = w.Dot(right) * 57.2958f;
+        s.yawRate = w.Dot(up) * 57.2958f; s.pitchRate = w.Dot(right) * 57.2958f; s.rollRate = w.Dot(fwd) * 57.2958f;
         s.pitch = asinf(Clamp(fwd.GetY(), -1.0f, 1.0f)) * 57.2958f;
         s.roll = asinf(Clamp(right.GetY(), -1.0f, 1.0f)) * 57.2958f;
         s.upY = up.GetY();
@@ -496,7 +612,7 @@ private:
         for (int i = 0; i < 4; i++)
         {
             const RCBuggy::Corner& c = rt.corner[i];
-            s.air &= !c.hasGround;
+            s.air &= c.load <= 0.0f;
             s.load[i] = c.load; s.kappa[i] = c.slipRatio; s.alpha[i] = c.slipAngle * 57.2958f;
             s.force[i] = sqrtf(c.fx * c.fx + c.fy * c.fy); s.mu[i] = c.mu;
             s.fy[i] = c.fy; s.travel[i] = c.travel; s.jackN[i] = c.jackNormal; s.jackX[i] = c.jackLong; s.jackY[i] = c.jackLat;
@@ -560,10 +676,12 @@ private:
         }
         case RCBench::Kind::jump:
         {
-            if (s.air && s.py > 0.03f) { airborne = true; airTime += engineTime.deltaSeconds; }
-            if (airborne && !s.air && landedAt < 0 && airTime > 0.08) landedAt = time;
-            thr = landedAt >= 0 ? 0.0f : (airborne ? t.a : 1.0f);
-            return (landedAt >= 0 && time - landedAt > 1.2) || time > 6.0;
+            using RCBench::JumpPhase;
+            const float program = s.phase == JumpPhase::approach ? RCBench::holdThrottle : s.phase <= JumpPhase::lip ? t.b : s.phase == JumpPhase::flight ? t.c : 0.0f;
+            thr = program >= RCBench::holdThrottle ? runUp() : program;
+            steer = pastFoot > -1.0f && s.phase != JumpPhase::landing ? t.f : 0.0f;
+            if (s.phase == JumpPhase::landing && landedAt < 0) landedAt = time;
+            return (landedAt >= 0 && time - landedAt > 1.2) || time > 12.0;
         }
         case RCBench::Kind::drop:
             return time >= 2.5;
@@ -599,6 +717,8 @@ private:
     }
     static constexpr float runUpThrottle = 0.6f;
     static constexpr double powerExitSettle = 1.0;
+    static constexpr float rogueGhost = 0.05f, rogueKick = 0.5f;      // m/s before the landing: beyond either a jump is suspicious
+    static bool Touching(const RCBench::Sample& s) { return std::any_of(std::begin(s.touching), std::end(s.touching), [](uint n) { return n > 0; }); }
 
     // ---------------------------------------------------------------------------------------------
     static void Analyse(RCBench::Result& r)
@@ -628,7 +748,7 @@ private:
             return n ? u / n : 0.0f;
         };
         auto sideslip = [](const Sample& s) { return fabsf(s.fwd) > 1.0f ? atan2f(s.lat, fabsf(s.fwd)) * 57.2958f : 0.0f; };
-        auto add = [&](const char* n, float v) { r.metrics.push_back({ n, v }); };
+        auto add = [&](const std::string& n, float v) { r.metrics.push_back({ n, v }); };
         if (tr.empty()) { r.outcome = "no samples"; return; }
 
         switch (r.test.kind)
@@ -720,21 +840,60 @@ private:
         }
         case Kind::jump:
         {
-            float take = 0, pMin = 0, pMax = 0, pLand = 0, prMax = 0, air = 0, upAfter = 1;
-            bool was = false; int phaseJ = 0;
+            // per phase: what Jolt's contacts did, how much of it while no collider touched anything in that
+            // frame or the next (the ghost push: a rogue force, counted beyond 1.5x the car's weight so a car
+            // lying still is not one), the hardest single frame (the kick), and how hard the tires and shock stops were hit
+            std::string rogue;
+            for (uint p = 0; p < (uint)JumpPhase::count; p++)
+            {
+                float push = 0, kick = 0, ghost = 0, spin = 0, shift = 0, load = 0, stop = 0, rateJump = 0;
+                bool touched[RCBuggy::partCount] = {};
+                for (size_t i = 1; i < tr.size(); i++)
+                {
+                    const Sample& s = tr[i];
+                    if ((uint)s.phase != p) continue;
+                    push += s.push; kick = std::max(kick, s.push); spin += s.spin; shift += s.shift;
+                    if (!Touching(s) && (i + 1 == tr.size() || !Touching(tr[i + 1]))) ghost += std::max(0.0f, s.push - 1.5f * 9.81f * (s.t - tr[i - 1].t));
+                    load = std::max(load, s.peakLoad); stop = std::max(stop, s.peakStop);
+                    rateJump = std::max(rateJump, std::max(fabsf(s.pitchRate - tr[i - 1].pitchRate), std::max(fabsf(s.yawRate - tr[i - 1].yawRate), fabsf(s.rollRate - tr[i - 1].rollRate))));
+                    for (int k = 0; k < RCBuggy::partCount; k++) touched[k] |= s.touching[k] > 0;
+                }
+                const std::string name = jumpPhaseNames[p];
+                add(name + "_ghostPush_ms", ghost); add(name + "_contactKick_ms", kick); add(name + "_contactPush_ms", push); add(name + "_contactSpin_dps", spin); add(name + "_contactShift_mm", shift);
+                add(name + "_peakTireLoad_N", load); add(name + "_peakShockStop_N", stop); add(name + "_rateJump_dps", rateJump);
+                std::string parts;
+                for (int k = 0; k < RCBuggy::partCount; k++)
+                    if (touched[k]) parts += std::format(" {}", partNames[k]);
+                if ((JumpPhase)p != JumpPhase::landing && (ghost > rogueGhost || kick > rogueKick))
+                    rogue += std::format(", {} pushed {:.2f} m/s with nothing touching, {:.2f} m/s in one frame", name, ghost, kick);
+                if (!parts.empty())
+                    rogue += std::format(", {} touched:{}", name, parts);
+            }
+
+            float take = 0, takeUp = 0, takeRoll = 0, takeYaw = 0, air = 0, pLand = 0, unexplained = 0, rebound = 0, rollMax = 0, upMin = 1, landSpeed = -1;
             for (size_t i = 1; i < tr.size(); i++)
             {
-                const Sample& s = tr[i];
-                bool a = s.air && s.py > 0.03f;
-                if (a && !was && phaseJ == 0) { take = speed(s) * 3.6f; phaseJ = 1; pMin = pMax = s.pitch; }
-                if (phaseJ == 1 && a) { air += s.t - tr[i - 1].t; pMin = std::min(pMin, s.pitch); pMax = std::max(pMax, s.pitch); prMax = std::max(prMax, fabsf(s.pitchRate)); }
-                if (phaseJ == 1 && !a && !s.air) { pLand = s.pitch; phaseJ = 2; }
-                if (phaseJ == 2) upAfter = std::min(upAfter, s.upY);
-                was = a;
+                const Sample& s = tr[i], &q = tr[i - 1];
+                float dt = s.t - q.t;
+                if (s.phase == JumpPhase::flight)
+                {
+                    if (q.phase != JumpPhase::flight) { take = speed(s) * 3.6f; takeUp = s.vy; takeRoll = s.rollRate; takeYaw = s.yawRate; }
+                    else if (dt > 1e-4f)
+                        unexplained = std::max(unexplained, sqrtf((s.vx - q.vx) * (s.vx - q.vx) + (s.vy - q.vy + g * dt) * (s.vy - q.vy + g * dt) + (s.vz - q.vz) * (s.vz - q.vz)) / dt / g);
+                    air += dt;
+                }
+                if (s.phase == JumpPhase::landing)
+                {
+                    if (landSpeed < 0) { pLand = s.pitch; landSpeed = speed(q) * 3.6f; }
+                    rebound = std::max(rebound, s.vy);
+                    rollMax = std::max(rollMax, fabsf(s.roll));
+                    upMin = std::min(upMin, s.upY);
+                }
             }
-            add("takeoff_kmh", take); add("airTime_s", air); add("pitchMin_deg", pMin); add("pitchMax_deg", pMax);
-            add("pitchAtLanding_deg", pLand); add("maxPitchRate_dps", prMax);
-            r.outcome = phaseJ == 0 ? "never took off" : (upAfter < 0.3f ? "flipped" : "landed upright");
+            add("takeoff_kmh", take); add("takeoffUp_ms", takeUp); add("takeoffRollRate_dps", takeRoll); add("takeoffYawRate_dps", takeYaw);
+            add("airTime_s", air); add("flightNonGravity_g", unexplained); add("pitchAtLanding_deg", pLand); add("landing_kmh", landSpeed);
+            add("landingMaxUp_ms", rebound); add("landingMaxRoll_deg", rollMax);
+            r.outcome = (rogue.find(" pushed ") != std::string::npos ? "SUSPICIOUS" : "clean") + std::string(landSpeed < 0 ? ", never landed" : upMin < 0.3f ? ", flipped" : "") + rogue;
             break;
         }
         case Kind::drop:
@@ -942,6 +1101,11 @@ public:
         }
         if (const char* out = commandLine.Get("rcBenchOut")) rcTestBench.batchOut = out;
         rcTestBench.batch = true;
+        if (commandLine.Has("rcBenchFast"))
+        {
+            engineTime.fixedDeltaSeconds = Physics::fixedDeltaSeconds;
+            gpu.features.vSync = false;
+        }
         rcTestBench.Start(*engine, car, tests);
         if (commandLine.Get("rcBenchHideEditor")) editorState.show = false;    // a clean 3D view, for window captures
     }
@@ -1002,10 +1166,21 @@ public:
         ImGui::Checkbox("follow camera", &b.followCamera);
         ImGui::SameLine();
         ImGui::Checkbox("put the car back after", &b.returnCar);
-        if (ImGui::BeginTable("tests", 5, ImGuiTableFlags_SizingFixedFit))
+        if (ImGui::BeginTable("tests", 9, ImGuiTableFlags_SizingFixedFit))
         {
-            static const char* aNames[] = { "throttle", "steer", "", "brake", "air thr", "throttle", "steer", "steer", "height m" };
-            static const char* bNames[] = { "seconds", "ramp s", "", "steer", "ramp deg", "seconds", "hold s", "throttle", "pitch deg" };
+            struct Arg { const char* name; float lo, hi; };
+            static const Arg args[(uint)RCBench::Kind::count][6] =
+            {
+                { { "throttle", -1, 1 }, { "seconds", 0, 30 } },
+                { { "steer", -1, 1 }, { "ramp s", 0, 30 } },
+                {},
+                { { "brake", -1, 1 }, { "steer", -1, 1 } },
+                { { "angle deg", -45, 45 }, { "ramp thr", -1, 2 }, { "air thr", -1, 2 }, { "height m", 0.01f, 1 }, { "length m", 0.05f, 5 }, { "steer", -1, 1 } },
+                { { "throttle", -1, 1 }, { "seconds", 0, 30 } },
+                { { "steer", -1, 1 }, { "hold s", 0, 30 } },
+                { { "steer", -1, 1 }, { "throttle", -1, 1 } },
+                { { "height m", 0, 1 }, { "pitch deg", -30, 30 } },
+            };
             for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
             {
                 RCBench::Test& t = b.edit[k];
@@ -1016,15 +1191,16 @@ public:
                     b.Start(*engine, car, { t });
                 ImGui::TableSetColumnIndex(1);
                 ImGui::SetNextItemWidth(70);
-                if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::jump && k != (uint)RCBench::Kind::accelLift)
+                if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::accelLift)
                     ImGui::DragFloat("km/h", &t.speed, 0.5f, 2.0f, 60.0f, "%.0f");
-                ImGui::TableSetColumnIndex(2);
-                ImGui::SetNextItemWidth(70);
-                if (aNames[k][0]) ImGui::DragFloat(aNames[k], &t.a, 0.01f, -1.0f, 1.0f, "%.2f");
-                ImGui::TableSetColumnIndex(3);
-                ImGui::SetNextItemWidth(70);
-                if (bNames[k][0]) ImGui::DragFloat(bNames[k], &t.b, 0.05f, -1.0f, 30.0f, "%.2f");
-                ImGui::TableSetColumnIndex(4);
+                float* values[6] = { &t.a, &t.b, &t.c, &t.d, &t.e, &t.f };
+                for (int v = 0; v < 6; v++)
+                {
+                    ImGui::TableSetColumnIndex(2 + v);
+                    ImGui::SetNextItemWidth(70);
+                    if (args[k][v].name) ImGui::DragFloat(args[k][v].name, values[v], 0.01f, args[k][v].lo, args[k][v].hi, "%.2f");
+                }
+                ImGui::TableSetColumnIndex(8);
                 ImGui::TextDisabled("%s", RCBench::Describe(t).c_str());
                 ImGui::PopID();
             }
