@@ -34,7 +34,9 @@ using namespace hlslpp;
 #include "LapTimer.h"
 #include "Player.h"         // after Driver.h: chases the car it publishes
 #include "CarHud.h"         // after LapTimer.h: HUD of the driven car (RCBuggy.h, Driver.h)
-#include "Track.h"
+#include "MeshGen.h"
+#include "Gym.h"         // after MeshGen.h: the sports hall around a track
+#include "Track.h"       // after Gym.h: builds the gyms too
 #include "CarPicker.h"     // after RCBuggy.h and Driver.h
 #include "RCTestBench.h"     // after Driver.h (autopilot) and CarPicker.h (scripted picks)
 #include "GameOptions.h"     // overrides components of the player camera

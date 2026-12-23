@@ -100,6 +100,9 @@ namespace Components
             TrackFile::DrawButtons(ent, true);
         }
 
+        const uint style = g.style;
         DefaultPropertyDraw(Gym::mask, p);
+        if (g.style != style)
+            SetGymStyle(g, g.style);
     }
 }

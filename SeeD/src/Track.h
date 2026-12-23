@@ -17,8 +17,7 @@
 //
 // Not ported from the add-on (Blender-only or not needed here): the Bezier centerline (points are a
 // polyline, the auto-rounded corners do the work), the max-verts-per-mesh splitting (meshlets do it),
-// the checkpoint empties, the reference image, the gym, the glTF export.
-
+// the checkpoint empties, the reference image, the glTF export. The gym is in Gym.h.
 
 #define TRACK_MAX_POINTS 128
 #define TRACK_MAX_JUMPS 16
@@ -201,57 +200,6 @@ namespace Components
             }
         }
     };
-
-
-
-    // A school sports hall around the track (the add-on's gym). Its own entity: place / rotate it with
-    // its Transform, size it here (or "Fit around track"). Local frame: origin = floor centre, X = hall
-    // length, Z = hall width, Y up. Everything generated is transient, like the track's pieces.
-    struct Gym : ComponentBase<Gym>
-    {
-        float length = 28.0f; // along the gym's local X @group(Hall) @drag(0.05, 4, 200) @format(%.2f m)
-        float width = 16.0f; // along the gym's local Z @drag(0.05, 4, 200) @format(%.2f m)
-        float height = 7.0f; // @drag(0.05, 2.5, 50) @format(%.2f m)
-        float wallThickness = 0.25f; // @drag(0.01, 0.02, 2) @format(%.2f m)
-        uint windowSide = 0;                        // @enum(+Z wall, -Z wall, Both, None)
-        float windowBottom = 4.8f; // @drag(0.05, 0.2, 50) @format(%.2f m)
-        float windowTop = 6.7f; // @drag(0.05, 0.5, 50) @format(%.2f m)
-        float paneWidth = 2.2f; // @drag(0.05, 0.5, 20) @format(%.2f m)
-        bool lines = true;                             // handball / basketball / volleyball / badminton court lines @group(Equipment)
-        float lineWidth = 0.05f; // @drag(0.001, 0.01, 0.5) @format(%.3f m)
-        bool hoops = true;                             // basketball hoops on the end walls
-        bool sideHoops = true;                         // and on the long walls
-        bool benches = true;
-        uint benchesPerWall = 4; // @range(0, 20)
-        bool doors = true; // @group(Hall)
-        bool handballGoals = true; // @group(Equipment)
-        bool ceiling = true;                           // ceiling, beams and light fixtures @group(Ceiling and lights)
-        float beamSpacing = 4.0f; // @drag(0.05, 1, 50) @format(%.2f m)
-        bool sun = false;                               // a directional light through the windows: the FIRST directional light also drives the sky
-        float sunStrength = 5.0f; // @drag(0.05, 0, 1000) @format(%.2f)
-        float sunElevation = 35.0f;                     // degrees @drag(0.25, 1, 89) @format(%.1f deg)
-        float sunAzimuth = 30.0f;                       // degrees, along the window wall (0 = straight in) @drag(0.25, -80, 80) @format(%.1f deg)
-        bool colliders = true; // @group(Hall)
-        uint gymId = 0; // @hidden
-        Handle<Material> floorMaterial; // @group(Materials, closed)
-        Handle<Material> wallMaterial;
-        Handle<Material> ceilingMaterial;
-        Handle<Material> beamMaterial;
-        Handle<Material> frameMaterial;
-        Handle<Material> glassMaterial;
-        Handle<Material> lineWhiteMaterial;
-        Handle<Material> lineBlueMaterial;
-        Handle<Material> lineRedMaterial;
-        Handle<Material> lineBlackMaterial;
-        Handle<Material> woodMaterial;
-        Handle<Material> boardMaterial;
-        Handle<Material> metalMaterial;
-        Handle<Material> ringMaterial;
-        Handle<Material> doorMaterial;
-        Handle<Material> netMaterial;
-        Handle<Material> lightMaterial;
-    };
-
 }
 
 // =================================================================================================
@@ -267,50 +215,6 @@ namespace TrackGen
     enum Material : uint { matRoad = 0, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
     static const char* materialNames[matCount] = { "Road", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
     enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner, issueOutside };
-
-    static constexpr float pi = 3.14159265358979f;
-
-    // Own tiny vector types: plain floats, no hlslpp (its SIMD types and /fp:fast have bitten before).
-    struct V2 { float x = 0.0f, y = 0.0f; };
-    inline V2 operator+(V2 a, V2 b) { return { a.x + b.x, a.y + b.y }; }
-    inline V2 operator-(V2 a, V2 b) { return { a.x - b.x, a.y - b.y }; }
-    inline V2 operator-(V2 a) { return { -a.x, -a.y }; }
-    inline V2 operator*(V2 a, float s) { return { a.x * s, a.y * s }; }
-    inline V2 operator/(V2 a, float s) { return { a.x / s, a.y / s }; }
-    inline float Dot(V2 a, V2 b) { return a.x * b.x + a.y * b.y; }
-    inline float Cross(V2 a, V2 b) { return a.x * b.y - a.y * b.x; }
-    inline float Length(V2 a) { return sqrtf(a.x * a.x + a.y * a.y); }
-    inline V2 Normalize(V2 a) { float l = Length(a); return l > 1e-12f ? a / l : V2{ 1.0f, 0.0f }; }
-    inline V2 Lerp(V2 a, V2 b, float t) { return a + (b - a) * t; }
-    inline V2 Left(V2 v) { return { -v.y, v.x }; }
-    inline V2 Rot(V2 v, float a) { float c = cosf(a), s = sinf(a); return { v.x * c - v.y * s, v.x * s + v.y * c }; }
-
-    struct V3 { float x = 0.0f, y = 0.0f, z = 0.0f; };
-    inline V3 operator+(V3 a, V3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-    inline V3 operator-(V3 a, V3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-    inline V3 operator-(V3 a) { return { -a.x, -a.y, -a.z }; }
-    inline V3 operator*(V3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
-    inline float Dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-    inline V3 Cross(V3 a, V3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
-    inline float Length(V3 a) { return sqrtf(Dot(a, a)); }
-    inline V3 Normalize(V3 a) { float l = Length(a); return l > 1e-20f ? a * (1.0f / l) : V3{ 0.0f, 1.0f, 0.0f }; }
-
-    // 2D ground point / direction -> track local 3D
-    inline V3 Ground(V2 p, float height) { return { p.x, height, p.y }; }
-    inline V3 Flat(V2 d) { return { d.x, 0.0f, d.y }; }
-    static const V3 up = { 0.0f, 1.0f, 0.0f };
-
-    inline float Clamp(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
-
-    // SeeD builds with /fp:fast: no IEEE infinities or NaN tests are relied on. "big" is the
-    // "no value yet" sentinel, and finiteness of user data is checked on the bits.
-    static constexpr float big = 1e30f;
-    inline bool IsFinite(float v)
-    {
-        uint32_t bits;
-        memcpy(&bits, &v, 4);
-        return (bits & 0x7F800000u) != 0x7F800000u;
-    }
 
     static float BorderWidth(const Components::Track& s) { return s.borderType != borderNone ? s.borderWidth : 0.0f; }
 
@@ -336,41 +240,6 @@ namespace TrackGen
     // ---------------------------------------------------------------------------------------------
     enum Surface : uint { surfaceCarpet = 0, surfaceTurf, surfaceClay, surfaceDirt, surfaceDusty };
     inline bool IsDirt(const Components::Track& s) { return s.surface >= surfaceClay; }
-
-    // lowbias32, from Chris Wellons' "Prospecting for Hash Functions" (nullprogram.com, 2018)
-    inline uint Hash(uint x)
-    {
-        x ^= x >> 16; x *= 0x7feb352du;
-        x ^= x >> 15; x *= 0x846ca68bu;
-        x ^= x >> 16;
-        return x;
-    }
-    inline float Random01(uint x, uint seed) { return Hash(x ^ Hash(seed)) * (1.0f / 4294967296.0f); }
-    inline float Lattice(int x, int y, uint seed) { return Random01((uint)x * 0x8da6b343u ^ Hash((uint)y * 0xd8163841u), seed) * 2.0f - 1.0f; }
-
-    // Value noise in [-1, 1], quintic fade (C2 across cells).
-    static float Noise(V2 p, uint seed)
-    {
-        float fx = floorf(p.x), fy = floorf(p.y);
-        int x = (int)fx, y = (int)fy;
-        float tx = p.x - fx, ty = p.y - fy;
-        tx = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
-        ty = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
-        float a = Lattice(x, y, seed) + (Lattice(x + 1, y, seed) - Lattice(x, y, seed)) * tx;
-        float b = Lattice(x, y + 1, seed) + (Lattice(x + 1, y + 1, seed) - Lattice(x, y + 1, seed)) * tx;
-        return a + (b - a) * ty;
-    }
-    // Octaves of halving amplitude, still in [-1, 1].
-    static float Fractal(V2 p, uint seed, uint octaves)
-    {
-        float sum = 0.0f, amplitude = 1.0f, total = 0.0f;
-        for (uint o = 0; o < octaves; o++, amplitude *= 0.5f, p = p * 2.03f)
-        {
-            sum += Noise(p, seed + o) * amplitude;
-            total += amplitude;
-        }
-        return sum / total;
-    }
 
     // A pothole (h < 0: a bowl with a sharp rim) or a bump (h > 0: a smooth mound), radius r.
     struct Feature { V2 c; float r = 0.0f, h = 0.0f; };
@@ -489,267 +358,6 @@ namespace TrackGen
                 return -depth * weight * Clamp(Fractal({ u / (2.0f * size), y / size }, seed, 2) * 2.5f + 0.4f, 0.0f, 1.0f);
             return depth * weight * Clamp(Fractal({ u / size, y / size }, seed, 2) * 2.5f, -1.0f, 1.0f);
         }
-    };
-
-    struct Issue { V2 pos; uint kind; std::string text; };
-    struct Polyline { std::vector<V2> pts; bool closed = false; };
-
-    // ---------------------------------------------------------------------------------------------
-    //  Mesh accumulation. Faces are n-gons on a shared position list, each oriented against an
-    //  explicit outward hint (front faces are clockwise seen from outside in SeeD; the hint makes that
-    //  a non-issue), each with a material and a smoothing group (0 = flat). ToMesh splits by material.
-    // ---------------------------------------------------------------------------------------------
-    struct MeshSet
-    {
-        struct Face { uint first; uint count; uint material; int group; V3 normal; };
-        std::vector<V3> pos;
-        std::vector<Face> faces;
-        std::vector<uint> corners;
-        std::vector<V2> uvs;
-        bool worldUV = false;   // jumps: UVs projected from the position (top-down, or side on steep faces)
-        float tile = 1.0f;
-
-        uint Add(V3 p) { pos.push_back(p); return (uint)pos.size() - 1; }
-
-        void AddFace(const uint* idx, const V2* uv, uint count, uint material, int group, V3 hint)
-        {
-            if (count < 3)
-                return;
-            V3 p0 = pos[idx[0]];
-            V3 n = {};
-            for (uint k = 1; k + 1 < count; k++)
-                n = n + Cross(pos[idx[k]] - p0, pos[idx[k + 1]] - p0);
-            if (Length(n) < 1e-14f)
-                return;                                 // degenerate (zero area)
-            bool flip = Dot(n, hint) < 0.0f;
-            Face f;
-            f.first = (uint)corners.size();
-            f.count = count;
-            f.material = material;
-            f.group = group;
-            f.normal = flip ? -n : n;
-            for (uint k = 0; k < count; k++)
-            {
-                uint j = flip ? count - 1 - k : k;
-                corners.push_back(idx[j]);
-                uvs.push_back(uv ? uv[j] : V2{});
-            }
-            faces.push_back(f);
-        }
-        void AddQuad(uint a, uint b, uint c, uint d, V2 ua, V2 ub, V2 uc, V2 ud, uint material, int group, V3 hint)
-        {
-            uint idx[4] = { a, b, c, d };
-            V2 uv[4] = { ua, ub, uc, ud };
-            AddFace(idx, uv, 4, material, group, hint);
-        }
-        bool Uses(uint material) const
-        {
-            for (const Face& f : faces)
-                if (f.material == material)
-                    return true;
-            return false;
-        }
-
-        // The faces of one material as an engine mesh, centred on its bounds (centre = where the
-        // entity goes). Smooth normals average every face of the group, whatever its material.
-        bool ToMesh(uint material, MeshLoader::MeshOriginal& out, V3& centre) const
-        {
-            struct Key
-            {
-                uint pos; uint group; float u, v;
-                bool operator==(const Key& o) const { return pos == o.pos && group == o.group && u == o.u && v == o.v; }
-            };
-            struct KeyHash
-            {
-                size_t operator()(const Key& k) const
-                {
-                    size_t h = std::hash<uint>()(k.pos) * 0x9E3779B97F4A7C15ull;
-                    h ^= std::hash<uint>()(k.group) + 0x7F4A7C15ull + (h << 6) + (h >> 2);
-                    h ^= std::hash<float>()(k.u) + (h << 6) + (h >> 2);
-                    h ^= std::hash<float>()(k.v) + (h << 6) + (h >> 2);
-                    return h;
-                }
-            };
-
-            std::unordered_map<uint64_t, V3> smooth;    // (pos, group) -> summed area-weighted normals
-            for (const Face& f : faces)
-            {
-                if (f.group <= 0)
-                    continue;
-                for (uint k = 0; k < f.count; k++)
-                {
-                    uint64_t key = ((uint64_t)corners[f.first + k] << 32) | (uint)f.group;
-                    smooth[key] = smooth[key] + f.normal;
-                }
-            }
-
-            std::vector<V3> P, N, T, B;
-            std::vector<V2> UV;
-            std::vector<uint> indices;
-            std::unordered_map<Key, uint, KeyHash> remap;
-            for (uint fi = 0; fi < (uint)faces.size(); fi++)
-            {
-                const Face& f = faces[fi];
-                if (f.material != material)
-                    continue;
-                V3 fn = Normalize(f.normal);
-                uint local[64];
-                uint count = std::min(f.count, 64u);
-                for (uint k = 0; k < count; k++)
-                {
-                    uint p = corners[f.first + k];
-                    V2 uv = uvs[f.first + k];
-                    if (worldUV)
-                    {
-                        V3 q = pos[p];
-                        if (fabsf(fn.y) >= 0.5f) uv = { q.x / tile, q.z / tile };
-                        else if (fabsf(fn.x) > fabsf(fn.z)) uv = { q.z / tile, q.y / tile };
-                        else uv = { q.x / tile, q.y / tile };
-                    }
-                    Key key = { p, f.group > 0 ? (uint)f.group : (0x80000000u | fi), uv.x, uv.y };
-                    auto found = remap.find(key);
-                    if (found != remap.end())
-                    {
-                        local[k] = found->second;
-                        continue;
-                    }
-                    V3 n = fn;
-                    if (f.group > 0)
-                        n = Normalize(smooth[((uint64_t)p << 32) | (uint)f.group]);
-                    uint v = (uint)P.size();
-                    P.push_back(pos[p]);
-                    N.push_back(n);
-                    UV.push_back(uv);
-                    T.push_back({});
-                    B.push_back({});
-                    remap[key] = v;
-                    local[k] = v;
-                }
-                for (uint k = 1; k + 1 < count; k++)
-                {
-                    uint i0 = local[0], i1 = local[k], i2 = local[k + 1];
-                    indices.push_back(i0);
-                    indices.push_back(i1);
-                    indices.push_back(i2);
-                    V3 e1 = P[i1] - P[i0], e2 = P[i2] - P[i0];
-                    V2 d1 = UV[i1] - UV[i0], d2 = UV[i2] - UV[i0];
-                    float r = d1.x * d2.y - d2.x * d1.y;
-                    if (fabsf(r) < 1e-12f)
-                        continue;
-                    float inv = 1.0f / r;
-                    V3 t = (e1 * d2.y - e2 * d1.y) * inv;
-                    V3 b = (e2 * d1.x - e1 * d2.x) * inv;
-                    for (uint c : { i0, i1, i2 })
-                    {
-                        T[c] = T[c] + t;
-                        B[c] = B[c] + b;
-                    }
-                }
-            }
-            if (indices.empty())
-                return false;
-
-            V3 mn = P[0], mx = P[0];
-            for (const V3& p : P)
-            {
-                mn = { std::min(mn.x, p.x), std::min(mn.y, p.y), std::min(mn.z, p.z) };
-                mx = { std::max(mx.x, p.x), std::max(mx.y, p.y), std::max(mx.z, p.z) };
-            }
-            centre = (mn + mx) * 0.5f;
-
-            out.vertices.resize(P.size());
-            for (uint i = 0; i < (uint)P.size(); i++)
-            {
-                V3 n = N[i];
-                V3 t = T[i] - n * Dot(n, T[i]);
-                if (Length(t) < 1e-8f)
-                    t = Cross(fabsf(n.y) < 0.9f ? up : V3{ 1, 0, 0 }, n);
-                t = Normalize(t);
-                float handed = Dot(Cross(n, t), B[i]) < 0.0f ? -1.0f : 1.0f;
-                V3 b = Cross(n, t) * handed;
-                V3 p = P[i] - centre;
-                Vertex& v = out.vertices[i];
-                v = {};
-                v.px = p.x; v.py = p.y; v.pz = p.z;
-                v.nx = n.x; v.ny = n.y; v.nz = n.z;
-                v.tx = t.x; v.ty = t.y; v.tz = t.z;
-                v.bx = b.x; v.by = b.y; v.bz = b.z;
-                v.u = UV[i].x; v.v = UV[i].y;
-                v.u1 = v.u; v.v1 = v.v;
-            }
-            out.indices = indices;
-            V3 half = (mx - mn) * 0.5f;
-            out.boundingSphere = float4(0.0f, 0.0f, 0.0f, std::max(Length(half), 1e-3f));
-            return true;
-        }
-    };
-
-    struct Piece
-    {
-        std::string name;
-        MeshSet mesh;
-        bool collider = true;
-        // When set, the collider is not the mesh but one convex copy of hull (material 0) at each
-        // hullAt: a hull is one GJK test where its triangles were dozens.
-        MeshSet hull;
-        std::vector<V3> hullAt;
-    };
-
-    struct JumpPreview
-    {
-        uint index = 0;
-        V2 corners[4];
-        V2 centre;
-        V2 dir;
-    };
-
-    // A lap gate (StartLine / Checkpoint): centred on pos, across the road, driven through along dir.
-    struct Gate { V2 pos, dir; float halfWidth = 0.0f; };
-
-    // A light the builder spawns as a transient child (the gym's sun).
-    struct LightSpec
-    {
-        V3 pos;
-        V3 dir;                 // direction the light travels (directional lights)
-        uint type = 2;          // HLSL::LightType: 0 directional, 1 spot, 2 point
-        V3 color = { 1, 1, 1 };
-        float power = 1.0f;     // point: watts, directional: irradiance
-        float size = 0.0f;      // point: radius, directional: angular size (radians)
-        bool shadow = true;
-    };
-
-    // Everything one generation produces: the meshes (when asked for) and what the editor draws.
-    struct Build
-    {
-        std::vector<Gate> checkpoints;      // in lap order, after the start line
-        std::vector<LightSpec> lights;
-        bool ok = false;
-        std::string message;
-        // resampled centerline
-        std::vector<V2> pts, tans, nors;
-        std::vector<float> hws, curv;
-        std::vector<float> pointArc;        // per clicked point: arc length where the centerline passes it
-        bool cyclic = false;
-        float ds = 0.0f;
-        float total = 0.0f;
-        float minRadius = 0.0f;
-        // editor preview
-        std::vector<Polyline> walls;        // shared cell walls (centerlines of the wall)
-        std::vector<bool> wallRemoved;      // per wall: removed by hand, no mesh
-        std::vector<Polyline> curbLines;    // stripe curbs, along their outer edge
-        std::vector<V3> discs;              // marker discs: x, y, radius
-        std::vector<V3> relief;             // potholes and bumps: x, y, radius (negative = pothole)
-        std::vector<JumpPreview> jumps;
-        bool hasStart = false;
-        V2 startPos, startDir;
-        float startHalfWidth = 0.0f;
-        V2 areaMin, areaMax;                // the carpet strips
-        std::vector<float> carpetHeights;   // their collider: carpetSamples^2 heights over areaMin..areaMax, one Jolt height field (no seams)
-        uint carpetSamples = 0;
-        std::vector<Issue> issues;
-        double milliseconds = 0.0;
-        // geometry
-        std::vector<Piece> pieces;
     };
 
     struct Options
@@ -2791,407 +2399,6 @@ namespace TrackGen
                                 cyclic ? "" : " - open track");
         return out;
     }
-
-    // =============================================================================================
-    //  Gym (the add-on's build_gym). Local 2D (x, y) = hall length, hall width; height is up.
-    // =============================================================================================
-    enum GymMaterial : uint { gymFloor = 0, gymWall, gymCeiling, gymBeam, gymFrame, gymGlass, gymLineWhite, gymLineBlue, gymLineRed,
-                              gymLineBlack, gymWood, gymBoard, gymMetal, gymRing, gymDoor, gymNet, gymLight, gymMatCount };
-    static const char* gymMaterialNames[gymMatCount] = { "Floor", "Wall", "Ceiling", "Beam", "Frame", "Glass", "LineWhite", "LineBlue",
-                                                         "LineRed", "LineBlack", "Wood", "Board", "Metal", "Ring", "Door", "Net", "Light" };
-
-    // Placement of a piece on the floor plane: rotate by a (radians, counter-clockwise from above), then move to o.
-    struct Xf
-    {
-        V2 o;
-        float a = 0.0f;
-        V2 P(V2 p) const { return o + Rot(p, a); }
-        V2 D(V2 d) const { return Rot(d, a); }
-    };
-
-    // Box in (x, y across, z up) local to xf. UVs are box-projected from the local coordinates.
-    static void Box(MeshSet& ms, float x0, float y0, float z0, float x1, float y1, float z1, uint mat, Xf xf = {}, float tile = 1.0f)
-    {
-        if (x0 > x1) std::swap(x0, x1);
-        if (y0 > y1) std::swap(y0, y1);
-        if (z0 > z1) std::swap(z0, z1);
-        V3 v[8] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 }, { x0, y0, z1 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } };
-        uint idx[8];
-        for (int i = 0; i < 8; i++)
-            idx[i] = ms.Add(Ground(xf.P({ v[i].x, v[i].y }), v[i].z));
-        static const int faces[6][4] = { { 0, 3, 2, 1 }, { 4, 5, 6, 7 }, { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
-        static const char axes[6] = { 'z', 'z', 'y', 'x', 'y', 'x' };
-        V3 hints[6] = { -up, up, Flat(xf.D({ 0, -1 })), Flat(xf.D({ 1, 0 })), Flat(xf.D({ 0, 1 })), Flat(xf.D({ -1, 0 })) };
-        for (int f = 0; f < 6; f++)
-        {
-            uint fi[4];
-            V2 uv[4];
-            for (int k = 0; k < 4; k++)
-            {
-                V3 p = v[faces[f][k]];
-                fi[k] = idx[faces[f][k]];
-                uv[k] = axes[f] == 'z' ? V2{ p.x / tile, p.y / tile } : axes[f] == 'y' ? V2{ p.x / tile, p.z / tile } : V2{ p.y / tile, p.z / tile };
-            }
-            ms.AddFace(fi, uv, 4, mat, 0, hints[f]);
-        }
-    }
-
-    // Flat line of width w following an open 2D polyline.
-    static void Strip(MeshSet& ms, const std::vector<V2>& pts, float w, float z, uint mat)
-    {
-        uint n = (uint)pts.size();
-        if (n < 2)
-            return;
-        uint base = (uint)ms.pos.size();
-        for (uint i = 0; i < n; i++)
-        {
-            V2 d = pts[std::min(i + 1, n - 1)] - pts[i > 0 ? i - 1 : 0];
-            float L = Length(d);
-            if (L < 1e-9f) L = 1.0f;
-            V2 off = V2{ -d.y / L, d.x / L } * (w / 2);
-            ms.Add(Ground(pts[i] + off, z));
-            ms.Add(Ground(pts[i] - off, z));
-        }
-        for (uint i = 0; i + 1 < n; i++)
-            ms.AddQuad(base + 2 * i, base + 2 * i + 1, base + 2 * i + 3, base + 2 * i + 2, { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, mat, 0, up);
-    }
-
-    static std::vector<V2> Arc(float cx, float cy, float r, float a0, float a1, float step = 0.15f)
-    {
-        int k = std::max(2, (int)(fabsf(a1 - a0) * r / step));
-        std::vector<V2> out;
-        for (int i = 0; i <= k; i++)
-        {
-            float a = a0 + (a1 - a0) * i / k;
-            out.push_back({ cx + r * cosf(a), cy + r * sinf(a) });
-        }
-        return out;
-    }
-
-    // Court lines per colour (white, blue, red, black), roughly matching a school sports hall.
-    static void GymCourtLines(const Components::Gym& g, std::vector<std::vector<V2>> out[4])
-    {
-        enum { white, blue, red, black };
-        float L = g.length, W = g.width;
-        auto seg = [&](int key, V2 a, V2 b) { out[key].push_back({ a, b }); };
-        auto rect = [&](int key, float lx, float ly, float cx = 0.0f, float cy = 0.0f)
-        {
-            float x0 = cx - lx / 2, x1 = cx + lx / 2, y0 = cy - ly / 2, y1 = cy + ly / 2;
-            seg(key, { x0, y0 }, { x1, y0 });
-            seg(key, { x1, y0 }, { x1, y1 });
-            seg(key, { x1, y1 }, { x0, y1 });
-            seg(key, { x0, y1 }, { x0, y0 });
-        };
-        // handball (red): boundary, centre line, 6 m goal areas
-        float Lh = std::min(40.0f, L - 1.0f), Wh = std::min(20.0f, W - 1.0f);
-        if (Lh > 4 && Wh > 4)
-        {
-            rect(red, Lh, Wh);
-            seg(red, { 0, -Wh / 2 }, { 0, Wh / 2 });
-            float r = std::min({ 6.0f, Wh / 2 - 1.6f, Lh / 2 - 1.0f });
-            if (r > 1.0f)
-                for (int sx : { -1, 1 })
-                {
-                    float gx = sx * Lh / 2;
-                    float aIn = sx > 0 ? pi : 0.0f;
-                    for (int sy : { 1, -1 })
-                        out[red].push_back(Arc(gx, sy * 1.5f, r, aIn, aIn + sy * (-sx) * pi / 2));
-                    seg(red, { gx - sx * r, -1.5f }, { gx - sx * r, 1.5f });
-                }
-        }
-        // basketball (blue)
-        float Lb = std::min(28.0f, L - 2.0f), Wb = std::min(15.0f, W - 2.0f);
-        if (Lb > 8 && Wb > 6)
-        {
-            rect(blue, Lb, Wb);
-            seg(blue, { 0, -Wb / 2 }, { 0, Wb / 2 });
-            out[blue].push_back(Arc(0, 0, 1.8f, 0, 2 * pi));
-            for (int sx : { -1, 1 })
-            {
-                float bx = sx * Lb / 2, fx = bx - sx * 5.8f;
-                seg(blue, { bx, 2.45f }, { fx, 2.45f });
-                seg(blue, { bx, -2.45f }, { fx, -2.45f });
-                seg(blue, { fx, -2.45f }, { fx, 2.45f });
-                out[blue].push_back(Arc(fx, 0, 1.8f, 0, 2 * pi));
-                float hx = bx - sx * 1.575f, R = 6.75f;
-                float th = asinf(std::min(1.0f, (Wb / 2 - 0.9f) / R));
-                float ac = sx > 0 ? pi : 0.0f;
-                out[blue].push_back(Arc(hx, 0, R, ac - th, ac + th));
-                float ex = hx - sx * R * cosf(th), ys = R * sinf(th);
-                seg(blue, { bx, ys }, { ex, ys });
-                seg(blue, { bx, -ys }, { ex, -ys });
-            }
-        }
-        // volleyball (white)
-        float Lv = std::min(18.0f, L - 2.0f), Wv = std::min(9.0f, W - 2.0f);
-        if (Lv > 6 && Wv > 4)
-        {
-            rect(white, Lv, Wv);
-            seg(white, { 0, -Wv / 2 }, { 0, Wv / 2 });
-            for (int sx : { -1, 1 })
-                seg(white, { sx * 3.0f, -Wv / 2 }, { sx * 3.0f, Wv / 2 });
-        }
-        // badminton (black), courts across the hall
-        if (W >= 14.4f && L >= 7.0f)
-        {
-            std::vector<float> centres = L >= 16.0f ? std::vector<float>{ -L / 4, L / 4 } : std::vector<float>{ 0.0f };
-            for (float cx : centres)
-            {
-                rect(black, 6.1f, 13.4f, cx);
-                for (int sx : { -1, 1 })
-                    seg(black, { cx + sx * 2.59f, -6.7f }, { cx + sx * 2.59f, 6.7f });
-                for (int sy : { -1, 1 })
-                {
-                    seg(black, { cx - 3.05f, sy * 1.98f }, { cx + 3.05f, sy * 1.98f });
-                    seg(black, { cx - 3.05f, sy * 5.94f }, { cx + 3.05f, sy * 5.94f });
-                    seg(black, { cx, sy * 1.98f }, { cx, sy * 6.7f });
-                }
-            }
-        }
-    }
-
-    // Basketball hoop, the wall at x = 0 facing +x.
-    static void Hoop(MeshSet& ms, float d, Xf xf)
-    {
-        Box(ms, d, -0.9f, 2.9f, d + 0.03f, 0.9f, 3.95f, gymBoard, xf);
-        Box(ms, 0.0f, -0.05f, 3.2f, d, 0.05f, 3.3f, gymMetal, xf);
-        float r = 0.225f, cx = d + 0.03f + 0.15f + 0.225f, cz = 3.05f;
-        Box(ms, d + 0.03f, -0.02f, cz - 0.02f, cx - r, 0.02f, cz + 0.02f, gymMetal, xf);
-        const int segs = 10;
-        V2 prof[4] = { { -0.01f, -0.01f }, { 0.01f, -0.01f }, { 0.01f, 0.01f }, { -0.01f, 0.01f } };
-        uint base = (uint)ms.pos.size();
-        for (int k = 0; k < segs; k++)
-        {
-            float a = 2 * pi * k / segs;
-            for (V2 pr : prof)
-                ms.Add(Ground(xf.P({ cx + (r + pr.x) * cosf(a), (r + pr.x) * sinf(a) }), cz + pr.y));
-        }
-        for (int k = 0; k < segs; k++)
-        {
-            int k2 = (k + 1) % segs;
-            float am = 2 * pi * (k + 0.5f) / segs;
-            V3 tube = Ground(xf.P({ cx + r * cosf(am), r * sinf(am) }), cz);
-            for (int j = 0; j < 4; j++)
-            {
-                int j2 = (j + 1) % 4;
-                uint q[4] = { base + k * 4 + j, base + k2 * 4 + j, base + k2 * 4 + j2, base + k * 4 + j2 };
-                V3 centroid = (ms.pos[q[0]] + ms.pos[q[1]] + ms.pos[q[2]] + ms.pos[q[3]]) * 0.25f;
-                ms.AddQuad(q[0], q[1], q[2], q[3], { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, gymRing, 0, centroid - tube);
-            }
-        }
-    }
-
-    // Handball goal (3 x 2 m inside), its back against a wall at x = 0, mouth facing +x.
-    static void HandballGoal(MeshSet& ms, Xf xf, float depth = 0.9f)
-    {
-        float hw = 1.5f, hh = 2.0f, p = 0.08f;
-        float x1 = depth, x0 = x1 - p;
-        float band = 0.2f;
-        uint bandMat[2] = { gymLineRed, gymLineWhite };
-        // posts: 20 cm red / white bands, red at the ground
-        for (int sy : { -1, 1 })
-        {
-            float ya = sy * hw, yb = sy * (hw + p);
-            int nb = (int)ceilf((hh + p) / band);
-            for (int k = 0; k < nb; k++)
-                Box(ms, x0, ya, k * band, x1, yb, std::min((k + 1) * band, hh + p), bandMat[k % 2], xf);
-        }
-        // crossbar: bands from the corners, red at both ends like the posts' tops
-        float span = 2 * (hw + p);
-        int nb = (int)ceilf(span / band);
-        int postBands = (int)ceilf((hh + p) / band);
-        for (int k = 0; k < nb; k++)
-        {
-            float ya = -(hw + p) + k * band;
-            float yb = std::min(ya + band, hw + p);
-            Box(ms, x0, ya, hh, x1, yb, hh + p, bandMat[(k + postBands) % 2], xf);
-        }
-        // metal frame: ground rails to the wall, back uprights, top rails, back rails
-        float r = 0.015f;
-        for (int sy : { -1, 1 })
-        {
-            float y = sy * (hw + p / 2);
-            Box(ms, 0.0f, y - r, 0.0f, x0, y + r, 2 * r, gymMetal, xf);
-            Box(ms, 0.0f, y - r, hh + p - 2 * r, x0, y + r, hh + p, gymMetal, xf);
-            Box(ms, 0.0f, y - r, 0.0f, 2 * r, y + r, hh + p, gymMetal, xf);
-        }
-        Box(ms, 0.0f, -hw - p, 0.0f, 2 * r, hw + p, 2 * r, gymMetal, xf);
-        Box(ms, 0.0f, -hw - p, hh + p - 2 * r, 2 * r, hw + p, hh + p, gymMetal, xf);
-        // net panels (thin)
-        float n = 0.004f;
-        Box(ms, 2 * r, -hw, 0.0f, 2 * r + n, hw, hh, gymNet, xf);
-        Box(ms, 2 * r, -hw, hh - n, x0, hw, hh, gymNet, xf);
-        for (int sy : { -1, 1 })
-            Box(ms, 2 * r, sy * hw, 0.0f, x0, sy * (hw - n), hh, gymNet, xf);
-    }
-
-    static void Bench(MeshSet& ms, float length, Xf xf)
-    {
-        float h = length / 2;
-        Box(ms, -h, -0.13f, 0.30f, h, 0.13f, 0.34f, gymWood, xf);              // seat
-        Box(ms, -h + 0.2f, -0.03f, 0.12f, h - 0.2f, 0.03f, 0.30f, gymWood, xf); // beam
-        Box(ms, -h + 0.15f, -0.15f, 0.0f, -h + 0.27f, 0.15f, 0.30f, gymWood, xf);
-        Box(ms, h - 0.27f, -0.15f, 0.0f, h - 0.15f, 0.15f, 0.30f, gymWood, xf);
-    }
-
-    static std::shared_ptr<Build> GenerateGym(const Components::Gym& g)
-    {
-        ZoneScopedN("GymGenerate");
-        auto start = std::chrono::steady_clock::now();
-        auto out = std::make_shared<Build>();
-        Build& b = *out;
-        float L = std::max(g.length, 4.0f), W = std::max(g.width, 4.0f), H = std::max(g.height, 2.5f), t = std::max(g.wallThickness, 0.02f);
-        b.pieces.reserve(16);   // piece() hands out references that must survive the next piece() call
-        auto piece = [&](const char* name, bool collider) -> MeshSet&
-        {
-            b.pieces.push_back(Piece());
-            b.pieces.back().name = name;
-            b.pieces.back().collider = collider && g.colliders;
-            return b.pieces.back().mesh;
-        };
-
-        // floor + court lines
-        {
-            MeshSet& ms = piece("Floor", true);
-            V2 c[4] = { { -L / 2, -W / 2 }, { L / 2, -W / 2 }, { L / 2, W / 2 }, { -L / 2, W / 2 } };
-            uint idx[4];
-            for (int i = 0; i < 4; i++) idx[i] = ms.Add(Ground(c[i], -0.02f));
-            ms.AddFace(idx, c, 4, gymFloor, 0, up);
-        }
-        if (g.lines)
-        {
-            MeshSet& ms = piece("Lines", false);
-            std::vector<std::vector<V2>> lines[4];
-            GymCourtLines(g, lines);
-            const float zs[4] = { -0.018f, -0.0185f, -0.019f, -0.0195f };     // white, blue, red, black
-            const uint mats[4] = { gymLineWhite, gymLineBlue, gymLineRed, gymLineBlack };
-            for (int key = 0; key < 4; key++)
-                for (auto& poly : lines[key])
-                    Strip(ms, poly, std::max(g.lineWidth, 0.01f), zs[key], mats[key]);
-        }
-
-        // walls, with a window band on the long walls
-        {
-            MeshSet& ms = piece("Walls", true);
-            Box(ms, -L / 2 - t, -W / 2 - t, 0, -L / 2, W / 2 + t, H, gymWall);
-            Box(ms, L / 2, -W / 2 - t, 0, L / 2 + t, W / 2 + t, H, gymWall);
-            MeshSet* glass = nullptr;
-            for (int side : { -1, 1 })
-            {
-                float yIn = side * W / 2, yOut = side * (W / 2 + t);
-                bool hasWin = (g.windowSide == 0 && side > 0) || (g.windowSide == 1 && side < 0) || g.windowSide == 2;
-                float wb = std::min(std::max(0.2f, g.windowBottom), H - 0.4f);
-                float wt = std::min(std::max(wb + 0.2f, g.windowTop), H - 0.05f);
-                if (!hasWin)
-                {
-                    Box(ms, -L / 2, yIn, 0, L / 2, yOut, H, gymWall);
-                    continue;
-                }
-                Box(ms, -L / 2, yIn, 0, L / 2, yOut, wb, gymWall);
-                Box(ms, -L / 2, yIn, wt, L / 2, yOut, H, gymWall);
-                int panes = std::max(1, (int)roundf(L / std::max(g.paneWidth, 0.5f)));
-                for (int j = 0; j <= panes; j++)
-                {
-                    float x = -L / 2 + j * L / panes;
-                    Box(ms, std::max(-L / 2, x - 0.06f), yIn, wb, std::min(L / 2, x + 0.06f), yOut, wt, gymFrame);
-                }
-                if (!glass)
-                    glass = &piece("Glass", false);
-                float ym = (yIn + yOut) / 2;
-                Box(*glass, -L / 2, ym - 0.01f, wb, L / 2, ym + 0.01f, wt, gymGlass);
-            }
-        }
-
-        // double door on the +x end wall
-        if (g.doors)
-            Box(piece("Doors", false), L / 2 - 0.03f, W / 4 - 1.0f, 0.0f, L / 2, W / 4 + 1.0f, 2.2f, gymDoor);
-
-        // basketball hoops
-        if (g.hoops || g.sideHoops)
-        {
-            MeshSet& ms = piece("Hoops", false);
-            float Lb = std::min(28.0f, L - 2.0f);
-            float d = std::max(0.3f, L / 2 - Lb / 2 + 1.2f);
-            if (g.hoops)
-            {
-                Hoop(ms, d, Xf{ { -L / 2, 0 }, 0.0f });
-                Hoop(ms, d, Xf{ { L / 2, 0 }, pi });
-            }
-            if (g.sideHoops)
-                for (float x : { -L / 4, L / 4 })
-                {
-                    Hoop(ms, 0.6f, Xf{ { x, -W / 2 }, pi / 2 });
-                    Hoop(ms, 0.6f, Xf{ { x, W / 2 }, -pi / 2 });
-                }
-        }
-
-        // handball goals against the end walls, mouth to the court
-        if (g.handballGoals)
-        {
-            MeshSet& ms = piece("Goals", true);
-            HandballGoal(ms, Xf{ { -L / 2, 0 }, 0.0f });
-            HandballGoal(ms, Xf{ { L / 2, 0 }, pi });
-        }
-
-        // benches along the long walls
-        if (g.benches && g.benchesPerWall > 0)
-        {
-            uint n = std::min(g.benchesPerWall, 20u);
-            float blen = std::min(3.5f, L / n - 0.5f);
-            if (blen > 0.8f)
-            {
-                MeshSet& ms = piece("Benches", true);
-                for (int side : { -1, 1 })
-                    for (uint i = 0; i < n; i++)
-                        Bench(ms, blen, Xf{ { -L / 2 + (i + 0.5f) * L / n, side * (W / 2 - 0.3f) }, 0.0f });
-            }
-        }
-
-        // ceiling, beams and emissive light fixtures
-        if (g.ceiling)
-        {
-            Box(piece("Ceiling", false), -L / 2 - t, -W / 2 - t, H, L / 2 + t, W / 2 + t, H + 0.15f, gymCeiling);
-            int nb = std::max(1, (int)(L / std::max(g.beamSpacing, 1.0f)));
-            MeshSet& beams = piece("Beams", false);
-            MeshSet& fixtures = piece("Fixtures", false);
-            for (int i = 0; i <= nb; i++)
-            {
-                float x = -L / 2 + i * L / nb;
-                if (i > 0 && i < nb)
-                    Box(beams, x - 0.12f, -W / 2, H - 0.6f, x + 0.12f, W / 2, H, gymBeam);
-                if (i < nb)
-                {
-                    float xm = x + L / nb / 2;
-                    for (float yy : { -W / 4, W / 4 })
-                    {
-                        Box(fixtures, xm - 0.6f, yy - 0.08f, H - 0.08f, xm + 0.6f, yy + 0.08f, H, gymLight);
-                    }
-                }
-            }
-        }
-
-        // sun: a directional light coming in through the window band
-        if (g.sun)
-        {
-            float side = g.windowSide == 1 ? -1.0f : 1.0f;     // both / none: from +y
-            float el = g.sunElevation * pi / 180.0f, az = g.sunAzimuth * pi / 180.0f;
-            // direction of travel: from outside the window wall, inwards and down
-            V2 d2 = { sinf(az) * cosf(el), -side * cosf(az) * cosf(el) };
-            LightSpec l;
-            l.type = 0;
-            l.dir = Normalize(V3{ d2.x, -sinf(el), d2.y });
-            l.pos = Ground({ 0.0f, side * (W / 2 + 4.0f) }, H + 3.0f);
-            l.color = { 1.0f, 0.96f, 0.88f };
-            l.power = g.sunStrength;
-            l.size = 0.53f * pi / 180.0f;
-            b.lights.push_back(l);
-        }
-
-        b.ok = true;
-        b.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        b.message = std::format("gym {:.1f} x {:.1f} x {:.1f} m, {} lights", L, W, H, b.lights.size());
-        return out;
-    }
 }
 
 // =================================================================================================
@@ -3226,16 +2433,6 @@ static Components::Handle<Components::Material> TrackMaterial(const Components::
     case TrackGen::matTape: return t.tapeMaterial;
     }
     return Components::Handle<Components::Material>{ entityInvalid };
-}
-
-// The gym's 17 material handles are consecutive fields, in TrackGen::GymMaterial order.
-static_assert(offsetof(Components::Gym, lightMaterial) - offsetof(Components::Gym, floorMaterial) == (TrackGen::gymMatCount - 1) * sizeof(Components::Handle<Components::Material>));
-static Components::Handle<Components::Material>* GymMaterials(Components::Gym& g) { return &g.floorMaterial; }
-static Components::Handle<Components::Material> GymMaterial(const Components::Gym& g, uint material)
-{
-    if (material >= TrackGen::gymMatCount)
-        return Components::Handle<Components::Material>{ entityInvalid };
-    return (&g.floorMaterial)[material];
 }
 
 // Local +Z along the 2D direction d (= local (d.x, 0, d.y)): a rotation about Y.
@@ -3665,6 +2862,8 @@ namespace RCBuggy
             for (EntityBase base : gyms)
             {
                 World::Entity owner = base;
+                if (owner.Get<Components::Gym>().materialStyle != owner.Get<Components::Gym>().style)
+                    MakeGymMaterials(owner);
                 Components::Gym& g = owner.Get<Components::Gym>();
                 g.gymId = UniqueId(g.gymId, ids);
                 Process(world, owner, true, ComponentHash(g), now);
@@ -3737,19 +2936,6 @@ void RCBuggy::TrackBuilder::Off()
 // =================================================================================================
 //  New track: entity + its materials
 // =================================================================================================
-static Components::Handle<Components::Material> MakeTrackMaterial(const char* name, Components::Handle<Components::Shader> shader,
-                                                                  float3 color, float roughness, float metalness)
-{
-    World::Entity e;
-    e.Make(Components::Material::mask | Components::Name::mask, name);
-    auto& m = e.Get<Components::Material>();
-    m.shader = shader;
-    m.baseColor = color;
-    m.specularRoughness = roughness;
-    m.baseMetalness = metalness;
-    return Components::Handle<Components::Material>{ e };
-}
-
 // The carpet textures the add-on wrote (Tools/TrackBuilder/RC_*_Albedo.png / _Normal.png), when they are
 // somewhere in the project's import path. Otherwise the materials keep their flat colour.
 static Components::Handle<Components::Texture> TrackTexture(const char* file)
@@ -3853,7 +3039,7 @@ namespace TrackFile
     static ComponentTextFile::Section GymSection(Components::Gym& g)
     {
         static const Components::Gym defaults{};
-        return { "Gym", (char*)&g, (const char*)&defaults, { "gymId" } };
+        return { "Gym", (char*)&g, (const char*)&defaults, { "gymId", "materialStyle" } };
     }
     static const char* Extension(bool gym) { return gym ? ".gym" : ".track"; }
 
@@ -4393,7 +3579,7 @@ void TrackFile::DrawButtons(World::Entity ent, bool gym)
         if (gym) Dialog(true, false, String(), [](String path) { TrackFileLoadDone(true, path); });
         else Dialog(false, false, String(), [](String path) { TrackFileLoadDone(false, path); });
     }
-    ImGui::SetItemTooltip(gym ? "Replace this gym's settings with a .gym file. Keys missing from the file go back to their defaults;\nthe materials stay. Save the world afterwards to keep it in the scene."
+    ImGui::SetItemTooltip(gym ? "Replace this gym's settings with a .gym file. Keys missing from the file go back to their defaults;\nthe materials stay, unless the style changes. Save the world afterwards to keep it in the scene."
                               : "Replace this track with a .track file (points, jumps, settings). Keys missing from the file go back\nto their defaults; the materials and reference image stay. Save the world afterwards to keep it in the scene.");
     if (statusEntity[gym] == ent && !status[gym].empty())
         ImGui::TextDisabled("%s", status[gym].c_str());
@@ -5552,81 +4738,10 @@ struct TrackGizmo3D
 TrackGizmo3D trackGizmo3D;
 
 // =================================================================================================
-//  Gym: new entity, property window
+//  Gym around a track (Gym.h)
 // =================================================================================================
-static Components::Handle<Components::Shader> MakeDefaultMeshShader()
-{
-    World::Entity shaderEnt;
-    shaderEnt.Make(Components::Shader::mask);
-    auto& sh = shaderEnt.Get<Components::Shader>();
-    sh.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
-    strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
-    return Components::Handle<Components::Shader>{ shaderEnt };
-}
-
-static World::Entity MakeGym()
-{
-    World::Entity ent;
-    ent.Make(Components::Gym::mask | Components::Transform::mask, "Gym");
-    auto& tr = ent.Get<Components::Transform>();
-    tr.position = float3(0.0f, 0.0f, 0.0f);
-    tr.rotation = quaternion::identity();
-    tr.scale = float3(1.0f, 1.0f, 1.0f);
-    tr.version = 0;
-
-    Components::Handle<Components::Shader> shader = MakeDefaultMeshShader();
-    // the add-on's colours (linear), in TrackGen::GymMaterial order
-    struct Def { const char* name; float3 color; float roughness; };
-    const Def defs[TrackGen::gymMatCount] =
-    {
-        { "Gym Floor", float3(0.10f, 0.42f, 0.32f), 0.5f },
-        { "Gym Wall", float3(0.86f, 0.86f, 0.84f), 0.9f },
-        { "Gym Ceiling", float3(0.78f, 0.78f, 0.76f), 0.9f },
-        { "Gym Beam", float3(0.55f, 0.55f, 0.55f), 0.7f },
-        { "Gym Frame", float3(0.06f, 0.06f, 0.06f), 0.5f },
-        { "Gym Glass", float3(0.55f, 0.75f, 0.70f), 0.05f },
-        { "Gym Line White", float3(0.95f, 0.95f, 0.95f), 0.5f },
-        { "Gym Line Blue", float3(0.15f, 0.45f, 0.95f), 0.5f },
-        { "Gym Line Red", float3(0.85f, 0.10f, 0.10f), 0.5f },
-        { "Gym Line Black", float3(0.03f, 0.03f, 0.03f), 0.5f },
-        { "Gym Wood", float3(0.62f, 0.45f, 0.28f), 0.6f },
-        { "Gym Board", float3(0.95f, 0.95f, 0.95f), 0.3f },
-        { "Gym Metal", float3(0.25f, 0.25f, 0.27f), 0.4f },
-        { "Gym Ring", float3(0.95f, 0.35f, 0.05f), 0.5f },
-        { "Gym Door", float3(0.50f, 0.52f, 0.55f), 0.5f },
-        { "Gym Net", float3(0.92f, 0.92f, 0.90f), 0.9f },
-        { "Gym Light", float3(1.0f, 1.0f, 0.95f), 0.5f },
-    };
-    Components::Handle<Components::Material> mats[TrackGen::gymMatCount];
-    for (uint i = 0; i < TrackGen::gymMatCount; i++)
-        mats[i] = MakeTrackMaterial(defs[i].name, shader, defs[i].color, defs[i].roughness, 0.0f);
-    {
-        // glass and net: see-through, and out of the ray tracing scene so the sun reaches the floor
-        auto& glass = mats[TrackGen::gymGlass].Get();
-        glass.geometryOpacity = 0.3f;
-        glass.geometryThinWalled = true;
-        glass.transmissionWeight = 1.0f;
-        glass.noRayTracing = true;
-        auto& net = mats[TrackGen::gymNet].Get();
-        net.geometryOpacity = 0.35f;
-        net.doubleSided = true;
-        net.noRayTracing = true;
-        auto& metal = mats[TrackGen::gymMetal].Get();
-        metal.baseMetalness = 1.0f;
-        auto& light = mats[TrackGen::gymLight].Get();
-        light.emissionLuminance = 50000.0f;
-        light.emissionColor = float3(1.0f, 0.97f, 0.90f);
-    }
-
-    auto& g = ent.Get<Components::Gym>();
-    g = Components::Gym{};
-    Components::Handle<Components::Material>* slots = GymMaterials(g);
-    for (uint i = 0; i < TrackGen::gymMatCount; i++)
-        slots[i] = mats[i];
-    return ent;
-}
-
-// Sizes the gym to the track's bounds plus a margin, and centres it on the track (same rotation).
+// Sizes the gym to the track's bounds plus a margin, and centres it on the track (same rotation). The
+// stand gets its own room, on its side.
 static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, float margin)
 {
     TrackGen::V2 mn, mx;
@@ -5634,9 +4749,10 @@ static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, floa
         return false;
     auto& g = gymEnt.Get<Components::Gym>();
     g.length = (mx.x - mn.x) + 2.0f * margin;
-    g.width = (mx.y - mn.y) + 2.0f * margin;
+    const float stand = g.standRows * TrackGen::standRowDepth;
+    g.width = (mx.y - mn.y) + 2.0f * margin + stand;
     float4x4 trackWorld = ComputeWorldMatrix(trackEnt);
-    float4 centre = mul(float4(0.5f * (mn.x + mx.x), 0.0f, 0.5f * (mn.y + mx.y), 1.0f), trackWorld);
+    float4 centre = mul(float4(0.5f * (mn.x + mx.x), 0.0f, 0.5f * (mn.y + mx.y - stand), 1.0f), trackWorld);
     auto& tr = gymEnt.Get<Components::Transform>();
     tr.position = float3(centre.xyz);
     tr.rotation = trackEnt.Get<Components::Transform>().rotation;
@@ -5644,4 +4760,3 @@ static bool FitGymAroundTrack(World::Entity gymEnt, World::Entity trackEnt, floa
     gymEnt.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;
     return true;
 }
-

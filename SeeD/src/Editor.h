@@ -3449,13 +3449,18 @@ public:
                     if (ImGui::MenuItem("Track"))
                         RCBuggy::trackEditorWindow.AskNewTrack();
                     ImGui::SetItemTooltip("RC track generator: choose the carpet strips, then draw the centerline on them in the Track Editor;\nwalls, curbs, jumps, colliders and lap timer gate are generated around it (Track.h).");
-                    if (ImGui::MenuItem("Gym"))
+                    if (ImGui::BeginMenu("Gym"))
                     {
-                        World::Entity gym = MakeGym();
-                        editorState.selectedObject = gym;
-                        editorState.dirtyHierarchy = true;
+                        const char* styles[TrackGen::gymStyleCount] = { "School hall", "Timber hall", "Modern arena" };
+                        for (uint style = 0; style < TrackGen::gymStyleCount; style++)
+                            if (ImGui::MenuItem(styles[style]))
+                            {
+                                editorState.selectedObject = MakeGym(style);
+                                editorState.dirtyHierarchy = true;
+                            }
+                        ImGui::EndMenu();
                     }
-                    ImGui::SetItemTooltip("A school sports hall (walls, windows, court lines, hoops, goals, benches, ceiling and lights)\nto put around a track: its property window has \"Fit around track\" (Track.h).");
+                    ImGui::SetItemTooltip("A sports hall (walls, windows, court lines, equipment, ceiling and lights) to put around a track:\nits property window changes its style and size, and has \"Fit around track\" (Gym.h).");
                     if (ImGui::MenuItem("Terrain"))
                     {
                         World::Entity ent;

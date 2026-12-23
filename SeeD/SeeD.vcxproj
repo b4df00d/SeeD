@@ -251,6 +251,8 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\FlyCamera.h" />
     <ClInclude Include="src\PrefabStreaming.h" />
     <ClInclude Include="src\Player.h" />
+    <ClInclude Include="src\MeshGen.h" />
+    <ClInclude Include="src\Gym.h" />
     <ClInclude Include="src\TrackEditor.h" />
     <ClInclude Include="src\Project.h" />
     <ClInclude Include="src\Renderer.h" />

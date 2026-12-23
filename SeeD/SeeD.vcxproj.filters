@@ -119,6 +119,12 @@
     <ClInclude Include="src\RCEditor.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\MeshGen.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Gym.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\TrackEditor.h">
       <Filter>Source Files</Filter>
     </ClInclude>
