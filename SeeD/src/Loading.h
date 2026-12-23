@@ -151,12 +151,29 @@ struct AssetCatalog
         return &it->second;
     }
 
+    // `file` as assets name it: relative to the import path, so that files with the same name in two
+    // folders are two assets. Only the file name for a file outside the import path.
+    String ImportName(const std::filesystem::path& file)
+    {
+        std::error_code ec;
+        std::filesystem::path relative = std::filesystem::relative(file, (std::string)importPath, ec);
+        if (ec || relative.empty() || *relative.begin() == "..")
+            relative = file.filename();
+        return String(relative.make_preferred().string());
+    }
+
+    // A name relative to the import path, else a file name found anywhere under it.
     String FindInImportPath(String name)
     {
         ZoneScoped;
 #ifdef SEED_DEPLOY
         return ""; // a deployed game has no import sources, only the Cache
 #endif
+        std::filesystem::path direct = std::filesystem::path((std::string)importPath) / (std::string)name;
+        std::error_code directError;
+        if (!name.empty() && std::filesystem::is_regular_file(direct, directError))
+            return String(direct.string());
+
         size_t last = name.find_last_of("\\");
         if (last != -1)
             name = name.substr(last + 1);
@@ -3332,7 +3349,7 @@ public:
         ImportedScene scene;
         bool read = ImportUSD::Handles(path) ? ImportUSD::Read(path, scene) : ImportAssimp::Read(path, scene);
         if (read)
-            result.root = sceneBuilder.Build(scene);
+            result.root = sceneBuilder.Build(scene, path);
         return result;
     }
 

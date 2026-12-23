@@ -29,7 +29,7 @@ struct ImportedScene
     {
         String name;
         Components::Material values;  // everything but the shader and texture handles
-        String textures[textureSlotCount];  // file names, looked up in the import path
+        String textures[textureSlotCount];  // files next to the scene's, or names looked up in the import path
         bool alphaTested = false;     // the base color alpha is a cutout mask: bake opacity micromaps
     };
 
@@ -63,9 +63,10 @@ public:
         : catalog(catalog), meshLoader(meshLoader), textureLoader(textureLoader) {}
 
     // Returns the entity made for the root node.
-    World::Entity Build(ImportedScene& scene)
+    World::Entity Build(ImportedScene& scene, const String& path)
     {
         ZoneScoped;
+        QualifyNames(scene, path);
         std::vector<World::Entity> meshEntities = CreateMeshes(scene);
         std::vector<World::Entity> materialEntities = CreateMaterials(scene, MaterialPriorities(scene, meshEntities));
         std::vector<World::Entity> nodeEntities = CreateNodes(scene, meshEntities, materialEntities);
@@ -76,6 +77,23 @@ public:
     }
 
 private:
+    // Asset ids hash these names: two files with a "Chassis0" mesh or a "body.png" texture must not share them.
+    void QualifyNames(ImportedScene& scene, const String& path)
+    {
+        std::filesystem::path file((std::string)path);
+        String fileName = catalog.ImportName(file);
+        for (ImportedScene::Mesh& mesh : scene.meshes)
+            mesh.name = std::format("{}|{}", fileName.c_str(), mesh.name.c_str());
+        for (ImportedScene::Material& material : scene.materials)
+            for (String& texture : material.textures)
+            {
+                std::filesystem::path besideScene = file.parent_path() / (std::string)texture;
+                std::error_code ec;
+                if (!texture.empty() && std::filesystem::is_regular_file(besideScene, ec))
+                    texture = catalog.ImportName(besideScene);
+            }
+    }
+
     // One per mesh. The meshes are processed and written in parallel; the entities are made after.
     std::vector<World::Entity> CreateMeshes(ImportedScene& scene)
     {
