@@ -201,6 +201,7 @@ public:
     Controller controller{};
     std::vector<ControllerDevice> controllerDevices;    // what the last scan found, XInput pads first
     std::atomic<bool> controllerRescan = true;          // set by WM_DEVICECHANGE, and on a read failure
+	std::atomic<DWORD> controllerRescanAt = 0;          // avoid polling while a device is disappearing
 
     ControllerMapping& ActiveMapping()
     {
@@ -361,7 +362,9 @@ public:
     void UpdateController()
     {
         ZoneScoped;
-        if (controllerRescan.exchange(false))
+		DWORD now = GetTickCount();
+		DWORD rescanAt = controllerRescanAt.load();
+		if (controllerRescan.load() && (rescanAt == 0 || (LONG)(now - rescanAt) >= 0) && controllerRescan.exchange(false))
             ScanControllers();
 
         int device = controllerSettings.device;
@@ -379,7 +382,10 @@ public:
         if (!controllerSettings.enabled || d == nullptr || !ReadController(*d))
         {
             if (controller.connected && controllerSettings.enabled && d != nullptr)
-                controllerRescan = true;    // it stopped answering -- unplugged, or the radio went off
+			{
+				controllerRescanAt = GetTickCount() + 250;
+				controllerRescan = true;    // it stopped answering -- unplugged, or the radio went off
+			}
             memset(&controller, 0, sizeof(controller));
             controller.device = device;
             return;
@@ -525,7 +531,9 @@ public:
 
 		case WM_DEVICECHANGE:
 		{
-			// a pad, a radio or its dongle came or went -- rescan on the next Update
+			// A pad, radio, or dongle came or went. Delay the scan so a shutting-down
+			// device is no longer inside winmm/DirectInput when it is polled.
+			pThis->controllerRescanAt = GetTickCount() + 250;
 			pThis->controllerRescan = true;
 			return DefWindowProc(hwnd, umessage, wparam, lparam);
 		}
