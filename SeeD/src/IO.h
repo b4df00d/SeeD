@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Joystick.h"
+
 
 
 
@@ -97,7 +99,7 @@ public:
 
     static constexpr int controllerAuto = -1;           // first XInput pad, else first joystick
     static constexpr int controllerXInput = 0;          // + XInput slot 0..3
-    static constexpr int controllerJoystick = 100;      // + winmm joystick id 0..15
+    static constexpr int controllerJoystick = 100;      // + index among the joysticks found
 
     struct ControllerAxisMap
     {
@@ -141,7 +143,7 @@ public:
         bool enabled = true;
         int device = controllerAuto;
         ControllerMapping xinput;       // used when the device read is an XInput pad
-        ControllerMapping joystick;     // used for any winmm joystick
+        ControllerMapping joystick;     // used for any joystick / RC radio
 
         ControllerSettings()
         {
@@ -152,7 +154,7 @@ public:
             xinput.throttle.axis = 6;
             xinput.throttle.deadzone = 0.03f;
             xinput.resetButton = 3;
-            // Generic joystick / RC radio: X steers, Y (up = forward, winmm's Y grows downward) is
+            // Generic joystick / RC radio: X steers, Y (up = forward, HID's Y grows downward) is
             // throttle. A radio's channel order varies -- pick the axes in the Controller window.
             joystick.steering.axis = 0;
             joystick.steering.deadzone = 0.02f;
@@ -166,17 +168,13 @@ public:
     {
         int device;
         char name[128];
-        // winmm only: raw range per axis X Y Z R U V, from joyGetDevCaps
-        bool hasAxis[6];
-        uint axisMin[6];
-        uint axisMax[6];
-        uint buttonCount;
+        std::wstring path;              // joysticks only
     };
 
     struct Controller
     {
-        static constexpr uint maxAxes = 8;
-        static constexpr uint maxButtons = 32;
+        static constexpr uint maxAxes = Joystick::maxAxes;
+        static constexpr uint maxButtons = Joystick::maxButtons;
 
         bool connected;
         int device;                     // what is being read, controllerXInput + n / controllerJoystick + n
@@ -199,47 +197,18 @@ public:
 
     ControllerSettings controllerSettings;
     Controller controller{};
+    Joystick joystick;                                  // the one being read, when it is not an XInput pad
     std::vector<ControllerDevice> controllerDevices;    // what the last scan found, XInput pads first
     std::atomic<bool> controllerRescan = true;          // set by WM_DEVICECHANGE, and on a read failure
-	std::atomic<DWORD> controllerRescanAt = 0;          // avoid polling while a device is disappearing
+	std::atomic<DWORD> controllerRescanAt = 0;          // lets a burst of device changes settle into one scan
 
     ControllerMapping& ActiveMapping()
     {
         return controller.IsXInput() ? controllerSettings.xinput : controllerSettings.joystick;
     }
 
-    static void Narrow(const WCHAR* wide, char* out, int outSize)
-    {
-        int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, outSize, nullptr, nullptr);
-        if (n <= 0) out[0] = 0;
-        out[outSize - 1] = 0;
-    }
-
-    // winmm only gives "Microsoft PC-joystick driver"-style names in szPname; the product name
-    // ("Radiomaster TX16S Joystick", ...) sits in the registry under the OEM key it points at.
-    static bool JoystickOEMName(UINT id, const JOYCAPSW& caps, char* out, int outSize)
-    {
-        WCHAR path[256];
-        swprintf(path, 256, L"System\\CurrentControlSet\\Control\\MediaResources\\Joystick\\%s\\CurrentJoystickSettings", caps.szRegKey);
-        WCHAR valueName[64];
-        swprintf(valueName, 64, L"Joystick%uOEMName", id + 1);
-        WCHAR oemKey[256];
-        DWORD size = sizeof(oemKey);
-        if (RegGetValueW(HKEY_CURRENT_USER, path, valueName, RRF_RT_REG_SZ, nullptr, oemKey, &size) != ERROR_SUCCESS &&
-            RegGetValueW(HKEY_LOCAL_MACHINE, path, valueName, RRF_RT_REG_SZ, nullptr, oemKey, &size) != ERROR_SUCCESS)
-            return false;
-        swprintf(path, 256, L"System\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\%s", oemKey);
-        WCHAR name[128];
-        size = sizeof(name);
-        if (RegGetValueW(HKEY_CURRENT_USER, path, L"OEMName", RRF_RT_REG_SZ, nullptr, name, &size) != ERROR_SUCCESS &&
-            RegGetValueW(HKEY_LOCAL_MACHINE, path, L"OEMName", RRF_RT_REG_SZ, nullptr, name, &size) != ERROR_SUCCESS)
-            return false;
-        Narrow(name, out, outSize);
-        return out[0] != 0;
-    }
-
     // Only on start-up, on WM_DEVICECHANGE, or when the device being read stops answering: polling an
-    // empty XInput slot or an unplugged winmm id costs real time, so it is never done every frame.
+    // empty XInput slot costs real time, so it is never done every frame.
     void ScanControllers()
     {
         ZoneScoped;
@@ -256,36 +225,18 @@ public:
             controllerDevices.push_back(d);
         }
 
-        joyConfigChanged(0);        // winmm caches its device list; pick up hot-plugged ones
-        UINT count = joyGetNumDevs();
-        for (UINT id = 0; id < count && id < 16; id++)
+        int index = 0;
+        for (const std::wstring& path : Joystick::Enumerate())
         {
-            JOYINFOEX info{};
-            info.dwSize = sizeof(info);
-            info.dwFlags = JOY_RETURNALL;
-            if (joyGetPosEx(id, &info) != JOYERR_NOERROR)
+            Joystick found;
+            if (!found.Open(path))
                 continue;
-            JOYCAPSW caps{};
-            if (joyGetDevCapsW(id, &caps, sizeof(caps)) != JOYERR_NOERROR)
-                continue;
-
             ControllerDevice d{};
-            d.device = controllerJoystick + (int)id;
-            char product[96];
-            if (!JoystickOEMName(id, caps, product, sizeof(product)))
-                Narrow(caps.szPname, product, sizeof(product));
-            snprintf(d.name, sizeof(d.name), "%s (joystick %u)", product, id);
-            d.hasAxis[0] = true;
-            d.hasAxis[1] = true;
-            d.hasAxis[2] = (caps.wCaps & JOYCAPS_HASZ) != 0;
-            d.hasAxis[3] = (caps.wCaps & JOYCAPS_HASR) != 0;
-            d.hasAxis[4] = (caps.wCaps & JOYCAPS_HASU) != 0;
-            d.hasAxis[5] = (caps.wCaps & JOYCAPS_HASV) != 0;
-            uint mins[6] = { caps.wXmin, caps.wYmin, caps.wZmin, caps.wRmin, caps.wUmin, caps.wVmin };
-            uint maxs[6] = { caps.wXmax, caps.wYmax, caps.wZmax, caps.wRmax, caps.wUmax, caps.wVmax };
-            for (uint a = 0; a < 6; a++) { d.axisMin[a] = mins[a]; d.axisMax[a] = maxs[a]; }
-            d.buttonCount = caps.wNumButtons < Controller::maxButtons ? caps.wNumButtons : Controller::maxButtons;
+            d.device = controllerJoystick + index;
+            d.path = path;
+            snprintf(d.name, sizeof(d.name), "%s (joystick %d)", found.name.c_str(), index);
             controllerDevices.push_back(d);
+            index++;
         }
     }
 
@@ -331,24 +282,20 @@ public:
         }
         else
         {
-            JOYINFOEX info{};
-            info.dwSize = sizeof(info);
-            info.dwFlags = JOY_RETURNALL;
-            if (joyGetPosEx((UINT)(d.device - controllerJoystick), &info) != JOYERR_NOERROR)
+            if (joystick.path != d.path && !joystick.Open(d.path))
                 return false;
-            static const char* names[] = { "X", "Y", "Z", "R (Rx)", "U (Ry)", "V (Rz)" };
-            DWORD raw[6] = { info.dwXpos, info.dwYpos, info.dwZpos, info.dwRpos, info.dwUpos, info.dwVpos };
-            c.axisCount = 6;
-            for (uint a = 0; a < 6; a++)
+            if (!joystick.Read())
+                return false;
+            static const char* names[] = { "X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial" };
+            c.axisCount = Joystick::maxAxes;
+            for (uint a = 0; a < c.axisCount; a++)
             {
                 c.axisNames[a] = names[a];
-                c.axisPresent[a] = d.hasAxis[a];
-                float range = (float)d.axisMax[a] - (float)d.axisMin[a];
-                c.axes[a] = d.hasAxis[a] && range > 0.0f ? ((float)raw[a] - (float)d.axisMin[a]) / range * 2.0f - 1.0f : 0.0f;
+                c.axisPresent[a] = joystick.hasAxis[a];
+                c.axes[a] = joystick.axes[a];
             }
-            c.buttonCount = d.buttonCount;
-            for (uint b = 0; b < c.buttonCount; b++)
-                downNow[b] = (info.dwButtons & (1u << b)) != 0;
+            c.buttonCount = joystick.buttonCount;
+            memcpy(downNow, joystick.down, sizeof(downNow));
         }
 
         for (uint b = 0; b < Controller::maxButtons; b++)
@@ -531,8 +478,8 @@ public:
 
 		case WM_DEVICECHANGE:
 		{
-			// A pad, radio, or dongle came or went. Delay the scan so a shutting-down
-			// device is no longer inside winmm/DirectInput when it is polled.
+			// A pad, radio, or dongle came or went. Windows sends several of these in a row:
+			// scan once they have settled.
 			pThis->controllerRescanAt = GetTickCount() + 250;
 			pThis->controllerRescan = true;
 			return DefWindowProc(hwnd, umessage, wparam, lparam);

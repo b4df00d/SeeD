@@ -8,6 +8,8 @@
 /allocTrace.csv
 /aiDrive.txt
 /audit.md
+/msbd.log
+/msbp.log
 /shaderBackups
 
 __pycache__/

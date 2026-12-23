@@ -23,11 +23,12 @@
 #include <fcntl.h>
 #include <time.h>
 #include <wincodec.h>
-// Game controllers: XInput for Xbox pads, winmm's joystick API for everything else (IO.h)
+// Game controllers: XInput for Xbox pads, HID for everything else (IO.h, Joystick.h)
 #include <Xinput.h>
-#include <mmsystem.h>
+#include <hidsdi.h>
+#include <hidusage.h>
 #pragma comment(lib, "Xinput.lib")
-#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "hid.lib")
 
 // ---------------- math ----------------
 #include "../../Third/hlslpp-master/include/hlsl++.h"

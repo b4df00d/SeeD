@@ -1086,7 +1086,6 @@ namespace RCBuggy
         const double subStepSeconds = 0.000175;
         int n = (int)ceil(dt / subStepSeconds);
         if (n < 1) n = 1;
-        if (n > 128) n = 128;
         const double h = dt / n;
 
         JPH::Vec3 forceSum = JPH::Vec3::sZero();

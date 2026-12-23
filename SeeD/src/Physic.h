@@ -289,11 +289,11 @@ struct Physics : Systems::SystemBase
     bool drawShapes = false;
     bool drawConstraints = false;
 
-    // Jolt sub-steps per 60 Hz frame, 1..maxSubSteps (the project's physicsSubSteps): fewer for a slower CPU
+    // Jolt sub-steps per frame, 1..maxSubSteps (the project's physicsSubSteps): fewer for a slower CPU
     int subSteps = maxSubSteps;
 
     static constexpr float fixedDeltaSeconds = 1.0f / 60.0f;
-    static constexpr float maxAccumulatedSeconds = 0.25f;   // a hitch must not turn into a step spiral
+    static constexpr float maxStepSeconds = 0.05f;          // longer frames simulate only this much
     static constexpr int   maxSubSteps = 10;
     static constexpr JPH::uint maxBodies = 65536;
     static constexpr JPH::uint numBodyMutexes = 0;          // 0 = let Jolt pick
@@ -357,7 +357,6 @@ struct Physics : Systems::SystemBase
     uint syncFrame = 0;
     // Drawn by the debug renderer even with drawPhysicsShapes off. The editor sets it to its selection.
     World::Entity debugHighlight;
-    float accumulator = 0.0f;
 
 #ifdef JPH_DEBUG_RENDERER
     PhysicsDebugRenderer* debugRenderer = nullptr;
@@ -408,6 +407,12 @@ struct Physics : Systems::SystemBase
         */
         
         physicsSystem.Init(maxBodies, numBodyMutexes, maxBodyPairs, maxContactConstraints, broadPhaseLayerInterface, objectVsBroadPhaseLayerFilter, objectLayerPairFilter);
+
+        // Collide every pair on every step. Jolt otherwise reuses the contacts of a pair that moved less
+        // than 1 mm, so the cost of a step came and went with the car's speed.
+        JPH::PhysicsSettings settings = physicsSystem.GetPhysicsSettings();
+        settings.mUseBodyPairContactCache = false;
+        physicsSystem.SetPhysicsSettings(settings);
 
 #ifdef JPH_DEBUG_RENDERER
         debugRenderer = new PhysicsDebugRenderer();
@@ -594,34 +599,12 @@ struct Physics : Systems::SystemBase
 
         // TODO : do the same "is playing" test for the readback ?
         if (!playing)
-        {
-            accumulator = 0.0f;
             return;
-        }
 
-        accumulator += engineTime.deltaSeconds;
-        if (accumulator > maxAccumulatedSeconds)
-            accumulator = maxAccumulatedSeconds;
-
-        // Just do a step every frame... I like it better to test
-        // see if does really simulate unheavenly. If so, maybe subdivide the collisionSteps depending on deltatime?
-        // A hitch (shader compile, loading) used to arrive as one huge step: 10 sub-steps of 27 ms
-        // for a 0.27 s frame, which stiff things -- an RC buggy's suspension and tires, step
-        // listeners in general -- cannot survive. Clamp the frame, and keep the sub-step at or
-        // below what subSteps give at 60 fps by adding steps when the frame is long.
-        float stepSeconds = engineTime.deltaSeconds;
-        if (stepSeconds > 0.05f)
-            stepSeconds = 0.05f;
-        int steps = (int)ceilf(stepSeconds * 60.0f * subSteps);
-        if (steps < subSteps)
-            steps = subSteps;
-        physicsSystem.Update(stepSeconds, steps, tempAllocator, jobSystem);
-        while (accumulator >= fixedDeltaSeconds)
-        {
-            //physicsSystem.Update(fixedDeltaSeconds, subSteps, tempAllocator, jobSystem);
-            accumulator -= fixedDeltaSeconds;
-        }
-
+        // The same number of sub-steps every frame, only their length follows the frame time: adding one
+        // on a long frame made that frame longer still. A hitch (shader compile, loading) is clamped.
+        float stepSeconds = std::min(engineTime.deltaSeconds, maxStepSeconds);
+        physicsSystem.Update(stepSeconds, subSteps, tempAllocator, jobSystem);
     }
 
     // Kill a body's linear and angular velocity. Anything that repositions an entity from outside

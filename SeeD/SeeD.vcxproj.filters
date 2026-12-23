@@ -29,6 +29,9 @@
     <ClInclude Include="src\IO.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\Joystick.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\Loading.h">
       <Filter>Source Files</Filter>
     </ClInclude>
