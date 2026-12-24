@@ -248,7 +248,7 @@ namespace HLSL
         uint motionIndex;
         uint overdrawIndex;
         uint depthIndex;
-        uint reverseZ;
+        uint occlusionCulling; // 0: every occlusion test passes (editor, CullingBench.h)
         uint HZB;
         uint HZBMipCount;
         float textureLODBias;
@@ -258,6 +258,8 @@ namespace HLSL
         float distanceCullingValueRT; // same threshold for the raytracing instances; the TLAS entry stays (fixed count) but points at a null BLAS
         uint meshletsCulledArgsSRVIndex; // read-only views of the culled lists, for the GBuffer mesh shaders
         uint meshletsCulledArgsSortedSRVIndex;
+        uint cullingLate; // second culling phase: retests against this frame's depth what the first one found occluded (culling.hlsl)
+        uint occludedMeshletsIndex; // MeshletDraw list the first phase leaves to the second
         uint meshDispatchArgsIndex; // one MeshDispatchArgs per shader bucket (UAV, written by BuildMeshDispatchArgs)
         Atmosphere atmosphere; // 16-byte aligned on both sides
         HazeMap hazeMap;       // after atmosphere: one 16-byte row
@@ -302,10 +304,11 @@ namespace HLSL
         uint triangleOffset;
         uint vertexCount;
         uint triangleCount;
-        float4 boundingSphere;
+        float4 boundingSphere; // xyz: centre of the bounding box, w: radius around it
+        float4 boxExtent;      // xyz: half size of the bounding box (object space)
         // meshopt normal cone (backface cluster culling, culling.hlsl): xyz = axis, w = cutoff.
         // float4 rather than a packed uint so the C++ (hlslpp, 16-byte aligned float4) and HLSL
-        // strides both stay 48 bytes.
+        // strides both stay 64 bytes.
         float4 cone;
     };
 
@@ -554,8 +557,9 @@ namespace HLSL
     struct InstanceMeshletRange
     {
         uint meshletPrefix;
-        uint firstMeshlet;
+        uint firstMeshlet; // instanceOccluded: left to the second culling phase
     };
+    static const uint instanceOccluded = 0xffffffffu;
     
     static const uint cullMeshletThreadCount = 32;
     struct InstanceCullingDispatch

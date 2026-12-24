@@ -102,7 +102,7 @@ namespace Components
 
         const uint style = g.style;
         DefaultPropertyDraw(Gym::mask, p);
-        if (g.style != style)
-            SetGymStyle(g, g.style);
+        if (isSelected && g.style != style)
+            SetGymStyle(ent, g.style);
     }
 }

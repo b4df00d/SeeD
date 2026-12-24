@@ -2304,12 +2304,10 @@ namespace RCBuggy
         // Moves the four tire cylinders of the chassis compound to where the suspension and the
         // steering put the wheels. Once a frame is plenty for side hits; the ground under the tire
         // never goes through them anyway. The step is not running here (see Sync).
-        // No NotifyShapeChanged: it would also throw away the body's contact cache (warm starting)
-        // every frame. The chassis is always active, and Jolt refreshes an active body's bounds
-        // every step from the shape's local bounds, which ModifyShapes keeps up to date.
         void UpdateWheelColliders(Runtime& rt)
         {
-            JPH::BodyLockWrite lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), rt.body);
+            JPH::PhysicsSystem& physicsSystem = world.GetSystem<Physics>().physicsSystem;
+            JPH::BodyLockWrite lock(physicsSystem.GetBodyLockInterface(), rt.body);
             if (!lock.Succeeded())
                 return;
             JPH::Body& b = lock.GetBody();
@@ -2330,6 +2328,8 @@ namespace RCBuggy
             }
             compound->ModifyShapes(chassisFirstWheel, 4, position, rotation);
             b.SetEnhancedInternalEdgeRemoval(collisionDebug.edgeRemoval.load(std::memory_order_relaxed));
+            // The broad phase starts the next step with the body's bounds. The body is already locked here.
+            physicsSystem.GetBodyInterfaceNoLock().NotifyShapeChanged(rt.body, b.GetShape()->GetCenterOfMass(), false, JPH::EActivation::DontActivate);
         }
 
         // ---- output transforms -------------------------------------------------------------------

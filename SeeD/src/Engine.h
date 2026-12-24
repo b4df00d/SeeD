@@ -111,10 +111,11 @@ private:
     size_t builtScheduleKey = ~size_t(0);
 
     // Everything the frame graph's shape depends on. A system's task reads systems[i] at run time,
-    // so only the count matters, not which systems they are.
+    // so only the count matters, not which systems they are. The main view schedules other passes
+    // for the albedo fallback.
     size_t ScheduleKey()
     {
-        return world.systems.size();
+        return world.systems.size() * 2 + (renderer.mainView.albedoFallback ? 1 : 0);
     }
 
     void BuildSchedule()

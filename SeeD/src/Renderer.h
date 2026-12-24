@@ -112,7 +112,7 @@ namespace Components
 // What the user tunes about rendering: written by the Rendering window and the project file, read
 // by the renderer every frame. The renderer applies a change on its own: a new technique or DLSS
 // preset recreates the NGX feature (DLSS::Render), a new DLSS quality rebuilds the views
-// (Renderer::ApplyPendingQualityChange).
+// (Renderer::ApplyPendingViewChange).
 struct RenderSettings
 {
     // falls back to dlss, then taa, when the GPU lacks it (MainView::Reset)
@@ -143,8 +143,10 @@ RenderSettings renderSettings;
 struct Options
 {
     bool stopFrustumUpdate = false;
+    bool occlusionCulling = true;
+    bool cullingReadBack = false; // the culled lists, for CullingBench.h
     bool enableStructuredCommandBuffersReadback = false;
-    bool frontToBackSort = true;
+    bool frontToBackSort = false;
     float sortMaxDistance = 512.0f;
     float lodDistanceMultiplier = 0.25f;
     float distanceCullingValue = 6.0f;
@@ -620,6 +622,7 @@ struct ViewContext
     StructuredBuffer<HLSL::MeshletDraw> meshletsCulledArgs; // single shared culled-meshlet list: every shader bucket owns a region at its own prefix-sum base offset (see ViewWorld::shaderBuckets)
     StructuredBuffer<HLSL::MeshletDraw> meshletsCulledArgsSorted; // front-to-back ordered copy of bucket 0 only (the sort-eligible default opaque shader)
     StructuredBuffer<HLSL::MeshDispatchArgs> meshDispatchArgs; // one indirect DispatchMesh per shader bucket, built on GPU after culling
+    StructuredBuffer<HLSL::MeshletDraw> occludedMeshlets; // what the early culling leaves to the late one
     StructuredBuffer<uint> sortHistogram; // depth-bucket counts / offsets for the draw sort
     StructuredBuffer<uint> meshletBuckets; // per-culled-meshlet depth bucket, filled during culling
     StructuredBuffer<uint> instancesCounter;
@@ -651,6 +654,7 @@ struct ViewContext
         instancesCounter.CreateBuffer(2, D3D12_RESOURCE_STATE_COMMON);
         meshletsCulledArgs.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
         meshletsCulledArgsSorted.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
+        occludedMeshlets.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
         sortHistogram.CreateBuffer(SORT_BUCKETS, D3D12_RESOURCE_STATE_COMMON);
         meshletBuckets.CreateBuffer(100, D3D12_RESOURCE_STATE_COMMON);
         meshletsCounter.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
@@ -667,6 +671,7 @@ struct ViewContext
         instanceMeshletRanges.Release();
         meshletsCulledArgs.Release();
         meshletsCulledArgsSorted.Release();
+        occludedMeshlets.Release();
         sortHistogram.Release();
         meshletBuckets.Release();
         instancesCounter.Release();
@@ -843,7 +848,8 @@ struct RayTracingContext
 };
 
 // Every pass's submission, in On() order (= GPU submission order per queue), drained as the passes
-// finish recording.
+// finish recording. Consecutive passes of a queue go in one ExecuteCommandLists, cut only where one
+// queue waits for the other (WithNext).
 // End-of-frame join: the frame's last GRAPHICS submission (the editor, Renderer::endOfLastFrame) first
 // waits on the frame's last COMPUTE submission. The compute queue runs in submission order, so the
 // CPU's single wait on the graphics end of frame (Renderer::WaitFrame) then covers every compute
@@ -855,11 +861,19 @@ struct SubmissionList
 {
     struct Slot
     {
-        std::function<void()> execute;
+        std::function<void()> wait;             // the fence waits the pass starts with
         PerFrame<CommandBuffer>* commandBuffer; // its queue tells graphics from compute
+        PerFrame<CommandBuffer>* dependencies[2];
+
+        ID3D12CommandQueue* Queue() const { return commandBuffer->Get(0).queue; }
+        bool WaitsFor(const Slot& other) const
+        {
+            return dependencies[0] == other.commandBuffer || dependencies[1] == other.commandBuffer;
+        }
     };
     std::vector<Slot> slots;                    // submission action per slot, in order
     std::vector<bool> ready;                    // guarded by mutex
+    std::vector<CommandBuffer*> batch;          // drained, not yet submitted
     size_t cursor = 0;
     int lastGraphic = -1;                       // slot that joins the compute queue
     int lastCompute = -1;
@@ -870,15 +884,16 @@ struct SubmissionList
         std::lock_guard lk(mutex);
         slots.clear();
         ready.clear();
+        batch.clear();
         cursor = 0;
         lastGraphic = lastCompute = -1;
     }
-    int Register(std::function<void()> fn, PerFrame<CommandBuffer>* commandBuffer) // at view (re)build, returns the slot index
+    int Register(Slot slot) // at view (re)build, returns the slot index
     {
         int index = (int)slots.size();
-        slots.push_back({ std::move(fn), commandBuffer });
+        ID3D12CommandQueue* queue = slot.Queue();
+        slots.push_back(std::move(slot));
         ready.push_back(false);
-        ID3D12CommandQueue* queue = commandBuffer->Get(0).queue;
         if (queue == gpu.graphicQueue)
             lastGraphic = index;
         else if (queue == gpu.computeQueue)
@@ -906,6 +921,22 @@ struct SubmissionList
     }
 
 private:
+    // Whether a pass can be submitted with the one after it: not when the next one waits for the other
+    // queue, nor when the other queue waits for this one.
+    bool WithNext(size_t index) const
+    {
+        if (index + 1 == slots.size() || (int)index + 1 == lastGraphic) // the last one joins the compute queue
+            return false;
+        const Slot& slot = slots[index];
+        const Slot& next = slots[index + 1];
+        if (next.Queue() != slot.Queue())
+            return false;
+        for (const Slot& other : slots)
+            if (other.Queue() != slot.Queue() && (other.WaitsFor(slot) || next.WaitsFor(other)))
+                return false;
+        return true;
+    }
+
     void Submit(size_t index) // under mutex
     {
         if ((int)index == lastGraphic && lastCompute >= 0)
@@ -915,7 +946,12 @@ private:
             // the compute slot was submitted (and signalled) before this one: list order
             slots[index].commandBuffer->Get().WaitFor(slots[lastCompute].commandBuffer->Get());
         }
-        slots[index].execute();
+        slots[index].wait();
+        batch.push_back(&slots[index].commandBuffer->Get());
+        if (WithNext(index))
+            return;
+        CommandBuffer::Execute(batch.data(), (uint)batch.size());
+        batch.clear();
     }
 };
 
@@ -926,8 +962,8 @@ public:
     uint2 renderResolution;
     uint2 displayResolution;
     HLSL::Upscaling upscaling;
-    // No raytracing or no DLSS on this GPU: the RT passes are neither created nor scheduled,
-    // LightingFallback draws the material base color instead (set once by MainView::On)
+    // No raytracing or no DLSS on this GPU, or running on battery: the RT passes are neither created
+    // nor scheduled, LightingFallback draws the material base color instead (set by MainView::On)
     bool albedoFallback = false;
     bool hasValidCamera = false;
     ViewWorld viewWorld;
@@ -1061,7 +1097,7 @@ public:
 #endif
         viewContextParams.overdrawIndex = overdrawTarget ? overdrawTarget->uav.offset : HLSL::invalidUINT;
         viewContextParams.depthIndex = GetRegisteredResource("depth").srv.offset;
-        viewContextParams.reverseZ = true;
+        viewContextParams.occlusionCulling = options.occlusionCulling ? 1 : 0;
         viewContextParams.HZB = GetRegisteredResource("depthDownSample").srv.offset;
         viewContextParams.HZBMipCount = GetRegisteredResource("depthDownSample").GetResource()->GetDesc().MipLevels;
         viewContextParams.textureLODBias = -1.0f;
@@ -1070,6 +1106,8 @@ public:
         viewContextParams.distanceCullingValue = options.distanceCullingValue;
         viewContextParams.meshletsCulledArgsSRVIndex = viewContext.meshletsCulledArgs.GetResource().srv.offset;
         viewContextParams.meshletsCulledArgsSortedSRVIndex = viewContext.meshletsCulledArgsSorted.GetResource().srv.offset;
+        viewContextParams.cullingLate = 0; // set by the late Culling pass in its own copy
+        viewContextParams.occludedMeshletsIndex = viewContext.occludedMeshlets.GetResource().uav.offset;
         viewContextParams.meshDispatchArgsIndex = viewContext.meshDispatchArgs.GetResource().uav.offset;
         viewContextParams.distanceCullingValueRT = options.distanceCullingValueRT;
         viewContextParams.mousePixel = int4(ios.mouse.mousePos[0], ios.mouse.mousePos[1], ios.mouse.mousePos[2], ios.mouse.mousePos[3]);
@@ -1314,7 +1352,7 @@ public:
         for (ViewResource* resource : viewResources)
             resource->Register(view);
 
-        submitIndex = view->submissions->Register([this] { this->Execute(); }, &commandBuffer);
+        submitIndex = view->submissions->Register({ [this] { this->Wait(); }, &commandBuffer, { dependency, dependency2 } });
     }
 
     virtual void Off()
@@ -1330,10 +1368,13 @@ public:
     void Open() { commandBuffer->Open(name.c_str()); }
     void Close() { commandBuffer->Close(); }
 
-    void Execute()
+    // Before its submission (SubmissionList::Submit)
+    void Wait()
     {
         ZoneScoped;
-        ZoneName(name.c_str(), name.size()); // show the pass name (e.g. "culling") instead of "Execute"
+        ZoneName(name.c_str(), name.size()); // show the pass name (e.g. "culling") instead of "Wait"
+        if (commandBuffer->open)
+            IOs::Log("{} OPEN !!", name.c_str());
 
         // Only cross-queue dependencies get a fence Wait (see CommandBuffer::WaitFor); same-queue
         // ordering comes from SubmissionList keeping the On() order.
@@ -1348,7 +1389,6 @@ public:
             uint lastFrameIndex = gpu.frameIndex ? 0 : 1;
             commandBuffer->WaitFor(endOfLastFrame->Get(lastFrameIndex));
         }
-        ExecuteNow();
     }
 
     void ExecuteNow() { commandBuffer->Execute(name.c_str()); }
@@ -1652,13 +1692,18 @@ public:
     }
 };
 
+// Depth and its farthest-depth mip chain, for the occlusion tests. Built twice per frame:
+//   "depthDownSample"     at the start, from last frame's depth (also read as such by the fog and TAA)
+//   "depthDownSampleLate" from the early GBuffer draw, for the late culling
 class HZB : public Pass
 {
     ViewResource depth{ this, "depth" };
-    ViewResource depthDownSample{ this, "depthDownSample", ViewTexture::Texture(DXGI_FORMAT_R32_FLOAT, true) };
+    ViewResource depthDownSample;
     FfxSpdContextDescription initializationParameters = { 0 };
     FfxSpdContext            context;
 public:
+    HZB(const char* target) : depthDownSample{ this, target, ViewTexture::Texture(DXGI_FORMAT_R32_FLOAT, true) } {}
+
     virtual void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
@@ -1675,7 +1720,7 @@ public:
         initializationParameters.flags = 0;   // Reset
         initializationParameters.flags |= FFX_SPD_SAMPLER_LOAD;
         initializationParameters.flags |= FFX_SPD_WAVE_INTEROP_LDS;
-        initializationParameters.flags |= FFX_SPD_MATH_PACKED;
+        // not FFX_SPD_MATH_PACKED: 16-bit floats round the depth, the mips are then no longer its bounds
         initializationParameters.downsampleFilter = FFX_SPD_DOWNSAMPLE_FILTER_MAX;
         if (HLSL::reverseZ) initializationParameters.downsampleFilter = FFX_SPD_DOWNSAMPLE_FILTER_MIN;
         ffxSpdContextCreate(&context, &initializationParameters);
@@ -1725,9 +1770,12 @@ public:
     }
 };
 
+// Two-phase culling (culling.hlsl): the early pass runs against last frame's depth, the late one against
+// what the early one drew. Both fill the same lists, each drawn by the GBuffer pass that follows it.
 class Culling : public Pass
 {
-    ViewResource depth{ this, "depth" };
+    const bool late;
+    ViewResource hzb;
     Components::Handle<Components::Shader> cullingResetShader;
     Components::Handle<Components::Shader> cullingInstancesShader;
     Components::Handle<Components::Shader> cullingCountMeshletsDispatchShader;
@@ -1737,6 +1785,8 @@ class Culling : public Pass
     Components::Handle<Components::Shader> buildMeshDispatchShader;
     Components::Handle<Components::Shader> instancePrefixShader;
 public:
+    Culling(bool late) : late(late), hzb{ this, late ? "depthDownSampleLate" : "depthDownSample" } {}
+
     virtual void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
@@ -1754,6 +1804,23 @@ public:
 #ifndef SEED_DEPLOY
     uint readBackBuckets = 0;
     uint droppedLogged = 0;
+    // own copies: the other phase overwrites the lists in the same frame. The last three only for
+    // CullingBench.h (options.cullingReadBack).
+    Resource meshletsCounterReadBack;
+    Resource meshDispatchArgsReadBack;
+    Resource meshletsCulledArgsReadBack;
+    Resource instanceMeshletRangesReadBack;
+    Resource instancesCounterReadBack;
+
+    template<typename T>
+    static T* Map(Resource& readBack)
+    {
+        T* data = nullptr;
+        if (readBack.GetResource() != nullptr)
+            readBack.GetResource()->Map(0, nullptr, (void**)&data);
+        return data;
+    }
+    static void Unmap(Resource& readBack) { readBack.GetResource()->Unmap(0, nullptr); }
 
     // Meshlets that passed culling but had no room left in their bucket (BuildMeshDispatchArgs clamps
     // each bucket's draw to its capacity): wanted (meshletsCounter) minus drawn (meshDispatchArgs),
@@ -1762,17 +1829,13 @@ public:
     {
         if (readBackBuckets == 0)
             return;
-        uint* wanted = nullptr;
-        HLSL::MeshDispatchArgs* drawn = nullptr;
-        view->viewContext.meshletsCounter.ReadBackMap((void**)&wanted);
-        view->viewContext.meshDispatchArgs.ReadBackMap((void**)&drawn);
-        if (wanted == nullptr)
-            return;
+        uint* wanted = Map<uint>(meshletsCounterReadBack);
+        HLSL::MeshDispatchArgs* drawn = Map<HLSL::MeshDispatchArgs>(meshDispatchArgsReadBack);
         uint dropped = 0;
         for (uint b = 0; b < readBackBuckets; b++)
             dropped += wanted[b] > drawn[b].meshletCount ? wanted[b] - drawn[b].meshletCount : 0;
-        view->viewContext.meshDispatchArgs.ReadBackUnMap();
-        view->viewContext.meshletsCounter.ReadBackUnMap();
+        Unmap(meshDispatchArgsReadBack);
+        Unmap(meshletsCounterReadBack);
         if (dropped != droppedLogged)
             IOs::Log("Culling: {} visible meshlets dropped, their shader bucket is too small", dropped);
         droppedLogged = dropped;
@@ -1780,9 +1843,23 @@ public:
 
     void ReadBackDrawCounts(View* view)
     {
-        uint counters = view->viewContext.meshletsCounter.ReadBack(commandBuffer.Get());
-        uint args = view->viewContext.meshDispatchArgs.ReadBack(commandBuffer.Get());
+        uint counters = view->viewContext.meshletsCounter.ReadBack(commandBuffer.Get(), meshletsCounterReadBack);
+        uint args = view->viewContext.meshDispatchArgs.ReadBack(commandBuffer.Get(), meshDispatchArgsReadBack);
         readBackBuckets = std::min({ counters, args, (uint)view->viewWorld.shaderBuckets.size() });
+        if (options.cullingReadBack)
+        {
+            view->viewContext.meshletsCulledArgs.ReadBack(commandBuffer.Get(), meshletsCulledArgsReadBack);
+            view->viewContext.instanceMeshletRanges.ReadBack(commandBuffer.Get(), instanceMeshletRangesReadBack);
+            view->viewContext.instancesCounter.ReadBack(commandBuffer.Get(), instancesCounterReadBack);
+        }
+    }
+
+    void Off() override
+    {
+        Pass::Off();
+        for (Resource* readBack : { &meshletsCounterReadBack, &meshDispatchArgsReadBack, &meshletsCulledArgsReadBack, &instanceMeshletRangesReadBack, &instancesCounterReadBack })
+            readBack->Release();
+        readBackBuckets = 0;
     }
 #endif
 
@@ -1799,11 +1876,14 @@ public:
         view->viewContext.meshletsCulledArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         view->viewContext.meshletsCulledArgsSorted.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         view->viewContext.meshDispatchArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
-        view->viewContext.instancesCounter.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
 
-        auto& instances = view->viewWorld.instances;
         auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
-        auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
+        const bool sort = options.frontToBackSort && !late; // the late list is short, most of its occluders are drawn
+        HLSL::ViewContext viewContext = view->viewContext.viewContext;
+        viewContext.cullingLate = late ? 1 : 0;
+        viewContext.frontToBackSort = sort ? 1 : 0;
+        viewContext.HZB = hzb.Get().srv.offset;
+        auto viewContextAddress = constantBuffer.PushConstantBuffer(&viewContext);
         auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters);
 
         { GPUMarker marker(commandBuffer.Get(), "cullingReset");
@@ -1822,7 +1902,7 @@ public:
 
         view->viewContext.instanceMeshletRanges.GetResource().Barrier(commandBuffer.Get());
 
-        // per-instance meshlet counts -> exclusive prefix (read by CullingMeshlets) + total in counter[1]
+        // per-instance meshlet counts -> exclusive prefix (read by CullingMeshlets) + total in counter[0]
         { GPUMarker marker(commandBuffer.Get(), "instancePrefix");
             Shader& instancePrefix = *assetLibrary.Get<Shader>(instancePrefixShader, 0, instancePrefixShader.Get().id, true);
             commandBuffer->SetCompute(instancePrefix, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
@@ -1831,8 +1911,6 @@ public:
 
         view->viewContext.instanceMeshletRanges.GetResource().Barrier(commandBuffer.Get());
         view->viewContext.instancesCounter.GetResource().Barrier(commandBuffer.Get());
-        view->viewContext.instancesCulledArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-        view->viewContext.instancesCounter.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 
         { GPUMarker marker(commandBuffer.Get(), "cullingCount");
             Shader& cullingCountMeshletsDispatch = *assetLibrary.Get<Shader>(cullingCountMeshletsDispatchShader, 0, cullingCountMeshletsDispatchShader.Get().id, true);
@@ -1840,15 +1918,15 @@ public:
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
 
-        view->viewContext.instancesCulledArgs.GetResource().Barrier(commandBuffer.Get());
+        view->viewContext.instancesCulledArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 
         { GPUMarker marker(commandBuffer.Get(), "cullingMeshlets");
             Shader& cullingMeshlets = *assetLibrary.Get<Shader>(cullingMeshletsShader, 0, cullingMeshletsShader.Get().id, true);
             commandBuffer->SetCompute(cullingMeshlets, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
-            commandBuffer->cmd->ExecuteIndirect(cullingMeshlets.commandSignature, view->viewWorld.commonResourcesIndices.instanceCount, view->viewContext.instancesCulledArgs.GetResourcePtr(), 0, view->viewContext.instancesCounter.GetResourcePtr(), 0);
+            commandBuffer->cmd->ExecuteIndirect(cullingMeshlets.commandSignature, 1, view->viewContext.instancesCulledArgs.GetResourcePtr(), 0, nullptr, 0);
         }
 
-        if (options.frontToBackSort)
+        if (sort)
         {
             view->viewContext.meshletsCulledArgs.GetResource().Barrier(commandBuffer.Get());
             view->viewContext.meshletsCounter.GetResource().Barrier(commandBuffer.Get());
@@ -1894,29 +1972,6 @@ public:
     }
 };
 
-class ZPrepass : public Pass
-{
-    ViewResource depth{ this, "depth", ViewTexture::Depth() };
-public:
-    void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
-    {
-        Pass::On(view, queue, _name, _dependency, _dependency2);
-        ZoneScoped;
-
-        Open();
-        commandBuffer.Get().cmd->DiscardResource(depth.Get().GetResource(), nullptr);
-        Close();
-        ExecuteNow();
-    }
-    // Draw occluders ? no need if using previous frame Z ?
-    void Render(View* view) override
-    {
-        ZoneScoped;
-        Open();
-        Close();
-    }
-};
-
 class GBuffers : public Pass
 {
     // Visibility buffer: the draws only write visibility (which triangle, common.hlsl PackVisibility)
@@ -1924,7 +1979,7 @@ class GBuffers : public Pass
     // GetGBufferCameraData(pixel, true) for the vertex normal); DLSS-RR's guides (albedo,
     // specularAlbedo, normal) are owned and resolved by the DLSS pass, right before it evaluates.
     ViewResource visibility{ this, "visibility", ViewTexture::RenderTarget(DXGI_FORMAT_R32G32_UINT) };
-    ViewResource depth{ this, "depth" };
+    ViewResource depth{ this, "depth", ViewTexture::Depth() };
     // R16G16_FLOAT (DLSS / DLSS-RR accept it; uv-space values keep ~3 significant digits, ~0.5 px at
     // half a screen of motion). The PSO format comes from the `// DXGI_FORMAT_R16G16_FLOAT` declared
     // on meshCommon.hlsli's SV_Target1 (Loading.h ParseDeclaredTarget): reflection alone would say
@@ -1938,6 +1993,7 @@ class GBuffers : public Pass
     // and FogMedium (compute queue, which never waits for this pass) reads the other one, last
     // frame's: the graphics queue only reaches the next frame's resolve after Forward, which waits
     // for AtmosphericScattering.
+public:
     struct HazeLayerMaps
     {
         Resource splat;       // R32_UINT, the levels side by side
@@ -1950,8 +2006,7 @@ class GBuffers : public Pass
     static constexpr float hazeCoverage[HLSL::HazeMapLevels] = { 128.0f, 1024.0f }; // m, window side per level
     HazeLayerMaps hazeLayerMaps[HLSL::HazeLayerCount];
     uint hazeActiveMask = 0;
-    Components::Handle<Components::Shader> hazeResolveShader;
-    Components::Handle<Components::Shader> hazeClearSplatShader;
+private:
     Components::Handle<Components::Shader> hazeClearShader;
 
     void ReleaseHazeMaps(HazeLayerMaps& maps, bool deferred)
@@ -1962,13 +2017,13 @@ class GBuffers : public Pass
         maps.resolution = 0;
     }
 
+public:
     // PushConstantBuffer copies its full 512-byte stride
-    D3D12_GPU_VIRTUAL_ADDRESS PushHazeParams(uint layerIndex, uint y = 0, uint z = 0)
+    static D3D12_GPU_VIRTUAL_ADDRESS PushHazeParams(uint layerIndex, uint y = 0, uint z = 0)
     {
         uint params[512 / sizeof(uint)] = { layerIndex, y, z };
         return constantBuffer.PushConstantBuffer(params);
     }
-public:
 
     // Called once per frame after View::frame advanced (MainView::UploadAndSetup). layers: the
     // artistic fields per layer index, resolution 0 for a slot without a HazeLayer; fills the map
@@ -2030,8 +2085,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        hazeResolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|Resolve");
-        hazeClearSplatShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|ClearSplat");
         hazeClearShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|Clear");
         hazeActiveMask = 0;
 
@@ -2040,6 +2093,7 @@ public:
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         commandBuffer.Get().cmd->DiscardResource(visibility.Get().GetResource(), nullptr);
         commandBuffer.Get().cmd->DiscardResource(motion.Get().GetResource(), nullptr);
+        commandBuffer.Get().cmd->DiscardResource(depth.Get().GetResource(), nullptr);
         visibility.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         Close();
@@ -2105,6 +2159,18 @@ public:
         // order = mesh.hlsl PS_OUTPUT (meshCommon.hlsli)
         SetupView(view, { &visibility.Get(), &motion.Get() }, true, &depth.Get(), true, false);
 
+        DrawBuckets(commandBuffer.Get(), view, options.frontToBackSort);
+
+        Close();
+    }
+
+    // The culled lists as they stand, one draw per shader bucket, into the targets SetupView bound.
+    static void DrawBuckets(CommandBuffer& commandBuffer, View* view, bool sorted)
+    {
+        auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
+        auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
+        auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
+
         for (uint bucketIndex = 0; bucketIndex < view->viewWorld.shaderBuckets.size(); bucketIndex++)
         {
             ShaderBucketInfo& bucket = view->viewWorld.shaderBuckets[bucketIndex];
@@ -2122,43 +2188,82 @@ public:
                 std::string path = asset->path.c_str();
                 bucketName = path.substr(path.find_last_of("\\/") + 1);
             }
-            GPUMarker marker(commandBuffer.Get(), bucketName.c_str());
+            GPUMarker marker(commandBuffer, bucketName.c_str());
 
-            commandBuffer->SetGraphic(*shader, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
+            commandBuffer.SetGraphic(*shader, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress);
             if (!bucket.doubleSided && shader->psoCullBack)
-                commandBuffer->cmd->SetPipelineState(shader->psoCullBack); // same root signature: the CBVs stay bound
+                commandBuffer.cmd->SetPipelineState(shader->psoCullBack); // same root signature: the CBVs stay bound
 
             // One DispatchMesh for the whole bucket (GPU-built by culling.hlsl BuildMeshDispatchArgs);
             // each mesh-shader group reads its meshlet at drawBase + flattened group id. The sorted
             // copy of bucket 0 starts at 0 in its own buffer, flagged by meshDrawSortedBit.
-            uint drawBase = (bucketIndex == 0 && options.frontToBackSort) ? HLSL::meshDrawSortedBit : bucket.baseOffset;
-            commandBuffer->cmd->SetGraphicsRoot32BitConstant(InstanceIndexIndirectRegister, drawBase, 0);
-            commandBuffer->cmd->ExecuteIndirect(shader->commandSignature, 1, view->viewContext.meshDispatchArgs.GetResourcePtr(), (UINT64)bucketIndex * sizeof(HLSL::MeshDispatchArgs), nullptr, 0);
+            uint drawBase = (bucketIndex == 0 && sorted) ? HLSL::meshDrawSortedBit : bucket.baseOffset;
+            commandBuffer.cmd->SetGraphicsRoot32BitConstant(InstanceIndexIndirectRegister, drawBase, 0);
+            commandBuffer.cmd->ExecuteIndirect(shader->commandSignature, 1, view->viewContext.meshDispatchArgs.GetResourcePtr(), (UINT64)bucketIndex * sizeof(HLSL::MeshDispatchArgs), nullptr, 0);
         }
+    }
+};
+
+// The late phase: what the late culling found visible after all, on top of the early draw. The targets
+// are final after it.
+class GBuffersLate : public Pass
+{
+    GBuffers& gBuffers;
+    ViewResource visibility{ this, "visibility" };
+    ViewResource depth{ this, "depth" };
+    ViewResource motion{ this, "motion" };
+    ViewResource overdraw{ this, "overdraw" };
+    Components::Handle<Components::Shader> hazeResolveShader;
+    Components::Handle<Components::Shader> hazeClearSplatShader;
+public:
+    GBuffersLate(GBuffers& gBuffers) : gBuffers(gBuffers) {}
+
+    void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
+    {
+        Pass::On(view, queue, _name, _dependency, _dependency2);
+        ZoneScoped;
+        hazeResolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|Resolve");
+        hazeClearSplatShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\hazeMap.hlsl|ClearSplat");
+    }
+
+    void Render(View* view) override
+    {
+        ZoneScoped;
+        Open();
+
+        SetupView(view, { &visibility.Get(), &motion.Get() }, false, &depth.Get(), false, false);
+        GBuffers::DrawBuckets(commandBuffer.Get(), view, false);
 
         visibility.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         motion.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
 
-        if (overdrawEnabled)
+        if ((view->editorContext.editorContext.debugFlags & HLSL::EditorDebugOverdraw) != 0)
             overdraw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COMMON);
 
         // Haze map resolve per layer: this frame's splats (blurred) + last frame's map -> this frame's
         // map, then the splats are cleared (after a barrier: the blur reads neighbouring splats)
-        if (hazeActiveMask != 0)
+        if (gBuffers.hazeActiveMask != 0)
         {
             GPUMarker marker(commandBuffer.Get(), "hazeMapResolve");
+            auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
+            auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
+            auto bindHaze = [&](Components::Handle<Components::Shader>& shaderHandle)
+            {
+                Shader& shader = *assetLibrary.Get<Shader>(shaderHandle, 0, shaderHandle.Get().id, true);
+                commandBuffer->SetCompute(shader, commonResourcesIndicesAddress, viewContextAddress);
+            };
             for (uint i = 1; i < HLSL::HazeLayerCount; i++)
             {
-                if (!(hazeActiveMask & (1u << i)))
+                if (!(gBuffers.hazeActiveMask & (1u << i)))
                     continue;
-                HazeLayerMaps& maps = hazeLayerMaps[i];
+                GBuffers::HazeLayerMaps& maps = gBuffers.hazeLayerMaps[i];
                 Resource& hazeWrite = maps.maps[view->frame % 2];
                 Resource& hazeRead = maps.maps[(view->frame + 1) % 2];
                 uint dispatchX = (maps.resolution * HLSL::HazeMapLevels + 7) / 8;
                 uint dispatchY = (maps.resolution + 7) / 8;
-                auto hazeParamsAddress = PushHazeParams(i);
+                auto hazeParamsAddress = GBuffers::PushHazeParams(i);
 
                 maps.splat.Barrier(commandBuffer.Get());
                 hazeRead.Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2411,7 +2516,7 @@ public:
         {
             // debugBuffers.hlsl's Lighting entry unconditionally calls GetGBufferCameraData, which
             // reads depth as SRV -- by this point in the frame Lighting::Render has already put it
-            // back in DEPTH_WRITE for next frame's zPrepass, so it needs its own bracket here too.
+            // back in DEPTH_WRITE for next frame's HZB, so it needs its own bracket here too.
             depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             bool overdrawDebug = (view->editorContext.editorContext.debugFlags & HLSL::EditorDebugOverdraw) != 0;
             if (overdrawDebug)
@@ -2492,7 +2597,7 @@ public:
         HLSL::TAAParameters params = {};
         params.lightedIndex = lighted.Get().uav.offset;
 
-        // GetVisibilityHit reads depth as an SRV; ends in DEPTH_WRITE like Lighting (next zPrepass)
+        // GetVisibilityHit reads depth as an SRV; ends in DEPTH_WRITE like Lighting (next HZB)
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         Shader& fallback = *assetLibrary.Get<Shader>(albedoFallbackShader, 0, albedoFallbackShader.Get().id, true);
@@ -3125,7 +3230,7 @@ public:
         // sampled here via Texture3D<>.Sample(), which needs an explicit SRV-compatible state.
         atmosphericScatteringFroxels.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         // Lighting::Render leaves depth in DEPTH_WRITE at the end of its frame (its own end-of-frame
-        // transition) for next frame's zPrepass -- but common.hlsl's GetGBufferCameraData (called
+        // transition) for next frame's HZB -- but common.hlsl's GetGBufferCameraData (called
         // here via viewContext.depthIndex) reads it as a plain Texture2D SRV, which for a
         // DEPTH_STENCIL-flagged resource needs the DEPTH_READ state combined with the shader-visible
         // read state, not DEPTH_WRITE.
@@ -3254,11 +3359,12 @@ class DLSS : public Pass
 public:
     NVSDK_NGX_Parameter* ngx_parameters = nullptr;
     NVSDK_NGX_Handle* dlss_feature = nullptr;
+    uint2 inputResolution;  // what DLSS wants rendered, for its quality (CreateDLSS)
     NVSDK_NGX_PerfQuality_Value perf_quality = NVSDK_NGX_PerfQuality_Value_Balanced;// NVSDK_NGX_PerfQuality_Value_MaxQuality;// NVSDK_NGX_PerfQuality_Value_MaxPerf;
     float sharpness = 0.0033f;
     bool initialized = false;
     bool created = false;
-    HLSL::Upscaling upscalingPreviousSetting;
+    HLSL::Upscaling upscalingPreviousSetting = HLSL::Upscaling::none;
 
 
     // the presets the live NGX feature was created with (renderSettings holds the wanted ones)
@@ -3280,11 +3386,23 @@ public:
         Close();
         ExecuteNow();
     }
-    virtual void Off() override
+
+    // The live NGX feature; Render creates it again when it needs one. The GPU must be done with it.
+    void ReleaseFeature()
     {
-        Pass::Off();
-        ZoneScoped;
-        NVSDK_NGX_D3D12_Shutdown1(gpu.device);
+        if (dlss_feature)
+            NVSDK_NGX_D3D12_ReleaseFeature(dlss_feature);
+        dlss_feature = nullptr;
+        upscalingPreviousSetting = HLSL::Upscaling::none;
+    }
+
+    // Undoes CreateDLSS. Not in Off: NGX outlives the pass when the views are rebuilt, starting it takes seconds.
+    void DestroyDLSS()
+    {
+        ReleaseFeature();
+        if (initialized)
+            NVSDK_NGX_D3D12_Shutdown1(gpu.device);
+        initialized = false;
     }
 
     void ApplyPresetHint(View* view)
@@ -3324,7 +3442,7 @@ public:
         }
     }
 
-    void CreateDLSS(View* view, uint2 displayResolution, uint2& renderResolution)
+    void CreateDLSS(uint2 displayResolution)
     {
         if (initialized)
             return;
@@ -3333,9 +3451,7 @@ public:
         perf_quality = renderSettings.dlssQuality;
         dlssdAvailable = false;
 
-        // Not initialized -> renderResolution stays the display one: the albedo fallback renders at
-        // full resolution (no upscaler to bring a lower one back up). Without RT the fallback is
-        // certain, so DLSS isn't even created.
+        // Without RT the albedo fallback is certain, so DLSS isn't even created.
         if (gpu.forceNoDLSS || !gpu.isNvidia || !gpu.features.raytracing)
         {
             IOs::Log("DLSS {}: albedo-only fallback at display resolution",
@@ -3416,8 +3532,7 @@ public:
         if (NVSDK_NGX_FAILED(result)) 
             return;
 
-        renderResolution.x = renderWidth;
-        renderResolution.y = renderHeight;
+        inputResolution = uint2(renderWidth, renderHeight);
 
         initialized = true;
         created = false;
@@ -3641,18 +3756,20 @@ public:
     ProfileReadback profileReadback;
     GPUDebugInit gpuDebugInit;
     StructuredCommandBufferUpdate structuredCommandBufferUpdate;
-    HZB hzb;
+    HZB hzb{ "depthDownSample" };
     Skinning skinning;
     Particles particles;
     Spawning spawning;
     TerrainErosion terrain;
-    Culling culling;
-    ZPrepass zPrepass;
+    Culling culling{ false };
     AccelerationStructure accelerationStructure;
     EmissiveTriangles emissiveTriangles;
     SkyAtmosphere skyAtmosphere;
     AtmosphericScattering atmospehricScattering;
     GBuffers gBuffers;
+    HZB hzbLate{ "depthDownSampleLate" };
+    Culling cullingLate{ true };
+    GBuffersLate gBuffersLate{ gBuffers };
     LightingProbes lightingProbes;
     Lighting lighting;
     LightingFallback lightingFallback; // replaces the RT passes when albedoFallback
@@ -3680,12 +3797,15 @@ public:
     {
         ZoneScoped;
 
-        dlss.CreateDLSS(this, _displayResolution, _renderResolution);
+        dlss.CreateDLSS(_displayResolution);
         // RT lighting is only usable denoised by DLSS-RR / DLSS: without either, albedo only. Decided
         // here, before any pass is created: the RT passes are then neither created nor scheduled.
-        albedoFallback = !gpu.features.raytracing || !dlss.initialized;
-        if (albedoFallback)
-            gpu.features.raytracing = gpu.features.raytracingTier12 = false; // RT unused: no BLAS builds, no RT state objects
+        if (!dlss.initialized)
+            gpu.features.raytracing = gpu.features.raytracingTier12 = false; // RT never used: no BLAS builds, no RT state objects
+        albedoFallback = !gpu.features.raytracing || gpu.SavesBattery();
+        if (!albedoFallback)
+            _renderResolution = dlss.inputResolution; // the fallback has no upscaler: display resolution
+        IOs::Log("Main view: {}", albedoFallback ? (gpu.features.raytracing ? "albedo only, on battery" : "albedo only") : "raytraced");
 
         View::On(_displayResolution, _renderResolution);
 
@@ -3703,15 +3823,17 @@ public:
         particles.On(this, gpu.graphicQueue, "particles", &assetLibrary.commandBuffer, nullptr);
         spawning.On(this, gpu.graphicQueue, "spawning", &assetLibrary.commandBuffer, nullptr);
         culling.On(this, gpu.graphicQueue, "culling", &spawning.commandBuffer , &hzb.commandBuffer);
-        zPrepass.On(this, gpu.graphicQueue, "zPrepass", &culling.commandBuffer, nullptr);
-        gBuffers.On(this, gpu.graphicQueue, "gBuffers", &zPrepass.commandBuffer, nullptr);
+        gBuffers.On(this, gpu.graphicQueue, "gBuffers", &culling.commandBuffer, nullptr);
+        hzbLate.On(this, gpu.graphicQueue, "hzbLate", &gBuffers.commandBuffer, nullptr);
+        cullingLate.On(this, gpu.graphicQueue, "cullingLate", &hzbLate.commandBuffer, nullptr);
+        gBuffersLate.On(this, gpu.graphicQueue, "gBuffersLate", &cullingLate.commandBuffer, nullptr);
         if (albedoFallback)
         {
             // Graphics queue only. Not even skyAtmosphere (compute, nothing reads it here): the CPU's
             // end-of-frame wait (Renderer::WaitFrame) is on the last GRAPHICS list, so a compute pass no
             // graphics pass waits on can still run when its allocator is Reset two frames later -> hang.
             // graphics queue only: gBuffers -> lightingFallback -> forward -> gpuDebug -> postProcess -> present
-            lightingFallback.On(this, gpu.graphicQueue, "lightingFallback", &gBuffers.commandBuffer, nullptr);
+            lightingFallback.On(this, gpu.graphicQueue, "lightingFallback", &gBuffersLate.commandBuffer, nullptr);
             forward.On(this, gpu.graphicQueue, "forward", &lightingFallback.commandBuffer, nullptr);
 #ifndef SEED_DEPLOY
             gpuDebug.On(this, gpu.graphicQueue, "gpuDebug", &forward.commandBuffer, nullptr);
@@ -3726,9 +3848,9 @@ public:
             // lightingProbes ahead of atmospehricScattering on the compute queue: graphics lighting waits on
             // lightingProbes, and the froxel fog is only read from forward/postProcessHalfRes onward, so it
             // runs alongside lighting instead of delaying it.
-            lightingProbes.On(this, gpu.computeQueue, "lightingProbes", &gBuffers.commandBuffer, &accelerationStructure.commandBuffer);
+            lightingProbes.On(this, gpu.computeQueue, "lightingProbes", &gBuffersLate.commandBuffer, &accelerationStructure.commandBuffer);
             atmospehricScattering.On(this, gpu.computeQueue, "atmospehricScattering", &accelerationStructure.commandBuffer, nullptr);
-            lighting.On(this, gpu.graphicQueue, "lighting", &gBuffers.commandBuffer, &lightingProbes.commandBuffer);
+            lighting.On(this, gpu.graphicQueue, "lighting", &gBuffersLate.commandBuffer, &lightingProbes.commandBuffer);
             forward.On(this, gpu.graphicQueue, "forward", &lighting.commandBuffer, &atmospehricScattering.commandBuffer);
             postProcessHalfRes.On(this, gpu.graphicQueue, "postProcessHalfRes", &forward.commandBuffer, nullptr);
 #ifndef SEED_DEPLOY
@@ -3753,13 +3875,15 @@ public:
 #endif
         structuredCommandBufferUpdate.Off();
         hzb.Off();
+        hzbLate.Off();
         skinning.Off();
         particles.Off();
         spawning.Off();
         terrain.Off();
         culling.Off();
-        zPrepass.Off();
+        cullingLate.Off();
         gBuffers.Off();
+        gBuffersLate.Off();
         if (albedoFallback)
         {
             lightingFallback.Off();
@@ -3804,13 +3928,15 @@ public:
         SUBTASKVIEWPASS(profileReadback);
         SUBTASKVIEWPASS(structuredCommandBufferUpdate);
         SUBTASKVIEWPASS(hzb);
+        SUBTASKVIEWPASS(hzbLate);
         SUBTASKVIEWPASS(skinning);
         SUBTASKVIEWPASS(particles);
         SUBTASKVIEWPASS(spawning);
         SUBTASKVIEWPASS(terrain);
         SUBTASKVIEWPASS(culling);
-        SUBTASKVIEWPASS(zPrepass);
+        SUBTASKVIEWPASS(cullingLate);
         SUBTASKVIEWPASS(gBuffers);
+        SUBTASKVIEWPASS(gBuffersLate);
         SUBTASKVIEWPASS(forward);
         SUBTASKVIEWPASS(postProcess);
         SUBTASKVIEWPASS(present);
@@ -3821,11 +3947,11 @@ public:
         // caught it as debug.hlsl reading a garbage descriptor heap index out of
         // editorContext.debugVerticesCountHeapIndex). The ordering between passes is the GPU's
         // (SubmissionList keeps the On() order), not Taskflow's.
-        std::vector<tf::Task> afterSetup = { skinningTask, terrainTask, cullingTask, zPrepassTask, gBuffersTask, forwardTask, postProcessTask };
+        std::vector<tf::Task> afterSetup = { skinningTask, terrainTask, cullingTask, gBuffersTask, cullingLateTask, gBuffersLateTask, forwardTask, postProcessTask };
         // passes using the blended render settings
         std::vector<tf::Task> afterRenderSettings = { postProcessTask };
         std::vector<tf::Task> beforePresent = { uploadAndSetup, profileReadbackTask, structuredCommandBufferUpdateTask, hzbTask, skinningTask, particlesTask,
-            spawningTask, terrainTask, cullingTask, zPrepassTask, gBuffersTask, forwardTask, postProcessTask };
+            spawningTask, terrainTask, cullingTask, gBuffersTask, hzbLateTask, cullingLateTask, gBuffersLateTask, forwardTask, postProcessTask };
 #ifndef SEED_DEPLOY
         {
             SUBTASKVIEWPASS(gpuDebugInit);
@@ -4583,6 +4709,7 @@ public:
                 this->viewContext.meshletsCulledArgs.Resize(totalMeshlets);
                 this->viewContext.meshletsCulledArgsSorted.Resize(totalMeshlets);
                 this->viewContext.meshletBuckets.Resize(totalMeshlets);
+                this->viewContext.occludedMeshlets.Resize(totalMeshlets);
                 // one entry per instance (CullingInstances writes every in-range instance, culled ones
                 // with 0 meshlets), so it scales with the instance count, not the meshlet count
                 this->viewContext.instanceMeshletRanges.Resize(this->viewWorld.instances.Size());
@@ -4712,6 +4839,7 @@ public:
         ZoneScoped;
         editorView.Off();
         mainView.Off();
+        mainView.dlss.DestroyDLSS();
     }
 
     // Called once per build of the frame graph, not per frame (see SysCommonIncludes.h): the caller clears
@@ -4733,7 +4861,7 @@ public:
         SUBTASKRENDERER(WaitFrame);
         SUBTASKRENDERER(PresentFrame);
 
-        SUBTASKRENDERER(ApplyPendingQualityChange);
+        SUBTASKRENDERER(ApplyPendingViewChange);
         tf::Task streamAssets = flow.emplace([]() { assetLibrary.StreamAssets(); }).name("StreamAssets");
 
         BeginFrame.precede(mainViewTask, editorViewTask);
@@ -4746,7 +4874,7 @@ public:
         world.ScheduleAfterRender(flow, ExecuteFrame);
         Cleanup.precede(WaitFrame);
         WaitFrame.precede(PresentFrame);
-        PresentFrame.precede(ApplyPendingQualityChange);
+        PresentFrame.precede(ApplyPendingViewChange);
     }
 
     void BeginFrame()
@@ -4830,25 +4958,25 @@ public:
         }
     }
 
-    void ApplyPendingQualityChange()
+    // The DLSS quality was edited, or the power cable came or went: the views are rebuilt. Without
+    // DLSS neither changes anything.
+    void ApplyPendingViewChange()
     {
         DLSS& dlss = mainView.dlss;
-        if (!dlss.initialized || renderSettings.dlssQuality == dlss.perf_quality)
+        if (!dlss.initialized || (renderSettings.dlssQuality == dlss.perf_quality && gpu.SavesBattery() == mainView.albedoFallback))
             return;
 
         Flush();
 
-        if (dlss.dlss_feature)
-        {
-            NVSDK_NGX_D3D12_ReleaseFeature(dlss.dlss_feature);
-            dlss.dlss_feature = nullptr;
-        }
+        if (renderSettings.dlssQuality == dlss.perf_quality)
+            dlss.ReleaseFeature();
+        else
+            dlss.DestroyDLSS();       // CreateDLSS (mainView.On below) starts NGX with the new quality
 
         uint2 disp = mainView.displayResolution;
 
         editorView.Off();
         mainView.Off();
-        dlss.initialized = false;     // CreateDLSS (mainView.On below) picks up renderSettings.dlssQuality
 
         Resource::ReleaseResources(true);
         gpu.uploadBufferPool.Recycle(gpu.frameNumber);

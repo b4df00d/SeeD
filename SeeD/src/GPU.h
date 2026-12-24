@@ -508,6 +508,9 @@ struct CommandBuffer
     void WaitFor(CommandBuffer& dependency);
     // Submit and signal passEnd.
     void Execute(const char* name);
+    // The same for several, of one queue, in one call: the GPU idles tens of us between two calls.
+    static constexpr uint maxBatch = 64;
+    static void Execute(CommandBuffer** batch, uint count);
     // CPU-side wait until the last submission of this command buffer has completed.
     void WaitCPU(DWORD timeoutMs = INFINITE);
     // The last submission of this command buffer has completed (no wait).
@@ -880,6 +883,10 @@ public:
     // features.raytracing = the device can AND the renderer uses it: MainView::On clears it when the
     // albedo fallback is chosen (no DLSS), so no BLAS / RT pipeline is ever built for nothing.
     bool forceNoRaytracing = false;
+    // On battery the main view renders the albedo fallback, and goes back to RT once plugged in
+    // (Renderer::ApplyPendingViewChange). BLAS and RT pipelines are kept. -keepRT: RT on battery too.
+    bool keepRaytracing = false;
+    bool SavesBattery() const { return ios.onBattery && !keepRaytracing; }
     // -noDLSS on the command line: skip NGX init, as on a non-NVIDIA GPU (DLSS::CreateDLSS)
     bool forceNoDLSS = false;
     // compute passes on their own queue, overlapping graphics. Off: one queue, each pass timed alone
@@ -2301,18 +2308,21 @@ public:
         return gpuData.GetResource()->GetGPUVirtualAddress() + (index * sizeof(T));
     }
 
-    uint ReadBack(CommandBuffer& cb)
+    uint ReadBack(CommandBuffer& cb) { return ReadBack(cb, readbackgpuData); }
+
+    // Into a buffer of the caller's, for one read back several times per frame.
+    uint ReadBack(CommandBuffer& cb, Resource& target)
     {
         ZoneScoped;
         auto descsource = gpuData.GetResource()->GetDesc();
         uint readbackSize = (uint)descsource.Width;
-        if (readbackgpuData.GetResource() == nullptr || readbackgpuData.GetResource()->GetDesc().Width < readbackSize)
+        if (target.GetResource() == nullptr || target.GetResource()->GetDesc().Width < readbackSize)
         {
             // can�t use resource.allocation->GetSize().... it give the entire DMA page size ?
-            readbackgpuData.CreateReadBackBuffer(readbackSize);
+            target.CreateReadBackBuffer(readbackSize);
         }
         gpuData.Transition(cb, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        cb.cmd->CopyResource(readbackgpuData.GetResource(), gpuData.GetResource());
+        cb.cmd->CopyBufferRegion(target.GetResource(), 0, gpuData.GetResource(), 0, readbackSize);
         gpuData.Transition(cb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         return readbackSize / sizeof(T);
     }
@@ -2536,6 +2546,14 @@ public:
 
         std::lock_guard<std::mutex> lk(lock);
 
+        // no GPU buffer yet, or it was released (the views were rebuilt): every entry goes in, not only the dirty ones
+        if (this->GetResource().GetResource() == nullptr && !cpuData.empty())
+        {
+            this->CreateBuffer((uint)this->cpuData.size());
+            dirtyIndices.resize(cpuData.size());
+            std::iota(dirtyIndices.begin(), dirtyIndices.end(), 0u);
+        }
+
         if (dirtyIndices.empty())
             return;
 
@@ -2545,7 +2563,7 @@ public:
             return;
         }
 
-        if (this->GetResource().GetResource() != nullptr && this->GetResource().BufferSize() < this->cpuData.size() * sizeof(T))
+        if (this->GetResource().BufferSize() < this->cpuData.size() * sizeof(T))
         {
             ZoneScopedN("Creation");
             Resource previousGPUData = std::move(this->gpuData);
@@ -2555,11 +2573,6 @@ public:
             cb.cmd->CopyBufferRegion(this->gpuData.GetResource(), 0, previousGPUData.GetResource(), 0, size);
             this->gpuData.Transition(cb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         }
-        if (this->GetResource().GetResource() == nullptr)
-        {
-            this->CreateBuffer((uint)this->cpuData.size());
-        }
-
         {
             ZoneScopedN("Upload");
             // Dirty entries sorted (in place: the list is cleared right after), packed into one
@@ -2928,8 +2941,20 @@ void CommandBuffer::Execute(const char* name)
     ZoneScoped;
     if (open)
         IOs::Log("{} OPEN !!", name);
-    queue->ExecuteCommandLists(1, (ID3D12CommandList**)&cmd);
-    queue->Signal(passEnd.fence, ++passEnd.fenceValue);
+    CommandBuffer* batch = this;
+    Execute(&batch, 1);
+}
+
+void CommandBuffer::Execute(CommandBuffer** batch, uint count)
+{
+    ID3D12CommandList* lists[maxBatch];
+    seedAssert(count > 0 && count <= maxBatch);
+    for (uint i = 0; i < count; i++)
+        lists[i] = batch[i]->cmd;
+    ID3D12CommandQueue* queue = batch[0]->queue;
+    queue->ExecuteCommandLists(count, lists);
+    for (uint i = 0; i < count; i++)
+        queue->Signal(batch[i]->passEnd.fence, ++batch[i]->passEnd.fenceValue);
 }
 
 void CommandBuffer::WaitCPU(DWORD timeoutMs)
@@ -3002,8 +3027,8 @@ inline uint32_t OctEncode32(float x, float y, float z)
 struct Meshlet : HLSL::Meshlet
 {
 };
-// must match the HLSL StructuredBuffer<HLSL::Meshlet> stride (4 uints + boundingSphere + cone)
-static_assert(sizeof(HLSL::Meshlet) == 48, "HLSL::Meshlet layout differs between C++ and HLSL");
+// must match the HLSL StructuredBuffer<HLSL::Meshlet> stride (4 uints + boundingSphere + boxExtent + cone)
+static_assert(sizeof(HLSL::Meshlet) == 64, "HLSL::Meshlet layout differs between C++ and HLSL");
 // same for StructuredBuffer<HLSL::Mesh>: 2 float4 + 4 uints + 4 LODs (16 B each) + rtHighLod/pads + 2 BLAS addresses
 static_assert(sizeof(HLSL::Mesh) == 144, "HLSL::Mesh layout differs between C++ and HLSL");
 static_assert(sizeof(HLSL::Instance) == 160, "HLSL::Instance layout differs between C++ and HLSL");
@@ -3176,6 +3201,49 @@ inline void PackMeshVertices(const std::vector<Vertex>& source, MeshData& meshDa
         d.normalOct = OctEncode32(s.nx, s.ny, s.nz);
         d.tangentOct = OctEncode32(s.tx, s.ty, s.tz);
     }
+}
+
+// Bounding box and sphere of every meshlet, from the packed vertices: exactly the positions the GPU
+// decodes (common.hlsl DecodeMeshVertexPosition).
+inline void ComputeMeshletBounds(MeshData& mesh)
+{
+    ZoneScoped;
+    float origin[3], size[3];
+    store(float3(mesh.aabbMin.xyz), origin);
+    store(float3(mesh.aabbExtent.xyz), size);
+    auto position = [&](uint vertex, float* p)
+    {
+        const VertexPacked& v = mesh.vertices[vertex];
+        int16_t q[3] = { (int16_t)(v.packedPos0 & 0xffff), (int16_t)(v.packedPos0 >> 16), (int16_t)(v.packedPos1 & 0xffff) };
+        for (uint a = 0; a < 3; a++)
+            p[a] = origin[a] + (std::max(q[a] / 32767.0f, -1.0f) * 0.5f + 0.5f) * size[a];
+    };
+    for (MeshData::LOD& lod : mesh.LODs)
+        for (Meshlet& meshlet : lod.meshlets)
+        {
+            const unsigned int* vertices = &lod.meshlet_vertices[meshlet.vertexOffset];
+            float low[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, high[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX }, p[3];
+            for (uint i = 0; i < meshlet.vertexCount; i++)
+            {
+                position(vertices[i], p);
+                for (uint a = 0; a < 3; a++)
+                {
+                    low[a] = std::min(low[a], p[a]);
+                    high[a] = std::max(high[a], p[a]);
+                }
+            }
+            float center[3], squaredRadius = 0.0f;
+            for (uint a = 0; a < 3; a++)
+                center[a] = (low[a] + high[a]) * 0.5f;
+            for (uint i = 0; i < meshlet.vertexCount; i++)
+            {
+                position(vertices[i], p);
+                float x = p[0] - center[0], y = p[1] - center[1], z = p[2] - center[2];
+                squaredRadius = std::max(squaredRadius, x * x + y * y + z * z);
+            }
+            meshlet.boundingSphere = float4(center[0], center[1], center[2], sqrtf(squaredRadius));
+            meshlet.boxExtent = float4((high[0] - low[0]) * 0.5f, (high[1] - low[1]) * 0.5f, (high[2] - low[2]) * 0.5f, 0.0f);
+        }
 }
 
 struct MeshStorage

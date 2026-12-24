@@ -933,7 +933,8 @@ public:
 	}
 
     static const uint32_t MeshFileMagic = 0x4853454D;   // 'MESH'
-    static const uint32_t MeshFileVersion = 3;          // 2 : AABB + GPU-packed vertices, 3 : meshlet normal cone
+    static const uint32_t MeshFileVersion = 4;          // 2 : AABB + GPU-packed vertices, 3 : meshlet normal cone, 4 : meshlet box
+    struct MeshletV3 { uint vertexOffset, triangleOffset, vertexCount, triangleCount; float4 boundingSphere, cone; };
 
     static MeshData Read(String path)
     {
@@ -946,7 +947,7 @@ public:
             uint32_t magic = 0, version = 0;
             fin.read((char*)&magic, sizeof(magic));
             fin.read((char*)&version, sizeof(version));
-            if (magic != MeshFileMagic || version != MeshFileVersion)
+            if (magic != MeshFileMagic || (version != MeshFileVersion && version != 3))
             {
                 IOs::Log("{} was written by another version of the mesh format (magic {:#x}, version {}, expected {}) : delete the project cache folder and re-import", path.c_str(), magic, version, MeshFileVersion);
                 return mesh;
@@ -963,12 +964,22 @@ public:
             for (uint i = 0; i < mesh.LODs.size(); i++)
             {
                 auto& lod = mesh.LODs[i];
-                READ_VECTOR(lod.meshlets);
+                if (version == 3)
+                {
+                    std::vector<MeshletV3> old;
+                    READ_VECTOR(old);
+                    for (const MeshletV3& m : old)
+                        lod.meshlets.push_back({ { m.vertexOffset, m.triangleOffset, m.vertexCount, m.triangleCount, m.boundingSphere, float4(0.0f), m.cone } });
+                }
+                else
+                    READ_VECTOR(lod.meshlets);
                 READ_VECTOR(lod.meshlet_triangles);
                 READ_VECTOR(lod.meshlet_vertices);
                 READ_VECTOR(lod.indices);
             }
             fin.close();
+            if (version == 3)
+                ComputeMeshletBounds(mesh);
         }
 
         return mesh;
@@ -1158,7 +1169,6 @@ public:
                 meshlets[i].triangleOffset = m.triangle_offset;
                 meshlets[i].vertexCount = m.vertex_count;
                 meshlets[i].vertexOffset = m.vertex_offset;
-                meshlets[i].boundingSphere = float4(bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius);
                 meshlets[i].cone = float4(bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff);
             }
 
@@ -1184,6 +1194,7 @@ public:
             }
         }
 
+        ComputeMeshletBounds(optimizedMesh);
         return optimizedMesh;
 
     }
@@ -2834,7 +2845,7 @@ public :
     // so the picker can never offer a variation the compiler wouldn't find.
     struct Variation
     {
-        String stage;               // gBuffer / zPrepass / forward / debug / compute / raytracing
+        String stage;               // gBuffer / forward / debug / compute / raytracing
         String name;                // the PublicName
         String file;                // the .hlsl it was declared in (may be an #include of the picked one)
         std::vector<String> tokens; // the whole line, padded so the optional tokens need no bounds check
@@ -2856,7 +2867,6 @@ public :
     static constexpr Stage stages[] =
     {
         { "gBuffer",    Shader::Type::Mesh,       "ms_6_9",  "ps_6_9", false, true  },
-        { "zPrepass",   Shader::Type::Mesh,       "ms_6_9",  nullptr,  false, false },
         { "forward",    Shader::Type::Mesh,       "ms_6_9",  "ps_6_9", false, false },
         { "debug",      Shader::Type::Graphic,    "vs_6_9",  "ps_6_9", true,  false },
         { "compute",    Shader::Type::Compute,    "cs_6_9",  nullptr,  false, false },

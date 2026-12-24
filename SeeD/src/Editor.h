@@ -1106,6 +1106,8 @@ public:
 
             ImGui::Checkbox("stopFrustumUpdate", &options.stopFrustumUpdate);
             ImGui::SetItemTooltip("Freeze the culling frustum to inspect culling from a fixed viewpoint.");
+            ImGui::Checkbox("occlusionCulling", &options.occlusionCulling);
+            ImGui::SetItemTooltip("Cull instances and clusters hidden behind the depth buffer.");
             ImGui::Checkbox("stopBufferUpload", &gpu.stopBufferUpload);
             ImGui::SetItemTooltip("Stop uploading buffers to the GPU (freeze scene data).");
             ImGui::Checkbox("shaderHotReload", &Shader::hotReload);
@@ -1184,7 +1186,7 @@ public:
             if (dlssActive)
             {
                 // Axis 2: quality. Shared by SR and RR; drives the internal render resolution, so a
-                // change triggers a deferred view rebuild (Renderer::ApplyPendingQualityChange).
+                // change triggers a deferred view rebuild (Renderer::ApplyPendingViewChange).
                 static const char* qualityNames[] = { "Ultra Performance", "Performance", "Balanced", "Quality", "Ultra Quality", "DLAA" };
                 static const NVSDK_NGX_PerfQuality_Value qualityValues[] = {
                     NVSDK_NGX_PerfQuality_Value_UltraPerformance,

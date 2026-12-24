@@ -79,11 +79,10 @@ order -- WITHOUT locking a dedicated thread just to do the submission.
 
 ## [O] 10. DLSS parameters UI: model, quality.
 Changing quality is craching
-- UI done (Editor.h), quality change is deferred to Renderer::ApplyPendingQualityChange
+- UI done (Editor.h), quality change is deferred to Renderer::ApplyPendingViewChange
   (Flush, release the NGX feature, views Off/On).
-- still broken: after a quality change all assets are unloaded and stay unloaded
-  (likely lead: ApplyPendingQualityChange calls Resource::ReleaseResources(true), which frees
-  everything, asset GPU resources included, and nothing triggers a reload).
+- fixed: the scene vanished after a quality change. The assets were still loaded; the rebuilt
+  views only uploaded the dirty instances into their new buffer (DirtyTrackingStructuredBuffer::Upload).
 - no check on the creation of the reservoir buffers (giReservoir CreateBuffer in
   Renderer.h, resolution.x * resolution.y entries): crashes on Ultra Quality, maybe the
   buffer is too big ?
@@ -116,7 +115,7 @@ data in the froxels (via simple spheres at first)
 ## [X] 16. All task scheduling allocates a lot.
 See to recreate the scheduling only when not the same as the previous frame.
 - Engine::BuildSchedule builds the frame graph once and RUN() re-runs it; it is rebuilt only
-  when Engine::ScheduleKey (the ECS system count) changes
+  when Engine::ScheduleKey (the ECS system count, the albedo fallback) changes
 - no more subflows (Taskflow clears and re-emplaces them every run): world, renderer and each
   view are persistent tf::Taskflow modules (composed_of), Schedule functions take a FlowBuilder&
 - per-frame work that lived in Schedule bodies is now a task (World::FrameStart,

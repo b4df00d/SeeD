@@ -1,0 +1,17 @@
+SEEDPROJ 1
+[settings]
+sourceDir Source
+cacheDir Cache
+startupScene 
+windowWidth 1920
+windowHeight 1080
+vsync 0
+fullscreen 0
+asyncCompute 0
+upscalingTechnique 3
+dlssQuality 1
+lodDistanceMultiplier 0.05
+distanceCullingValue 16
+distanceCullingValueRT 6
+shaderStatsCsv 0
+playerSystem 0

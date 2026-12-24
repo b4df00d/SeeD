@@ -738,95 +738,113 @@ float3 BoxCubeMapLookup(float3 rayOrigin, float3 unitRayDir, float3 boxCenter, f
 
 }
 
-//https://gist.github.com/JarkkoPFC/1186bc8a861dae3c8339b0cda4e6cdb3
-float4 sphere_screen_extents(in const float3 pos_, in const float rad_, in const float4x4 v2p_)
+// ---- culling volumes ----------------------------------------------------------------------------
+// An oriented box: axis aligned in object space, placed by the instance matrices.
+struct CullingBox
 {
-  // calculate horizontal extents
-    //assert(v2p_.z.w == 1 && v2p_.w.w == 0);
-    float4 res;
-    float rad2 = rad_ * rad_, d = pos_.z * rad_;
-    float hv = sqrt(pos_.x * pos_.x + pos_.z * pos_.z - rad2);
-    float ha = pos_.x * hv, hb = pos_.x * rad_, hc = pos_.z * hv;
-    res.x = (ha - d) * v2p_[0][0] / (hc + hb); // left
-    res.z = (ha + d) * v2p_[0][0] / (hc - hb); // right
+    float4x4 world;
+    float4x4 previousWorld;
+    float3 center;
+    float3 extent; // half size
+};
 
-  // calculate vertical extents
-    float vv = sqrt(pos_.y * pos_.y + pos_.z * pos_.z - rad2);
-    float va = pos_.y * vv, vb = pos_.y * rad_, vc = pos_.z * vv;
-    res.y = (va - d) * v2p_[1][1] / (vc + vb); // bottom
-    res.w = (va + d) * v2p_[1][1] / (vc - vb); // top
-    return res;
+CullingBox GetCullingBox(HLSL::Instance instance, float3 center, float3 extent)
+{
+    CullingBox box;
+    box.world = instance.unpack(instance.current);
+    box.previousWorld = instance.unpack(instance.previous);
+    box.center = center;
+    box.extent = extent;
+    if (instance.boundingSphereOverride.w > 0) // already in world space
+    {
+        box.world = float4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+        box.previousWorld = box.world;
+        box.center = instance.boundingSphereOverride.xyz;
+        box.extent = instance.boundingSphereOverride.www;
+    }
+    return box;
 }
 
-float4 ScreenSpaceBB(in HLSL::Camera camera, float4 boundingSphere)
+bool FrustumCulling(HLSL::Camera camera, CullingBox box)
 {
-    //boundingSphere = float4(mul(camera.view, float4(boundingSphere.xyz, 1)).xyz, boundingSphere.w);
-    return sphere_screen_extents(boundingSphere.xyz, boundingSphere.w, camera.proj);
-}
-
-bool FrustumCulling(in HLSL::Camera camera, float4 boundingSphere)
-{
+    float3 center = mul(box.world, float4(box.center, 1)).xyz;
     bool culled = false;
     [unroll]
     for (uint i = 0; i < 6; ++i)
     {
-        float distance = dot(camera.planes[i].xyz, boundingSphere.xyz) + camera.planes[i].w;
-        culled |= distance < -boundingSphere.w;
+        float radius = dot(abs(mul(camera.planes[i].xyz, (float3x3)box.world)), box.extent);
+        culled |= dot(camera.planes[i].xyz, center) + camera.planes[i].w < -radius;
     }
-    culled &= distance(camera.worldPos.xyz, boundingSphere.xyz) > boundingSphere.w;
     return culled;
 }
 
-//https://youtu.be/EtX7WnFhxtQ?si=eUxHtsi2rsHYCWWC&t=1491  Erik Jansson - GPU driven Rendering with Mesh Shaders in Alan Wake 2
-// il y a 4 sample plutot que 1 sample du mip du dessus car les 4 corners peuvent etre a cheval entre 2 pixel du sample du dessus
-bool OcclusionCulling(in HLSL::Camera camera, float4 boundingSphere)
+// True when nothing of the box can reach a pixel: every pixel centre its screen rectangle covers holds
+// a closer surface in the HZB, or it covers none. clipFromObject and jitter (NDC) are those the HZB's
+// depth was rendered with. Each HZB texel is the farthest depth of its 2^mip square of pixels
+// (FidelityFX SPD, min filter), so the pixel rectangle maps to a mip by shifting.
+#define HZB_FOOTPRINT 4 // texels read per axis at most: more is tighter, as it uses a finer mip
+bool OcclusionCulling(float4x4 clipFromObject, float2 jitter, float3 center, float3 extent)
 {
-    if (distance(boundingSphere.xyz, camera.worldPos.xyz) < boundingSphere.w) return false; // BS intersecting the camera pos
-    
-    float4 viewSphere = float4(mul(camera.view, float4(boundingSphere.xyz, 1)).xyz, boundingSphere.w); // assume view matrix is not scaled
+    if (!viewContext.occlusionCulling)
+        return false;
 
-    // The screen-space silhouette (sphere_screen_extents) takes sqrt(x*x + z*z - r*r)
-    // and sqrt(y*y + z*z - r*r). These go negative -> NaN when the sphere is closer in
-    // depth than its own radius (camera near it, possibly off to the side), producing a
-    // garbage screen AABB and false culls. Require z > r so both terms stay positive.
-    if (viewSphere.z <= boundingSphere.w) return false; // too close to project reliably; keep it
+    float4 clipCenter = mul(clipFromObject, float4(center, 1));
+    float4 clipX = mul(clipFromObject, float4(extent.x, 0, 0, 0));
+    float4 clipY = mul(clipFromObject, float4(0, extent.y, 0, 0));
+    float4 clipZ = mul(clipFromObject, float4(0, 0, extent.z, 0));
 
-    if (boundingSphere.w / saturate(viewSphere.z) < 0.0025f) return true; // BS too small
-    
-    float3 sphereClosestPointToCamera = viewSphere.xyz - normalize(viewSphere.xyz) * boundingSphere.w;
-    float4 clipSphere = mul(camera.proj, float4(sphereClosestPointToCamera.xyz, 1));
-    float fBoundSphereDepth = saturate(clipSphere.z / clipSphere.w + (HLSL::reverseZ ? 0.00005 : - 0.001));
-    
-    float3 vHZB = float3(viewContext.renderResolution.x, viewContext.renderResolution.y, viewContext.HZBMipCount);
-    Texture2D<float> tHZB = ResourceDescriptorHeap[viewContext.HZB];
-    float4 vLBRT = ScreenSpaceBB(camera, viewSphere);
-    
-    float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);
-    float4 vUV = saturate(vLBRT.xwzy * vToUV + 0.5f);
-    float4 vAABB = vUV * vHZB.xyxy;
-    float2 vExtents = vAABB.zw - vAABB.xy;
-    
-    float fMipLevel = ceil(log2(max(vExtents.x, vExtents.y)));
-    fMipLevel = clamp(fMipLevel, 0.0f, vHZB.z - 1.0f);
-    
-    // HZB is a conservative min/max reduction; it must be point-sampled. A bilinear
-    // sampler averages neighbouring texels and reports a surface closer than the true
-    // farthest occluder near depth discontinuities, which falsely culls instances.
-    float4 vOcclusionDepth = float4(tHZB.SampleLevel(samplerPointClamp, vUV.xy, fMipLevel),
-                                    tHZB.SampleLevel(samplerPointClamp, vUV.zy, fMipLevel),
-                                    tHZB.SampleLevel(samplerPointClamp, vUV.zw, fMipLevel),
-                                    tHZB.SampleLevel(samplerPointClamp, vUV.xw, fMipLevel));
-    
-    float fMaxOcclusionDepth = max(max(max(vOcclusionDepth.x, vOcclusionDepth.y), vOcclusionDepth.z), vOcclusionDepth.w);
-    bool bCulled = fMaxOcclusionDepth < fBoundSphereDepth;
-    
-    if(HLSL::reverseZ)
+    float2 ndcMin = 1e30f;
+    float2 ndcMax = -1e30f;
+    float nearest = 0; // reverse Z
+    [unroll]
+    for (uint i = 0; i < 8; i++)
     {
-        float fMinOcclusionDepth = min(min(min(vOcclusionDepth.x, vOcclusionDepth.y), vOcclusionDepth.z), vOcclusionDepth.w);
-        bCulled = fMinOcclusionDepth > fBoundSphereDepth;
+        float4 corner = clipCenter + ((i & 1) ? clipX : -clipX) + ((i & 2) ? clipY : -clipY) + ((i & 4) ? clipZ : -clipZ);
+        if (corner.w <= 0 || corner.z >= corner.w)
+            return false; // crosses the near plane
+        float3 ndc = corner.xyz / corner.w;
+        ndcMin = min(ndcMin, ndc.xy);
+        ndcMax = max(ndcMax, ndc.xy);
+        nearest = max(nearest, ndc.z);
     }
-    
-    return bCulled;
+
+    float2 resolution = viewContext.renderResolution.xy;
+    float2 pixelMin = (float2(ndcMin.x, -ndcMax.y) + float2(jitter.x, -jitter.y)) * 0.5f * resolution + 0.5f * resolution;
+    float2 pixelMax = (float2(ndcMax.x, -ndcMin.y) + float2(jitter.x, -jitter.y)) * 0.5f * resolution + 0.5f * resolution;
+    // pixels whose centre is inside; the margin covers the rasterizer snapping vertices to 1/256 pixel
+    const float margin = 1.0f / 64.0f;
+    int2 first = (int2)max(ceil(pixelMin - 0.5f - margin), 0.0f);
+    int2 last = (int2)min(floor(pixelMax - 0.5f + margin), resolution - 1.0f);
+    if (any(last < first))
+        return true;
+
+    // the finest mip where the rectangle spans at most HZB_FOOTPRINT texels
+    uint size = max(last.x - first.x, last.y - first.y);
+    uint mip = size < HZB_FOOTPRINT ? 0 : firstbithigh(size / HZB_FOOTPRINT) + 1;
+    if (any((last >> mip) - (first >> mip) >= HZB_FOOTPRINT))
+        mip++;
+    if (mip >= viewContext.HZBMipCount)
+        return false;
+
+    // Coplanar surfaces must not hide each other through rounding: a relative margin, because in
+    // reverse Z an absolute one grows without bound with the distance.
+    float threshold = nearest * 1.0001f;
+    Texture2D<float> hzb = ResourceDescriptorHeap[viewContext.HZB];
+    // Mips round their size down, SPD drops the partial last texel: Load returns 0 there, the far plane
+    for (int y = first.y >> mip; y <= last.y >> mip; y++)
+        for (int x = first.x >> mip; x <= last.x >> mip; x++)
+            if (hzb.Load(int3(x, y, mip)) <= threshold)
+                return false;
+    return true;
+}
+
+// The first phase tests last frame's volumes against last frame's depth: it only has to guess what is
+// visible. The second tests this frame's against the depth the first one drew, and is exact.
+bool OcclusionCulling(HLSL::Camera camera, CullingBox box)
+{
+    if (viewContext.cullingLate)
+        return OcclusionCulling(mul(camera.viewProj, box.world), viewContext.jitter.xy, box.center, box.extent);
+    return OcclusionCulling(mul(camera.previousViewProj, box.previousWorld), viewContext.jitter.zw, box.center, box.extent);
 }
 
 

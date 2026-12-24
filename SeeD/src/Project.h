@@ -17,7 +17,7 @@ public:
     bool vsync = false;
     bool fullscreen = false;
     bool asyncCompute = true;
-    bool frontToBackSort = true;
+    bool frontToBackSort = false;
     float sortMaxDistance = 512.0f;
     float lodDistanceMultiplier = 0.05f;
     float distanceCullingValue = 6.0f;

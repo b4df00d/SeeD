@@ -3,6 +3,7 @@
 // In-game track editor (a GameWindow, UI.h), opened by the game menu's Track setup button: the Track
 // Editor's 2D canvas (TrackCanvas, Track.h) with icon tools, the settings a player changes most, and
 // a Save / Load view of <project>\Tracks where every track is drawn as the canvas draws it.
+// The gym's style is a setting of the world: it is saved in the .seed, not in the .track.
 // Edits the selected track, else the first one in the world. Esc ends a drawing, then closes the
 // Save / Load view, then the window.
 namespace RCBuggy
@@ -122,7 +123,8 @@ private:
         Edit, Draw, Jumps, Walls, Ruler, NewDrawing, Centre, Undo, Save, Load,
         Batten, Rope, None, Stripes, Discs,
         Carpet, AstroTurf, Clay, Dirt, Dusty,
-        Tabletop, Kicker, Double, Bump, Whoops, Steps, Delete
+        Tabletop, Kicker, Double, Bump, Whoops, Steps, Delete,
+        SchoolHall, TimberHall, Arena
     };
     static constexpr float pi = 3.14159265f;
 
@@ -324,6 +326,29 @@ private:
             dl->AddRectFilled(P(-0.35f, -1.05f), P(0.35f, -0.75f), col);
             dl->AddQuadFilled(P(-0.75f, -0.55f), P(0.75f, -0.55f), P(0.6f, 1.05f), P(-0.6f, 1.05f), col);
             break;
+        case Icon::SchoolHall:
+            // a flat roof over a row of high windows
+            dl->AddRect(P(-1.2f, -0.8f), P(1.2f, 0.9f), col, 0.0f, 0, 2.0f);
+            for (int i = 0; i < 3; i++)
+                dl->AddRectFilled(P(-0.9f + i * 0.65f, -0.5f), P(-0.4f + i * 0.65f, -0.1f), col);
+            break;
+        case Icon::TimberHall:
+            // two nested arches on posts
+            for (float s : { 1.0f, 0.62f })
+            {
+                dl->PathLineTo(P(-1.2f * s, 0.9f));
+                for (int i = 0; i <= 16; i++)
+                    dl->PathLineTo(P(-1.2f * s * cosf(pi * i / 16), 0.9f - s * (0.9f + 0.9f * sinf(pi * i / 16))));
+                dl->PathLineTo(P(1.2f * s, 0.9f));
+                dl->PathStroke(col, ImDrawFlags_None, 2.0f);
+            }
+            break;
+        case Icon::Arena:
+            // a flat roof over a stand
+            dl->AddRect(P(-1.2f, -0.8f), P(1.2f, 0.9f), col, 0.0f, 0, 2.0f);
+            for (int i = 0; i < 3; i++)
+                dl->AddRectFilled(P(-0.1f + i * 0.43f, 0.55f - i * 0.35f), P(0.33f + i * 0.43f, 0.9f), col);
+            break;
         }
     }
 
@@ -448,6 +473,17 @@ private:
             ImGui::PopID();
         }
         ImGui::PopID();
+
+        World::Entity gym = world.First(Components::Gym::mask | Components::Transform::mask);
+        if (!gym.IsValid())
+            return;
+        static const char* halls[] = { "School hall: painted blocks, sports floor", "Timber hall: brick walls under wooden arches",
+                                       "Modern arena: wood slats, blue floor and a stand" };
+        static const Icon hallIcons[] = { Icon::SchoolHall, Icon::TimberHall, Icon::Arena };
+        const uint style = gym.Get<Components::Gym>().style;
+        const uint picked = Choice("Gym", style, hallIcons, halls, TrackGen::gymStyleCount);
+        if (picked != style)
+            SetGymStyle(gym, picked);
     }
 
     static void SliderCount(const char* label, uint* value, int min, int max, const char* tooltip)

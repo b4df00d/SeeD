@@ -149,6 +149,9 @@
     <ClInclude Include="src\RCBuggyKinematics.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\CullingBench.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\Calibration.h">
       <Filter>Third Files</Filter>
     </ClInclude>

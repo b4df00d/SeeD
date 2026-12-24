@@ -1418,9 +1418,12 @@ static void MakeGymMaterials(World::Entity gymEnt)
     g.materialStyle = style;
 }
 
-// The windows and equipment each style usually has. The hall's size stays.
-static void SetGymStyle(Components::Gym& g, uint style)
+// The windows and equipment each style usually has. The free floor stays where it is: the hall gets
+// wider on the stand's side when there is one, and narrower when it goes.
+static void SetGymStyle(World::Entity gymEnt, uint style)
 {
+    auto& g = gymEnt.Get<Components::Gym>();
+    const uint rows = g.standRows;
     g.style = style;
     g.windowBottom = style == TrackGen::gymSchool ? 4.6f : 3.6f;
     g.windowTop = style == TrackGen::gymTimber ? 5.7f : 6.0f;
@@ -1430,6 +1433,14 @@ static void SetGymStyle(Components::Gym& g, uint style)
     g.ropes = style == TrackGen::gymTimber;
     g.scoreboard = style != TrackGen::gymTimber;
     g.standRows = style == TrackGen::gymArena ? 3 : 0;
+    if (g.standRows == rows)
+        return;
+    const float added = ((float)g.standRows - (float)rows) * TrackGen::standRowDepth;
+    g.width += added;
+    auto& tr = gymEnt.Get<Components::Transform>();
+    tr.position = float3(mul(float4(0.0f, 0.0f, -0.5f * added, 1.0f), ComputeWorldMatrix(gymEnt)).xyz);
+    tr.version++;
+    gymEnt.Get<Components::State>().flags |= Components::State::Flags::instanceDirty;
 }
 
 // A new gym. The builder makes its materials.
@@ -1442,8 +1453,7 @@ static World::Entity MakeGym(uint style)
     tr.rotation = quaternion::identity();
     tr.scale = float3(1.0f, 1.0f, 1.0f);
     tr.version = 0;
-    auto& g = ent.Get<Components::Gym>();
-    g = Components::Gym{};
-    SetGymStyle(g, style);
+    ent.Get<Components::Gym>() = Components::Gym{};
+    SetGymStyle(ent, style);
     return ent;
 }

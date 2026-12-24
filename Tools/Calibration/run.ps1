@@ -37,7 +37,7 @@ if (-not $SkipCapture) {
     }
 
     Write-Host "capturing $projectPath" -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $exe -ArgumentList "`"$projectPath`"" `
+    $proc = Start-Process -FilePath $exe -ArgumentList "`"$projectPath`" -keepRT" `
         -WorkingDirectory $workingDir -PassThru
     if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
         $proc.Kill()

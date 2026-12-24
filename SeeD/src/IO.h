@@ -199,6 +199,8 @@ public:
     Controller controller{};
     Joystick joystick;                                  // the one being read, when it is not an XInput pad
     std::vector<ControllerDevice> controllerDevices;    // what the last scan found, XInput pads first
+    bool onBattery = false;                             // kept by WM_POWERBROADCAST
+
     std::atomic<bool> controllerRescan = true;          // set by WM_DEVICECHANGE, and on a read failure
 	std::atomic<DWORD> controllerRescanAt = 0;          // lets a burst of device changes settle into one scan
 
@@ -354,6 +356,12 @@ public:
 	Mouse mouse{};
     WindowInformation window;
 
+    void ReadPowerSource()
+    {
+        SYSTEM_POWER_STATUS power = {};
+        onBattery = GetSystemPowerStatus(&power) && power.ACLineStatus == 0;    // 255: unknown
+    }
+
     bool Resize()
     {
 		bool ret = window.windowResized;
@@ -482,6 +490,13 @@ public:
 			// scan once they have settled.
 			pThis->controllerRescanAt = GetTickCount() + 250;
 			pThis->controllerRescan = true;
+			return DefWindowProc(hwnd, umessage, wparam, lparam);
+		}
+
+		case WM_POWERBROADCAST:
+		{
+			if (wparam == PBT_APMPOWERSTATUSCHANGE)
+				pThis->ReadPowerSource();
 			return DefWindowProc(hwnd, umessage, wparam, lparam);
 		}
 
@@ -641,6 +656,8 @@ public:
 		//DEVMODE dmScreenSettings;
 		int2 windowPosition;
 		uint2 screenSize;
+
+		ReadPowerSource();
 
 		window.windowName = L"SeeD";
 

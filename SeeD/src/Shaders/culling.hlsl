@@ -9,32 +9,40 @@ cbuffer CustomRT : register(b3)
 #include "binding.hlsl"
 #include "common.hlsl"
 
+// Two-phase occlusion culling (Haar & Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015).
+// The whole chain below runs twice per frame, each time followed by a draw of what it kept:
+//   early (viewContext.cullingLate 0): against last frame's depth. What is occluded is not dropped but
+//         left to the late phase: instances by their range (instanceOccluded), meshlets by a list.
+//   late  (viewContext.cullingLate 1): those only, against the depth of the early draw.
+// instancesCounter: [0] meshlets to test (sum of the instance ranges), [1] occluded meshlets listed.
+
 #pragma compute Reset CullingReset
 
 [RootSignature(SeeDRootSignature)]
 [numthreads(1, 1, 1)]
 void CullingReset(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
 {
-    uint instanceIndex = dtid.x;
-    
-    RWStructuredBuffer<uint> isntancesCounters = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
-    isntancesCounters[0] = 0;
-    isntancesCounters[1] = 0;
+    RWStructuredBuffer<uint> instancesCounters = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
+    instancesCounters[0] = 0;
+    if (!viewContext.cullingLate)
+        instancesCounters[1] = 0;
     
     RWStructuredBuffer<uint> meshletsCounters = ResourceDescriptorHeap[viewContext.meshletsCounterIndex];
     for (uint b0 = 0; b0 < viewContext.shaderBucketCount; b0++)
         meshletsCounters[b0] = 0; // one draw count per shader bucket (bucket 0 = sort-eligible default opaque shader)
 
-    if (rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
+    if (!viewContext.cullingLate && rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
     {
         RWStructuredBuffer<uint> instanceRaytracingCounter = ResourceDescriptorHeap[rtParameters.instancesRaytracingCountHeapIndex];
         instanceRaytracingCounter[0] = 0;
     }
 
-    // clear the front-to-back depth histogram for this frame
-    RWStructuredBuffer<uint> sortHistogram = ResourceDescriptorHeap[viewContext.sortHistogramIndex];
-    for (uint b = 0; b < SORT_BUCKETS; b++)
-        sortHistogram[b] = 0;
+    if (viewContext.frontToBackSort)
+    {
+        RWStructuredBuffer<uint> sortHistogram = ResourceDescriptorHeap[viewContext.sortHistogramIndex];
+        for (uint b = 0; b < SORT_BUCKETS; b++)
+            sortHistogram[b] = 0;
+    }
 }
 
 #pragma compute Instances CullingInstances
@@ -46,6 +54,16 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     uint instanceIndex = dtid.x;
     if (instanceIndex >= commonResourcesIndices.instanceCount)
         return;
+
+    RWStructuredBuffer<HLSL::InstanceMeshletRange> instanceMeshletRanges = ResourceDescriptorHeap[viewContext.instanceMeshletRangesIndex];
+    HLSL::InstanceMeshletRange range;
+    range.meshletPrefix = 0; // meshlet count until scanned
+    range.firstMeshlet = 0;
+    if (viewContext.cullingLate && instanceMeshletRanges[instanceIndex].firstMeshlet != HLSL::instanceOccluded)
+    {
+        instanceMeshletRanges[instanceIndex] = range;
+        return;
+    }
     
     StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
     HLSL::Camera camera = cameras[viewContext.cameraIndex];
@@ -58,9 +76,6 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     
     StructuredBuffer<HLSL::Material> materials = ResourceDescriptorHeap[commonResourcesIndices.materialsHeapIndex];
     HLSL::Material material = materials[instance.materialIndex];
-    
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
-    RWStructuredBuffer<HLSL::InstanceCullingDispatch> instancesCulledArgs = ResourceDescriptorHeap[viewContext.instancesCulledArgsIndex];
     
     float4x4 worldMatrix = instance.unpack(instance.current);
     // CPU-computed world-space override (currently: terrain quadtree nodes, see World.h
@@ -77,7 +92,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     bool hidden = (instance.flags & HLSL::InstanceFlagHidden) != 0;
     
     
-    if (rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
+    if (!viewContext.cullingLate && rtParameters.instancesRaytracingCountHeapIndex != HLSL::invalidUINT) // invalid: albedo fallback, no TLAS
     {
         // RT instances
         RWStructuredBuffer<uint> instanceRaytracingCounter = ResourceDescriptorHeap[rtParameters.instancesRaytracingCountHeapIndex];
@@ -139,9 +154,9 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         instanceRaytracing[instanceRTIndex] = instanceDesc;
     }
     
-    bool culled = hidden || FrustumCulling(camera, boundingSphere);
-    if(!culled) culled = OcclusionCulling(camera, boundingSphere);
-    culled |= rawLod > viewContext.distanceCullingValue;
+    CullingBox box = GetCullingBox(instance, meshBS.xyz, mesh.aabbExtent.xyz * 0.5f);
+    bool culled = hidden || rawLod > viewContext.distanceCullingValue || FrustumCulling(camera, box);
+    bool occluded = !culled && OcclusionCulling(camera, box);
     
     lodIndex = min(lodIndex, mesh.lodCount - 1);
 
@@ -149,11 +164,9 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
     // per instance, so writing N meshlets per thread serialized whole waves behind their largest
     // instance. InstanceMeshletPrefix scans the counts and CullingMeshlets (one thread per meshlet)
     // finds its owning instance by binary search.
-    RWStructuredBuffer<HLSL::InstanceMeshletRange> instanceMeshletRanges = ResourceDescriptorHeap[viewContext.instanceMeshletRangesIndex];
-    HLSL::InstanceMeshletRange range;
-    range.meshletPrefix = 0; // meshlet count until scanned
-    range.firstMeshlet = 0;
-    if (!culled)
+    if (occluded)
+        range.firstMeshlet = HLSL::instanceOccluded;
+    else if (!culled)
     {
         HLSL::Mesh::LOD lod = mesh.LODs[lodIndex];
         range.meshletPrefix = lod.meshletCount;
@@ -165,7 +178,7 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
 // ---- Exclusive prefix over the per-instance meshlet counts ----
 // Single group: each thread serially sums one contiguous chunk of instances, the chunk totals are
 // scanned in groupshared, then each thread rewrites its chunk as exclusive prefixes. Also publishes
-// the total as counter[1], the meshlet count CountMeshletsDispatch / CullingMeshlets work from.
+// the total as counter[0], the meshlet count CountMeshletsDispatch / CullingMeshlets work from.
 
 #define INSTANCE_PREFIX_THREADS 1024
 
@@ -200,7 +213,7 @@ void InstanceMeshletPrefix(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_Dispat
         GroupMemoryBarrierWithGroupSync();
     }
     if (gtid.x == INSTANCE_PREFIX_THREADS - 1)
-        counter[1] = gsChunkPrefix[gtid.x];
+        counter[0] = gsChunkPrefix[gtid.x];
 
     uint running = gsChunkPrefix[gtid.x] - chunkTotal; // exclusive
     for (uint j = chunkBegin; j < chunkEnd; j++)
@@ -217,16 +230,14 @@ void InstanceMeshletPrefix(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_Dispat
 [numthreads(1, 1, 1)]
 void CountMeshletsDispatch(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
 {
-    uint instanceIndex = dtid.x;
-    
     RWStructuredBuffer<uint> instancesCounters = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
     RWStructuredBuffer<HLSL::InstanceCullingDispatch> instancesCulledArgs = ResourceDescriptorHeap[viewContext.instancesCulledArgsIndex];
     
-    instancesCounters[0] = 1;
+    uint meshletCount = instancesCounters[0] + (viewContext.cullingLate ? instancesCounters[1] : 0);
     HLSL::InstanceCullingDispatch idc = (HLSL::InstanceCullingDispatch) 0;
     idc.instanceIndex = 0;
     idc.meshletIndex = 0;
-    idc.ThreadGroupCountX = ceil(instancesCounters[1] / (GROUPED_CULLING_THREADS * 1.0f));
+    idc.ThreadGroupCountX = (meshletCount + GROUPED_CULLING_THREADS - 1) / GROUPED_CULLING_THREADS;
     idc.ThreadGroupCountY = 1;
     idc.ThreadGroupCountZ = 1;
     instancesCulledArgs[0] = idc;
@@ -257,21 +268,25 @@ uint4 WaveBucketBallot(uint bucket, out uint repLane, out uint laneCount)
     return m;
 }
 
-#pragma compute Meshlets CullingMeshlets
-
-[RootSignature(SeeDRootSignature)]
-[numthreads(GROUPED_CULLING_THREADS, 1, 1)]
-void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
+// The meshlet this thread tests: the late phase takes the occluded list first, then both phases expand
+// the ranges of the instances that passed. False past the last one.
+bool GetMeshletToCull(uint index, out HLSL::MeshletDraw meshletToCull)
 {
+    meshletToCull = (HLSL::MeshletDraw)0;
     RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
-    
-    uint localMeshletIndex = dtid.x;
-    if (localMeshletIndex >= counter[1])
-        return;
-            
-    StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
-    HLSL::Camera camera = cameras[viewContext.cameraIndex];
-    
+    if (viewContext.cullingLate)
+    {
+        if (index < counter[1])
+        {
+            RWStructuredBuffer<HLSL::MeshletDraw> occludedMeshlets = ResourceDescriptorHeap[viewContext.occludedMeshletsIndex];
+            meshletToCull = occludedMeshlets[index];
+            return true;
+        }
+        index -= counter[1];
+    }
+    if (index >= counter[0])
+        return false;
+
     // Owning instance = last one whose exclusive meshlet prefix <= this thread's index. Culled
     // instances (0 meshlets) share their prefix with a later instance, so they never win.
     RWStructuredBuffer<HLSL::InstanceMeshletRange> instanceMeshletRanges = ResourceDescriptorHeap[viewContext.instanceMeshletRangesIndex];
@@ -280,15 +295,29 @@ void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThre
     while (lo < hi)
     {
         uint mid = (lo + hi + 1) / 2;
-        if (instanceMeshletRanges[mid].meshletPrefix <= localMeshletIndex)
+        if (instanceMeshletRanges[mid].meshletPrefix <= index)
             lo = mid;
         else
             hi = mid - 1;
     }
     HLSL::InstanceMeshletRange owner = instanceMeshletRanges[lo];
-    HLSL::MeshletDraw meshletToCull;
     meshletToCull.instanceIndex = lo;
-    meshletToCull.meshletIndex = owner.firstMeshlet + (localMeshletIndex - owner.meshletPrefix);
+    meshletToCull.meshletIndex = owner.firstMeshlet + (index - owner.meshletPrefix);
+    return true;
+}
+
+#pragma compute Meshlets CullingMeshlets
+
+[RootSignature(SeeDRootSignature)]
+[numthreads(GROUPED_CULLING_THREADS, 1, 1)]
+void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
+{
+    HLSL::MeshletDraw meshletToCull;
+    if (!GetMeshletToCull(dtid.x, meshletToCull))
+        return;
+            
+    StructuredBuffer<HLSL::Camera> cameras = ResourceDescriptorHeap[commonResourcesIndices.camerasHeapIndex];
+    HLSL::Camera camera = cameras[viewContext.cameraIndex];
     
     StructuredBuffer<HLSL::Instance> instances = ResourceDescriptorHeap[commonResourcesIndices.instancesHeapIndex];
     HLSL::Instance instance = instances[meshletToCull.instanceIndex];
@@ -304,8 +333,8 @@ void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThre
     float meshletRadius = abs(max(max(length(worldMatrix[0].xyz), length(worldMatrix[1].xyz)), length(worldMatrix[2].xyz)) * meshlet.boundingSphere.w); // assume uniform scaling
     float4 boundingSphere = (instance.boundingSphereOverride.w > 0) ? instance.boundingSphereOverride : float4(meshletCenter, meshletRadius);
 
-    bool culled = FrustumCulling(camera, boundingSphere);
-    if (!culled)  culled = OcclusionCulling(camera, boundingSphere);
+    CullingBox box = GetCullingBox(instance, meshlet.boundingSphere.xyz, meshlet.boxExtent.xyz);
+    bool culled = FrustumCulling(camera, box);
 
     // Backface cluster culling with the meshopt normal cone, for single-sided materials only (they
     // also draw with CULL_BACK, see GBuffers::Render). Skipped for override instances (terrain is
@@ -323,6 +352,23 @@ void CullingMeshlets(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThre
             float3 coneAxis = normalize(mul(rotation, meshlet.cone.xyz));
             float3 toCenter = meshletCenter - camera.worldPos.xyz;
             culled = dot(toCenter, coneAxis) >= meshlet.cone.w * length(toCenter) + meshletRadius;
+        }
+    }
+
+    // last, so that only what the other tests keep is left to the late phase
+    if (!culled && OcclusionCulling(camera, box))
+    {
+        culled = true;
+        if (!viewContext.cullingLate)
+        {
+            RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[viewContext.instancesCounterIndex];
+            RWStructuredBuffer<HLSL::MeshletDraw> occludedMeshlets = ResourceDescriptorHeap[viewContext.occludedMeshletsIndex];
+            uint waveOffset = WavePrefixCountBits(true);
+            uint waveTotal = WaveActiveCountBits(true);
+            uint waveBase = 0;
+            if (WaveIsFirstLane())
+                InterlockedAdd(counter[1], waveTotal, waveBase);
+            occludedMeshlets[WaveReadLaneFirst(waveBase) + waveOffset] = meshletToCull;
         }
     }
 

@@ -220,6 +220,7 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="..\Third\imgui-docking\misc\cpp\imgui_stdlib.h" />
     <ClInclude Include="..\Third\ImGuizmo-master\ImGuizmo.h" />
     <ClInclude Include="src\Calibration.h" />
+    <ClInclude Include="src\CullingBench.h" />
     <ClInclude Include="src\ImageWriter.h" />
     <ClInclude Include="src\ComponentMetaData.h" />
     <ClInclude Include="src\ComponentMetaTypes.h" />

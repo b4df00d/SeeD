@@ -31,3 +31,9 @@ assetLibrary.txt
 
 # RC car models (RC10B71, RC10B84...): build.py regenerates everything in out.
 /Tools/*/out/
+
+# Culling bench: make_scenes.py regenerates the scenes, run.ps1 the results.
+/Tools/Culling/Source/
+/Tools/Culling/Cache/
+/Tools/Culling/culling.csv
+/Tools/Culling/imgui.ini

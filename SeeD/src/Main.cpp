@@ -26,6 +26,7 @@ using namespace hlslpp;
 #include "Engine.h"         // after every engine header
 #ifndef SEED_DEPLOY
 #include "Calibration.h"    // a system: after Engine.h; takes the project's capture list
+#include "CullingBench.h"   // a system: after Engine.h; -cullingBench
 #endif
 
 // ---- the RC buggy game
@@ -69,6 +70,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     ShaderLoader::shaderRoot = ExeDir() + "shaders\\";
 
     gpu.forceNoRaytracing = commandLine.Has("noRT");
+    gpu.keepRaytracing = commandLine.Has("keepRT");
     gpu.forceNoDLSS = commandLine.Has("noDLSS");
     ios.window.windowInstance = hInstance;
 
@@ -88,6 +90,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     project.SetupCamera(flyCamera);
 #ifndef SEED_DEPLOY
     Calibration calibration(engine);
+    CullingBench cullingBench(engine);
 #endif
     Systems::PrefabStreaming prefabStreaming(engine);
     Systems::TerrainStreaming terrainStreaming(engine, { &prefabStreaming });
