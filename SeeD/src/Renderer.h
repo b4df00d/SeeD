@@ -4814,6 +4814,7 @@ public:
     tf::Taskflow mainViewFlow;   // built once with the frame graph (see SysCommonIncludes.h), run as modules of the renderer's flow
     tf::Taskflow editorViewFlow;
     SubmissionList submissions; // shared by every view; passes reach it through view->submissions, not a global
+    bool scheduleOutdated = true; // the views were rebuilt and may schedule other passes: Schedule must run again
 
     void BuildSubmissions()
     {
@@ -4852,6 +4853,7 @@ public:
         editorViewFlow.clear();
         mainView.Schedule(world, mainViewFlow);
         editorView.Schedule(world, editorViewFlow);
+        scheduleOutdated = false;
 
         SUBTASKRENDERER(BeginFrame);
         tf::Task mainViewTask = flow.composed_of(mainViewFlow).name("MainView");
@@ -4985,6 +4987,7 @@ public:
         mainView.On(disp, disp);
         editorView.On(disp, disp);
         endOfLastFrame = &editorView.editor.commandBuffer;
+        scheduleOutdated = true;
 
         gpu.descriptorHeap.CheckSlotsValidity();
 

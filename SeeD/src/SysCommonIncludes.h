@@ -130,7 +130,7 @@ void ParallelFor(uint count, F&& job)
 // The frame graph is built ONCE and re-run every frame (Engine::BuildSchedule): rebuilding it each
 // frame (and the subflows it used to spawn, which Taskflow clears and re-emplaces on every run)
 // was a node + std::function + name allocation per task per frame. It is rebuilt only when its
-// shape changes (Engine::ScheduleKey: the ECS system count, the main view's albedo fallback).
+// shape changes (the ECS system count, or the renderer's views: Renderer::scheduleOutdated).
 // Consequences for anything that
 // builds into it:
 //  - no per-frame work in a Schedule function body: it runs once, at build. Per-frame setup

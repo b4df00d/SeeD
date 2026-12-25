@@ -47,7 +47,7 @@ public:
             ui.FrameStart();
             ios.ProcessMessages();
 
-            if (ScheduleKey() != builtScheduleKey)
+            if (world.systems.size() != scheduledSystems || renderer.scheduleOutdated)
                 BuildSchedule();
 
             RUN();
@@ -108,15 +108,8 @@ private:
     // the frame graph is built once and re-run (SysCommonIncludes.h): these are its persistent sub-graphs
     tf::Taskflow worldFlow;
     tf::Taskflow rendererFlow;
-    size_t builtScheduleKey = ~size_t(0);
-
-    // Everything the frame graph's shape depends on. A system's task reads systems[i] at run time,
-    // so only the count matters, not which systems they are. The main view schedules other passes
-    // for the albedo fallback.
-    size_t ScheduleKey()
-    {
-        return world.systems.size() * 2 + (renderer.mainView.albedoFallback ? 1 : 0);
-    }
+    // A system's task reads systems[i] at run time, so only the count matters, not which systems they are.
+    size_t scheduledSystems = 0;
 
     void BuildSchedule()
     {
@@ -146,7 +139,7 @@ private:
         GameWindows.precede(EditorWindows);
         RendererModule.succeed(EditorWindows, LoadAssets);
 
-        builtScheduleKey = ScheduleKey();
+        scheduledSystems = world.systems.size();
     }
 
     void UpdateWindow()

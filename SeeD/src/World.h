@@ -1417,7 +1417,7 @@ public:
     }
 
     // Built once, re-run every frame (see SysCommonIncludes.h): one task per system, so the graph is rebuilt
-    // when systems.size() changes (Engine::ScheduleKey).
+    // when systems.size() changes (Engine::Loop).
     // The exclusive systems form one chain (registration order) whose last task is returned, so the
     // caller can follow it with its own single-threaded work. The parallel systems all succeed
     // `parallelAfter`, plus their runAfter edges. The afterRender ones are left to ScheduleAfterRender.
