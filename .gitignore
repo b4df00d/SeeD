@@ -37,3 +37,10 @@ assetLibrary.txt
 /Tools/Culling/Cache/
 /Tools/Culling/culling.csv
 /Tools/Culling/imgui.ini
+
+# RC neighbourhood: build.py regenerates the scene, run.ps1 the captures.
+/Tools/Neighbourhood/Source/
+/Tools/Neighbourhood/Cache/
+/Tools/Neighbourhood/calibration.log
+/Tools/Neighbourhood/gpuTimings.csv
+/Tools/Neighbourhood/imgui.ini

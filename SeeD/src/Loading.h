@@ -57,6 +57,7 @@ struct AssetCatalog
     String assetsPath;
     String importPath;
     std::unordered_map<assetID, String> allAssetsInImportPath;
+    std::shared_mutex indexLock;        // of allAssetsInImportPath
     String allAssetsIndexedPath;        // importPath the index above was built from (for diagnostics)
 
     static AssetType TypeOf(const String& path)
@@ -162,7 +163,16 @@ struct AssetCatalog
         return String(relative.make_preferred().string());
     }
 
-    // A name relative to the import path, else a file name found anywhere under it.
+    // Makes a file findable by its name. The first of a name wins.
+    void IndexFile(const std::filesystem::path& file)
+    {
+        assetID id;
+        id.hash = std::hash<std::string>{}(String(file.filename().string()).ToLower());
+        std::unique_lock<std::shared_mutex> lk(indexLock);
+        allAssetsInImportPath.try_emplace(id, file.string());
+    }
+
+    // A name relative to the import path, else a file name found anywhere under it (or given to IndexFile).
     String FindInImportPath(String name)
     {
         ZoneScoped;
@@ -190,12 +200,7 @@ struct AssetCatalog
                      std::filesystem::directory_options::skip_permission_denied, ec))
             {
                 if (!std::filesystem::is_directory(p))
-                {
-                    String pName = p.path().filename().string();
-                    assetID id;
-                    id.hash = std::hash<std::string>{}(pName.ToLower());
-                    allAssetsInImportPath[id] = p.path().string();
-                }
+                    IndexFile(p.path());
             }
             allAssetsIndexedPath = importPath;
             if (ec)
@@ -209,8 +214,10 @@ struct AssetCatalog
             assetID id;
             id.hash = std::hash<std::string>{}(name);
 
-            if (allAssetsInImportPath.contains(id))
-                return allAssetsInImportPath[id];
+            std::shared_lock<std::shared_mutex> lk(indexLock);
+            auto found = allAssetsInImportPath.find(id);
+            if (found != allAssetsInImportPath.end())
+                return found->second;
         }
         if (allAssetsIndexedPath != importPath)
             IOs::Log("AssetLibrary: import path changed to '{}' but the file index was built from '{}'",

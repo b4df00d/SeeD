@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cricket Hollow references</title>
+<style>
+:root{--bg:#f3f4f1;--card:#fff;--ink:#20261f;--soft:#5d665b;--line:#d5dad1;--yes:#25713b;--maybe:#8a5a00;--no:#a5342b}
+@media(prefers-color-scheme:dark){:root{--bg:#171a17;--card:#21251f;--ink:#e9ece5;--soft:#a4ad9f;--line:#3a4138;--yes:#69c283;--maybe:#e0ab4a;--no:#ee8a80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,"Segoe UI",sans-serif}
+header,main{max-width:1240px;margin:auto;padding:24px 20px 0}h1{font-size:28px;margin:0 0 6px}p{margin:0;color:var(--soft);max-width:65ch}
+h2{font-size:20px;margin:32px 0 12px}h2 span{color:var(--soft);font-weight:400;font-size:15px;margin-left:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}
+article{background:var(--card);border:2px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+article[data-v=yes]{border-color:var(--yes)}article[data-v=maybe]{border-color:var(--maybe)}article[data-v=no]{border-color:var(--no)}article[data-v=no] .pic{opacity:.4}
+.pic{height:190px;display:block;background:var(--bg)}img{width:100%;height:100%;object-fit:cover;display:block}svg{width:100%;height:100%;padding:20px;fill:none;stroke:var(--ink);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+svg .go{stroke:var(--no);stroke-dasharray:3 9}
+.text{padding:12px 14px;flex:1}h3{font-size:16px;margin:0 0 2px}.text p{font-size:14px}.credit{font-size:12px;margin-top:6px}.credit a{color:inherit}
+fieldset{border:0;border-top:1px solid var(--line);margin:0;padding:0;display:flex}legend{position:absolute;clip-path:inset(50%)}
+label{flex:1;text-align:center;min-height:44px;display:grid;place-items:center;cursor:pointer;font-weight:600;position:relative}label+label{border-left:1px solid var(--line)}
+input{position:absolute;opacity:0}label:hover{background:var(--bg)}label:has(:focus-visible){outline:3px solid var(--ink);outline-offset:-3px}
+label:has(:checked){color:var(--card)}.yes:has(:checked){background:var(--yes)}.maybe:has(:checked){background:var(--maybe)}.no:has(:checked){background:var(--no)}
+footer{position:sticky;bottom:0;background:var(--card);border-top:1px solid var(--line);margin-top:32px;padding:12px 20px;display:flex;gap:16px;align-items:center;justify-content:center;flex-wrap:wrap}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:10px 18px;min-height:44px;background:var(--ink);color:var(--bg);cursor:pointer}
+</style></head><body>
+<header><h1>Choose the references</h1><p>Yes: build it. Maybe: only if it fits. No: leave it out. The dashed red line in a sketch is the path of the car. Your choices are kept if you close the page.</p></header><main id="list"></main>
+<footer><span id="count" role="status"></span><button id="copy">Copy my choices</button></footer>
+<script>
+const items=/*ITEMS*/[],key='cricket-hollow-votes';let votes={};try{votes=JSON.parse(localStorage.getItem(key))||{}}catch{}
+const names={jumps:'Jumps',street:'Streets',house:'Houses',garden:'Garden',props:'Street props'},list=document.getElementById('list');
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+function count(){const n=v=>Object.values(votes).filter(x=>x===v).length,left=items.filter(i=>!votes[i.id]).length;
+ document.getElementById('count').textContent=`${n('yes')} yes, ${n('maybe')} maybe, ${n('no')} no, ${left} left`}
+for(const g in names){const its=items.filter(i=>i.group===g),h=el('h2',{},names[g]);h.append(el('span',{},its.length+' to choose from'));const grid=el('div',{className:'grid'});
+ for(const i of its){const a=el('article');a.dataset.v=votes[i.id]||'';let pic;
+  if(i.file){pic=el('a',{className:'pic',href:i.file,target:'_blank'},el('img',{src:i.file,alt:i.title,loading:'lazy'}))}
+  else{pic=el('div',{className:'pic'});pic.innerHTML=`<svg viewBox="0 0 320 120" role="img" aria-label="Sketch: ${i.title}">${g==='garden'&&i.id==='idea_beds'?'':'<path d="M0 100H320" opacity=".35"/>'}<path d="${i.sketch}"/>${i.path?`<path class="go" d="${i.path}"/>`:''}</svg>`}
+  const text=el('div',{className:'text'},el('h3',{},i.title),el('p',{},i.note));
+  text.append(i.file?el('p',{className:'credit'},el('a',{href:i.source,target:'_blank'},i.author),', '+i.licence):el('p',{className:'credit'},'Idea, no photo'));
+  const f=el('fieldset',{},el('legend',{},i.title));
+  for(const v of['yes','maybe','no']){const r=el('input',{type:'radio',name:i.id,value:v,checked:votes[i.id]===v});r.onchange=()=>{votes[i.id]=v;a.dataset.v=v;try{localStorage.setItem(key,JSON.stringify(votes))}catch{}count()};f.append(el('label',{className:v},r,v[0].toUpperCase()+v.slice(1)))}
+  a.append(pic,text,f);grid.append(a)}
+ list.append(h,grid)}
+count();
+document.getElementById('copy').onclick=async e=>{const t=['yes','maybe','no'].map(v=>v.toUpperCase()+': '+(items.filter(i=>votes[i.id]===v).map(i=>`${i.title} (${i.id})`).join(', ')||'none')).join('\n');
+ let ok=true;try{await navigator.clipboard.writeText(t)}catch{const x=el('textarea',{value:t});document.body.append(x);x.select();ok=document.execCommand('copy');x.remove()}
+ e.target.textContent=ok?'Copied: paste it in the chat':'Copy failed';setTimeout(()=>e.target.textContent='Copy my choices',2500)}
+</script></body></html>

@@ -36,6 +36,9 @@ namespace ImportAssimp
         n.rotation = quaternion(rot.x, rot.y, rot.z, rot.w);
         n.scale = float3(scale.x, scale.y, scale.z);
         n.parent = parent;
+        aiString components;
+        if (node->mMetaData != nullptr && node->mMetaData->Get("seed_components", components))
+            n.components = components.C_Str();
         n.meshes.assign(node->mMeshes, node->mMeshes + node->mNumMeshes);
         out.nodes.push_back(n);
 

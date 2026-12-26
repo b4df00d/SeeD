@@ -4234,7 +4234,8 @@ struct MeshStorage
         inputs.UploadElements((void*)ommData.descs.data(), descsSize, descsOffset, commandBuffer);
         inputs.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        mesh.omm.indices.CreateBuffer((uint)ommData.indices.size(), 1, false, "OMMIndices", D3D12_RESOURCE_STATE_COPY_DEST);
+        // a single triangle is one 16 bit index: a raw view needs 4 bytes, an empty one removes the device
+        mesh.omm.indices.CreateBuffer((uint)ROUND_UP(ommData.indices.size(), 4), 1, false, "OMMIndices", D3D12_RESOURCE_STATE_COPY_DEST);
         mesh.omm.indices.UploadElements((void*)ommData.indices.data(), (uint)ommData.indices.size(), 0, commandBuffer);
         mesh.omm.indices.Transition(commandBuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 

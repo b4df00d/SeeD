@@ -155,6 +155,12 @@
     <ClInclude Include="src\Calibration.h">
       <Filter>Third Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\Leaves.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\CricketHollow.h">
+      <Filter>Third Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\ImageWriter.h">
       <Filter>Third Files</Filter>
     </ClInclude>

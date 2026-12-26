@@ -1,0 +1,474 @@
+[
+ {
+  "id": "street_00",
+  "group": "street",
+  "title": "Curving green street",
+  "note": "A winding road under big trees",
+  "file": "Picker/street_00.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Curving_Green_Residential_Neighborhood_Near_Atlanta_(46376492775).jpg",
+  "author": "formulanone from Huntsville, United States",
+  "licence": "CC BY-SA 2.0"
+ },
+ {
+  "id": "street_01",
+  "group": "street",
+  "title": "Planned suburb from above",
+  "note": "Loops and rows of near-identical houses",
+  "file": "Picker/street_01.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:LevittownPA.jpg",
+  "author": "?",
+  "licence": "Public domain"
+ },
+ {
+  "id": "street_02",
+  "group": "street",
+  "title": "Tract housing",
+  "note": "Large recent houses, open lawns",
+  "file": "Picker/street_02.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Cincinnati-suburbs-tract-housing.jpg",
+  "author": "Photo by Derek Jensen (Tysto)",
+  "licence": "Public domain"
+ },
+ {
+  "id": "street_03",
+  "group": "street",
+  "title": "Leafy park drive",
+  "note": "Older street, mature trees",
+  "file": "Picker/street_03.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Sycamore_Drive_in_Wallace_Park.jpg",
+  "author": "Nyttend",
+  "licence": "Public domain"
+ },
+ {
+  "id": "street_04",
+  "group": "street",
+  "title": "Row of small ranch houses",
+  "note": "Repeated low houses along a straight street",
+  "file": "Picker/street_04.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Ranch_houses_on_6th_St_Marshfield_Wisconsin.jpg",
+  "author": "Jeff the quiet",
+  "licence": "CC0"
+ },
+ {
+  "id": "house_05",
+  "group": "house",
+  "title": "Yellow ranch house",
+  "note": "Low roof, attached garage",
+  "file": "Picker/house_05.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:NEWRANCHYELLOW.JPG",
+  "author": "Mcheath at English Wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "house_06",
+  "group": "house",
+  "title": "Ranch house",
+  "note": "One floor, wide front",
+  "file": "Picker/house_06.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:RANCHHOUSE1.JPG",
+  "author": "Mcheath at English Wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "house_07",
+  "group": "house",
+  "title": "Ranch house, second type",
+  "note": "Another front and roof shape",
+  "file": "Picker/house_07.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:RANCHHOUSE9.JPG",
+  "author": "Mcheath (talk) at en.wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "house_08",
+  "group": "house",
+  "title": "Wide eaves",
+  "note": "Mid-century, deep overhanging roof",
+  "file": "Picker/house_08.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Wideeaves.JPG",
+  "author": "Mcheath at English Wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "house_09",
+  "group": "house",
+  "title": "Split-level",
+  "note": "Garage under the bedrooms",
+  "file": "Picker/house_09.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Split-Level_Houses_in_Gang_Mills_03.jpg",
+  "author": "Stilfehler",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "house_10",
+  "group": "house",
+  "title": "Raised ranch",
+  "note": "Entrance between two floors",
+  "file": "Picker/house_10.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Raised_Ranch_-_Fairfield_Beach,_Connecticut.jpg",
+  "author": "CityLimitsJunction",
+  "licence": "CC0"
+ },
+ {
+  "id": "house_11",
+  "group": "house",
+  "title": "Craftsman bungalow",
+  "note": "Deep porch, thick columns",
+  "file": "Picker/house_11.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Montclair_craftsman.jpg",
+  "author": "RightCowLeftCoast",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "house_12",
+  "group": "house",
+  "title": "Two-floor traditional house",
+  "note": "Symmetrical front",
+  "file": "Picker/house_12.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:1311_NE_Stanton_-_Irvington_HD_-_Portland_Oregon.jpg",
+  "author": "Ian Poellet",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "garden_13",
+  "group": "garden",
+  "title": "Raised vegetable bed",
+  "note": "Lettuce, tomatoes, flowers",
+  "file": "Picker/garden_13.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Raised_bed.jpg",
+  "author": "Srl",
+  "licence": "CC BY-SA 3.0"
+ },
+ {
+  "id": "garden_14",
+  "group": "garden",
+  "title": "Vegetable garden",
+  "note": "Several beds with paths to drive between",
+  "file": "Picker/garden_14.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:-2020-07-01_Vegetable_garden_with_raised_beds,_Trimingham,_Norfolk.JPG",
+  "author": "Kolforn (Kolforn) I'd appreciate if you could mail me (Kolfo",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "garden_15",
+  "group": "garden",
+  "title": "Arched garden bridge",
+  "note": "A steep arch: taken fast, it is a jump",
+  "file": "Picker/garden_15.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Pond_bridge_1.jpg",
+  "author": "Acabashi",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "garden_16",
+  "group": "garden",
+  "title": "Footbridge and stepping stones",
+  "note": "Two ways across a pond",
+  "file": "Picker/garden_16.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Harewood_stepping_stones.JPG",
+  "author": "Charlesdrakew",
+  "licence": "Public domain"
+ },
+ {
+  "id": "garden_17",
+  "group": "garden",
+  "title": "Trampoline",
+  "note": "Drive under it, or bounce on it",
+  "file": "Picker/garden_17.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Hometrampoline.jpg",
+  "author": "Ludraman",
+  "licence": "Public domain"
+ },
+ {
+  "id": "garden_20",
+  "group": "garden",
+  "title": "Covered patio",
+  "note": "Slat wall and garden furniture",
+  "file": "Picker/garden_20.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Covered_patio_with_furniture_and_rough_slat_wall_(5139873545).jpg",
+  "author": "OSU Special Collections & Archives : Commons",
+  "licence": "No restrictions"
+ },
+ {
+  "id": "props_22",
+  "group": "props",
+  "title": "Yard sale",
+  "note": "Tables and boxes as obstacles",
+  "file": "Picker/props_22.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Yard_Sale_Northern_CA_2005.JPG",
+  "author": "The original uploader was Jimmyjazz at English Wikipedia.",
+  "licence": "Public domain"
+ },
+ {
+  "id": "props_23",
+  "group": "props",
+  "title": "Kerbside mailbox",
+  "note": "One in front of each house",
+  "file": "Picker/props_23.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Residential_Mailbox_US.JPG",
+  "author": "User:Stilfehler",
+  "licence": "Public domain"
+ },
+ {
+  "id": "props_24",
+  "group": "props",
+  "title": "Basketball hoop",
+  "note": "Over a driveway",
+  "file": "Picker/props_24.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Lifetime_Elite_Basketball_hoop.jpg",
+  "author": "Tonniedixon",
+  "licence": "CC BY-SA 3.0"
+ },
+ {
+  "id": "jumps_26",
+  "group": "jumps",
+  "title": "Low ramps on grass",
+  "note": "Real RC buggies on a grass track: size and spacing of the ramps",
+  "file": "Picker/jumps_26.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:RC_cars_over_the_jumps.jpg",
+  "author": "Phil_Parker",
+  "licence": "CC BY 2.0"
+ },
+ {
+  "id": "jumps_27",
+  "group": "jumps",
+  "title": "Flyover bridge",
+  "note": "The track crosses over itself: could be a plank bridge over the street or path",
+  "file": "Picker/jumps_27.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Rc_racing_track.JPG",
+  "author": "Wesray",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "jumps_28",
+  "group": "jumps",
+  "title": "Smooth RC raceway",
+  "note": "Wide flat curves, no jumps: for the shape of the bends",
+  "file": "Picker/jumps_28.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:John_Grant_International_Raceway_03.jpg",
+  "author": "Chris.sherlock2",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "jumps_30",
+  "group": "jumps",
+  "title": "Long loading ramp",
+  "note": "Up the ramp and off the end, onto a moving truck or a drop",
+  "file": "Picker/jumps_30.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Mobile_loading_ramp,_Cologne.jpg",
+  "author": "Till Niermann",
+  "licence": "CC BY-SA 3.0"
+ },
+ {
+  "id": "jumps_31",
+  "group": "jumps",
+  "title": "Seesaw",
+  "note": "It would tip over as the car crosses it",
+  "file": "Picker/jumps_31.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Playground_seesaw.jpg",
+  "author": "Killarnee",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "jumps_32",
+  "group": "jumps",
+  "title": "Wooden pallets",
+  "note": "Stacked as a step-up or a table-top",
+  "file": "Picker/jumps_32.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Wooden-pallets_stacked_7.jpg",
+  "author": "W.carter",
+  "licence": "CC0"
+ },
+ {
+  "id": "street_emmaus",
+  "group": "street",
+  "title": "Curving street, trimmed lawns",
+  "note": "Smooth asphalt, curb, parked cars",
+  "file": "References/street_emmaus.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Lawrence_Drive_eb,_Emmaus,_PA,_July_2025.jpg",
+  "author": "Mr. Matté (if there is an issue with this image, contact me ",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "street_forest_hill",
+  "group": "street",
+  "title": "Sidewalk and driveway",
+  "note": "Grass strip between curb and sidewalk",
+  "file": "References/street_forest_hill.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Forest_Hill_Drive_in_proposed_Siegfried_Drive_Historic_District,_Amherst,_New_York_-_20210315.jpg",
+  "author": "Andre Carrotflower",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "street_richfield",
+  "group": "street",
+  "title": "Power poles and hoops",
+  "note": "Straight street, wires overhead, basketball hoops",
+  "file": "References/street_richfield.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Richfield_MN-washburn_Ave.jpg",
+  "author": "Unknown authorUnknown author",
+  "licence": "CC BY-SA 3.0"
+ },
+ {
+  "id": "house_ranch_street",
+  "group": "house",
+  "title": "Mid-century house",
+  "note": "Flat roof, brick and vertical boards",
+  "file": "References/house_ranch_street.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:RANCHHOUSE4.JPG",
+  "author": "Mcheath (talk). at en.wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "house_split_level",
+  "group": "house",
+  "title": "Low split-level with shrubs",
+  "note": "Wide roof, clipped bushes",
+  "file": "References/house_split_level.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Splitlevelranchhouse.JPG",
+  "author": "Mcheath at English Wikipedia",
+  "licence": "Public domain"
+ },
+ {
+  "id": "garden_shed",
+  "group": "garden",
+  "title": "Striped shed and old fence",
+  "note": "Colourful shed, greenhouse, weathered boards",
+  "file": "References/garden_shed.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Backyard_shed,_Portage,_MI_49024.jpg",
+  "author": "Kzoo Cowboy",
+  "licence": "CC BY 2.0"
+ },
+ {
+  "id": "garden_backyard_durham",
+  "group": "garden",
+  "title": "Cabin in the trees",
+  "note": "Porch, steps, shaded lawn",
+  "file": "References/garden_backyard_durham.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:2009-05-03_Backyard_of_3126_Manchester_Dr_in_Durham.jpg",
+  "author": "Ildar Sagdejev (Specious)",
+  "licence": "CC BY-SA 4.0"
+ },
+ {
+  "id": "garden_back_patio",
+  "group": "garden",
+  "title": "Patio and picnic table",
+  "note": "Shade roof over a table",
+  "file": "References/garden_back_patio.jpg",
+  "source": "https://commons.wikimedia.org/wiki/File:Back_Patio_(746252296).jpg",
+  "author": "Ryan Snyder",
+  "licence": "CC BY 2.0"
+ },
+ {
+  "id": "idea_plywood",
+  "group": "jumps",
+  "title": "Plywood on bricks",
+  "note": "The classic street jump, with a second board to land on",
+  "sketch": "M50 100L125 62M118 100V66M126 100V63M205 62L280 100M203 100V63M212 100V66",
+  "path": "M125 58Q165 20 205 58"
+ },
+ {
+  "id": "idea_kicker",
+  "group": "jumps",
+  "title": "Skateboard kicker",
+  "note": "Curved wooden ramp: higher, shorter jumps",
+  "sketch": "M80 100Q130 98 150 52V100",
+  "path": "M152 48Q190 8 262 96"
+ },
+ {
+  "id": "idea_dirt",
+  "group": "jumps",
+  "title": "Dirt mounds in the garden",
+  "note": "A double: take off from one pile, land on the next",
+  "sketch": "M40 100Q75 98 100 60Q112 60 128 100M185 100Q200 60 214 60Q240 98 285 100",
+  "path": "M104 56Q158 14 212 56"
+ },
+ {
+  "id": "idea_truck",
+  "group": "jumps",
+  "title": "Moving truck and ramp",
+  "note": "Up the ramp, through the truck, out over the cab side",
+  "sketch": "M30 100L120 58H250V22H120V58M250 38H280L292 60V88H120M150 88a12 12 0 1 0 .1 0M260 88a12 12 0 1 0 .1 0",
+  "path": ""
+ },
+ {
+  "id": "idea_pond",
+  "group": "jumps",
+  "title": "Leap over the pond",
+  "note": "The fast line jumps the water, the safe line takes the bridge",
+  "sketch": "M60 100L118 68V100M212 100V74L270 100M122 100Q165 118 208 100",
+  "path": "M120 64Q165 22 212 70"
+ },
+ {
+  "id": "idea_pallet",
+  "group": "jumps",
+  "title": "Pallet table-top",
+  "note": "Ramp up, flat top, ramp down: easy at any speed",
+  "sketch": "M50 100L110 68H210L270 100M110 76H210M110 84H210M110 92H210M110 68V100M160 68V100M210 68V100",
+  "path": "M108 62Q160 30 212 62"
+ },
+ {
+  "id": "idea_plankseesaw",
+  "group": "jumps",
+  "title": "Plank seesaw",
+  "note": "A board on a log: it drops when you pass the middle",
+  "sketch": "M70 98L250 56M160 100a11 11 0 1 1 .1 0",
+  "path": ""
+ },
+ {
+  "id": "idea_hose",
+  "group": "jumps",
+  "title": "Garden hose bumps",
+  "note": "A row of small bumps across the path, to upset the car",
+  "sketch": "M60 100a9 9 0 0 1 18 0M100 100a9 9 0 0 1 18 0M140 100a9 9 0 0 1 18 0M180 100a9 9 0 0 1 18 0M220 100a9 9 0 0 1 18 0",
+  "path": "M50 84Q69 70 88 84T128 84T168 84T208 84T248 84"
+ },
+ {
+  "id": "idea_driveway",
+  "group": "jumps",
+  "title": "Steep driveway launch",
+  "note": "Down the drive and off the curb into the street",
+  "sketch": "M20 58H110L190 82H205V100",
+  "path": "M192 74Q232 60 268 96"
+ },
+ {
+  "id": "idea_fence",
+  "group": "jumps",
+  "title": "Fallen fence panel",
+  "note": "A broken panel leaning on a log: shortcut into the garden",
+  "sketch": "M70 100L190 60M100 92L104 97M130 82L134 87M160 72L164 77M182 100a12 12 0 1 1 .1 0",
+  "path": "M192 54Q232 30 280 94"
+ },
+ {
+  "id": "idea_lemonade",
+  "group": "props",
+  "title": "Lemonade stand",
+  "note": "Tables and a striped awning at the roadside",
+  "sketch": "M100 100V32M220 100V32M90 66H230M90 66V74H230V66M86 32L100 14H220L234 32ZM120 14V32M160 14V32M200 14V32",
+  "path": ""
+ },
+ {
+  "id": "idea_treehouse",
+  "group": "garden",
+  "title": "Tree house",
+  "note": "A cabin in a tree above the path, with a ladder",
+  "sketch": "M150 100V66M172 100V66M108 66H214V28H108ZM98 30L160 6L224 30M126 40H146V54H126ZM214 66L232 100M206 66L224 100",
+  "path": ""
+ },
+ {
+  "id": "idea_swing",
+  "group": "garden",
+  "title": "Swing set",
+  "note": "Drive between the posts, under the moving seats",
+  "sketch": "M60 100L84 26L108 100M212 100L236 26L260 100M84 26H236M130 26V78M148 26V78M126 78H152M176 26L184 76M194 26L202 76M180 76H206",
+  "path": ""
+ },
+ {
+  "id": "idea_beds",
+  "group": "garden",
+  "title": "Slalom between flower beds",
+  "note": "Tight turns between wooden boxes, seen from above",
+  "sketch": "M40 20H110V50H40ZM125 65H195V95H125ZM210 20H280V50H210Z",
+  "path": "M10 80Q80 90 118 56T200 52T310 84"
+ }
+]

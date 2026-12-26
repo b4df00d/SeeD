@@ -23,10 +23,10 @@ namespace Components
             count
         };
         Mode mode = Mode::targetOnly; // follow: the camera and its aim both follow the car. targetOnly: the camera stays where it is (WASD still moves it), only its aim follows the car. cameraOnly: the camera follows the car, its aim stays on the point it had when the mode began. onboard: the camera rides on the car's mount; WASD and left drag move the mount, in the car's frame. Delete the component to get the free-fly camera back. @enum(follow, targetOnly, cameraOnly, onboard)
-        float distance = 3.0f;      // behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)
-        float height = 2.0f;        // above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)
-        float lookAtHeight = 0.75f; // where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)
-        float smoothTime = 0.05f;   // seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)
+        float distance = 3.8f;      // behind the car, in chassis half lengths @drag(0.05, 0.5, 20) @enableIf(mode!=1)
+        float height = 2.5f;        // above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)
+        float lookAtHeight = 1.25f; // where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)
+        float smoothTime = 0.1f;   // seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)
         // Zoom: while following, the Camera's fovY is driven from the camera-to-car distance, in
         // METRES (not chassis multiples -- this is mostly for targetOnly, where that distance is
         // the camera's placement in the level). fovMin at distanceMin and closer, fovMax at
@@ -237,7 +237,7 @@ namespace RCBuggy
 
             auto& trans = fly.camera.Get<Components::Transform>();
             float scale = chaseCameraTarget.scale.load(std::memory_order_relaxed);
-            float lookAtHeight = fly.camera.Has<Components::FollowCamera>() ? fly.camera.Get<Components::FollowCamera>().lookAtHeight : 0.75f;
+            float lookAtHeight = fly.camera.Has<Components::FollowCamera>() ? fly.camera.Get<Components::FollowCamera>().lookAtHeight : Components::FollowCamera().lookAtHeight;
             float3 lookAt = float3(ComputeWorldMatrix(target)[3].xyz) + float3(0, lookAtHeight * scale, 0);
 
             if (!orbiting)

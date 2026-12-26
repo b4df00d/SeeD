@@ -67,9 +67,14 @@ private:
 };
 GameOptionsWindow gameOptionsWindow;
 
+#ifndef SEED_DEPLOY
+void OpenCricketHollow();       // CricketHollow.h
+#endif
+
 // In-game HUD (a GameWindow, UI.h), top left: a row of icon buttons.
 //   Exit        quits the game (to be replaced by a main menu)
 //   Cars        opens / closes the car picker (CarPicker.h)
+//   Cricket Hollow  loads the RC neighbourhood in place of the world (CricketHollow.h)
 //   Car setup   shows the editor with the RC Setup window (RCBuggy.h) open
 //   Track editor opens / closes the game's track editor (GameTrackEditor.h)
 //   Options     opens / closes the game options (GameOptionsWindow above)
@@ -112,6 +117,11 @@ public:
                 carPicker.Toggle();
             gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
         }
+#ifndef SEED_DEPLOY
+        ImGui::SameLine();
+        if (IconButton("cricketHollow", Icon::House, "Cricket Hollow: race in the neighbourhood"))
+            OpenCricketHollow();
+#endif
         ImGui::SameLine();
         // the two setup windows share the middle of the screen: opening one closes the other
         if (IconButton("car", Icon::CarSetup, "Car setup"))
@@ -163,7 +173,7 @@ private:
         }
     }
 
-    enum class Icon { Exit, Cars, Options, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
+    enum class Icon { Exit, Cars, Options, House, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
     static constexpr float pi = 3.14159265f;
 
     static bool IconButton(const char* id, Icon icon, const char* tooltip)
@@ -212,6 +222,15 @@ private:
                 dl->AddLine(ImVec2(c.x - r * 1.1f, y), ImVec2(c.x + r * 1.1f, y), col, t * 0.7f);
                 dl->AddCircleFilled(ImVec2(c.x + knobs[i] * r * 1.1f, y), r * 0.26f, col, 12);
             }
+            break;
+        }
+        case Icon::House:
+        {
+            // roof, walls, chimney, and a door left open in the background's colour
+            dl->AddTriangleFilled(ImVec2(c.x, c.y - r * 1.15f), ImVec2(c.x + r * 1.25f, c.y - r * 0.05f), ImVec2(c.x - r * 1.25f, c.y - r * 0.05f), col);
+            dl->AddRectFilled(ImVec2(c.x + r * 0.5f, c.y - r * 1.05f), ImVec2(c.x + r * 0.8f, c.y - r * 0.3f), col);
+            dl->AddRectFilled(ImVec2(c.x - r * 0.9f, c.y - r * 0.05f), ImVec2(c.x + r * 0.9f, c.y + r), col);
+            dl->AddRectFilled(ImVec2(c.x - r * 0.25f, c.y + r * 0.3f), ImVec2(c.x + r * 0.25f, c.y + r), IM_COL32(40, 40, 40, 255));
             break;
         }
         case Icon::CarSetup:

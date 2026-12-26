@@ -24,6 +24,7 @@ namespace Components
         float gravityFactor = 1.0f;    // scales the world gravity for this body
         uint  allowSleeping = 1;
         uint  isSensor = 0;            // reports overlaps without solving contacts
+        uint  startAsleep = 0;         // Dynamic: stays where it was placed until something touches it
     };
 
     struct CollisionShape : ComponentBase<CollisionShape>
@@ -1575,7 +1576,8 @@ private:
             IOs::Log("Physics: entity {} body creation failed -- max body count ({}) reached", entityId, (uint)maxBodies);
             return;
         }
-        bodyInterface.AddBody(body->GetID(), motionType == JPH::EMotionType::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+        bool still = motionType == JPH::EMotionType::Static || rigidBody.startAsleep != 0;
+        bodyInterface.AddBody(body->GetID(), still ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
 
         pendingMeshWarned.erase(entityId);
         failedBodies.erase(entityId);

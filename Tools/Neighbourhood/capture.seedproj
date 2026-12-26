@@ -1,0 +1,24 @@
+SEEDPROJ 1
+[settings]
+sourceDir Source
+cacheDir Cache
+startupScene 
+windowWidth 1280
+windowHeight 720
+vsync 0
+fullscreen 0
+asyncCompute 0
+upscalingTechnique 3
+dlssQuality 1
+lodDistanceMultiplier 0.01
+distanceCullingValue 16
+distanceCullingValueRT 6
+shaderStatsCsv 0
+playerSystem 0
+[calibration]
+capture short_cut Source\CricketHollow\CricketHollow.gltf out\short_cut.exr 0 90 0 40.495 1.794 -13.780 27.932 2.142 -9.280 65
+capture park Source\CricketHollow\CricketHollow.gltf out\park.exr 0 90 0 14.000 4.404 -8.500 27.000 2.538 1.500 65
+capture lap_144 Source\CricketHollow\CricketHollow.gltf out\lap_144.exr 0 90 0 37.572 2.191 -13.169 25.584 2.151 -13.477 64
+capture lap_208 Source\CricketHollow\CricketHollow.gltf out\lap_208.exr 0 90 0 13.546 2.844 13.527 25.470 3.599 14.348 64
+capture garden_mid Source\CricketHollow\CricketHollow.gltf out\garden_mid.exr 0 90 0 -26.414 2.076 4.306 -25.202 0.880 -7.928 62
+capture grid Source\CricketHollow\CricketHollow.gltf out\grid.exr 0 90 0 -17.486 0.976 -43.037 -4.157 1.322 -40.042 55

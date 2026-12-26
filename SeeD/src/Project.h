@@ -90,7 +90,7 @@ public:
 
     // [calibration] : offline render captures, run in order at startup and then the
     // app exits. Empty for every normal project, which is what keeps this free.
-    // One line each: capture <name> <scene> <output> <directOnly> <warmupFrames> [cameraSpeed m/frame]
+    // One line each: capture <name> <scene> <output> <directOnly> <warmupFrames> [cameraSpeed m/frame [px py pz tx ty tz fovY]]
     // Paths are project-relative and, like every other key here, may not contain
     // spaces. Kept relative here so Save() round-trips what was written; Setup()
     // Calibration::On takes its own copy with the paths resolved.
@@ -102,6 +102,8 @@ public:
         bool directOnly = false;
         uint warmupFrames = 120;
         float cameraSpeed = 0.0f; // m per frame along world X during warmup: exercises motion vectors / temporal reuse
+        bool hasView = false;     // the camera to use instead of the scene's. Consecutive entries of one scene load it once
+        float view[7] = {};       // position, target, vertical field of view in degrees
     };
     std::vector<CaptureEntry> captures;
 
@@ -249,7 +251,9 @@ public:
             {
                 f << "capture " << c.name << " " << c.scene << " " << c.output
                   << " " << (c.directOnly ? 1 : 0) << " " << c.warmupFrames;
-                if (c.cameraSpeed != 0.0f) f << " " << c.cameraSpeed;
+                if (c.cameraSpeed != 0.0f || c.hasView) f << " " << c.cameraSpeed;
+                if (c.hasView)
+                    for (float v : c.view) f << " " << v;
                 f << "\n";
             }
         }
@@ -406,6 +410,9 @@ private:
                 float cameraSpeed = 0.0f;
                 ss >> name >> scene >> output >> directOnly >> warmup;
                 if (!(ss >> cameraSpeed)) cameraSpeed = 0.0f;
+                e.hasView = true;
+                for (float& v : e.view)
+                    e.hasView = e.hasView && (bool)(ss >> v);
                 if (name.empty() || scene.empty() || output.empty()) continue;
                 e.name = name;
                 e.scene = scene;

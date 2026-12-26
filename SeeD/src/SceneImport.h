@@ -16,6 +16,7 @@ struct ImportedScene
         float3 scale;
         int parent = -1;              // index in nodes, -1 for the root
         std::vector<uint> meshes;     // indices in meshes
+        String components;            // more components, as text (ComponentTextFile.h)
     };
 
     struct Mesh
@@ -72,6 +73,7 @@ public:
         std::vector<World::Entity> nodeEntities = CreateNodes(scene, meshEntities, materialEntities);
         CreateLights(scene, nodeEntities);
         CreateCameras(scene, nodeEntities);
+        AddComponents(scene, nodeEntities);
         world.StructureChanged();
         return nodeEntities.empty() ? World::Entity{ entityInvalid } : nodeEntities[0];
     }
@@ -90,7 +92,10 @@ private:
                 std::filesystem::path besideScene = file.parent_path() / (std::string)texture;
                 std::error_code ec;
                 if (!texture.empty() && std::filesystem::is_regular_file(besideScene, ec))
+                {
                     texture = catalog.ImportName(besideScene);
+                    catalog.IndexFile(besideScene);     // the scene may lie outside the import path
+                }
             }
     }
 
@@ -359,6 +364,39 @@ private:
             IOs::Log("  light '{}' type {} intensity {:.4f} colour {:.3f} {:.3f} {:.3f} size {:.5f} range {}",
                      node.name.c_str(), (uint)l.light.type, (float)c.w, (float)c.x, (float)c.y, (float)c.z,
                      l.light.size, l.light.range);
+        }
+    }
+
+    // What the scene's own format cannot say: physics bodies, laps, render settings ...
+    void AddComponents(const ImportedScene& scene, const std::vector<World::Entity>& nodeEntities)
+    {
+        InitKnownComponents();
+        for (uint i = 0; i < scene.nodes.size(); i++)
+        {
+            const std::string text = scene.nodes[i].components;
+            if (text.empty())
+                continue;
+            World::Entity ent = nodeEntities[i];
+            std::vector<const ComponentInfo*> infos;
+            for (const ComponentInfo& info : knownComponents)
+                if (text.find(std::format("[{}]", info.name.c_str())) != std::string::npos)
+                    infos.push_back(&info);
+            for (const ComponentInfo* info : infos)
+                ent.Add(info->mask);
+            std::vector<ComponentTextFile::Section> sections;       // the pointers are taken once nothing moves any more
+            for (const ComponentInfo* info : infos)
+                sections.push_back({ info->name.c_str(), ent.Get(Components::MaskToBucket(info->mask)) });
+            std::string skipped;
+            std::istringstream stream(text);
+            ComponentTextFile::Read(stream, sections, true, skipped);
+            if (!skipped.empty())
+                IOs::Log("  components of '{}': skipped{}", scene.nodes[i].name.c_str(), skipped);
+            if (!ent.Has<Components::Instance>())
+                continue;
+            for (const ComponentInfo* info : infos)             // a component that wants a mesh takes the one its node draws
+                for (const MemberInfo& member : info->members)
+                    if (member.dataType == PropertyTypes::_Handle && member.dataTemplateType == Components::Mesh::mask)
+                        memcpy(ent.Get(Components::MaskToBucket(info->mask)) + member.offset, &ent.Get<Components::Instance>().mesh, member.size);
         }
     }
 

@@ -1,0 +1,18 @@
+SEEDPROJ 1
+[settings]
+sourceDir Source
+cacheDir Cache
+startupScene Source\CricketHollow\CricketHollow.gltf
+windowWidth 1280
+windowHeight 720
+vsync 0
+fullscreen 0
+asyncCompute 0
+upscalingTechnique 3
+dlssQuality 1
+lodDistanceMultiplier 0.01
+distanceCullingValue 16
+distanceCullingValueRT 6
+shaderStatsCsv 0
+playerSystem 1
+camera -15 1.5 -44.5 0 0.640 0 0.769

@@ -6,7 +6,8 @@
 // flag and no calibration-specific enforcement of render settings -- everything
 // a capture needs (resolution, upscaling, vsync) is already a project setting.
 //
-// Per entry: unload whatever is loaded, load the entry's scene, wait for
+// Per entry: unload whatever is loaded, load the entry's scene (unless it is there already and the
+// entry brings its own camera), wait for
 // streaming to settle, warm up, grab one frame, write it. One frame is enough
 // because DLSS-RR does the denoising; the warmup is what matters, since DLSS-RR
 // and the SHARC cache both converge from scratch.
@@ -87,7 +88,10 @@ public:
             // Clear() defers the entity release, so give it a couple of frames to
             // drain before the next scene arrives.
             if (framesInState == 1)
+            {
                 world.Clear();
+                loadedScene = "";
+            }
             else if (framesInState > unloadFrames)
             {
                 if (entryIndex >= captures.size())
@@ -100,6 +104,12 @@ public:
         case State::LoadScene:
         {
             auto& entry = captures[entryIndex];
+            if (loadedScene == entry.scene)
+            {
+                PlaceCamera(entry);
+                Enter(State::Warmup);
+                break;
+            }
             Log("[calibration] '{}' loading {}{}", entry.name.c_str(), entry.scene.c_str(),
                 entry.directOnly ? " (direct only)" : "");
             bool available = std::filesystem::exists((std::string)entry.scene);
@@ -117,6 +127,8 @@ public:
                 Enter(State::Unload);
                 break;
             }
+            loadedScene = entry.scene;
+            PlaceCamera(entry);
             renderer.mainView.raytracingContext.rtParameters.directOnly = entry.directOnly;
             idleFrames = 0;
             Enter(State::WaitAssets);
@@ -158,7 +170,7 @@ public:
             if (!CaptureTo(renderer, entry.name, entry.output))
                 exitCode = exitCaptureFailed; // keep going; the run reports at the end
             entryIndex++;
-            Enter(State::Unload);
+            Enter(SameScene() ? State::LoadScene : State::Unload);
             break;
         }
 
@@ -176,6 +188,7 @@ private:
 
     State state = State::Start;
     uint entryIndex = 0;
+    String loadedScene;
     uint framesInState = 0;
     uint idleFrames = 0;
     int exitCode = exitOk;
@@ -192,6 +205,36 @@ private:
             std::ofstream f((std::string)logPath, std::ios::app);
             if (f.is_open()) f << message << "\n";
         }
+    }
+
+    // The next entry only looks at the loaded scene from somewhere else.
+    bool SameScene() const
+    {
+        return entryIndex < captures.size() && captures[entryIndex].hasView && captures[entryIndex].scene == loadedScene
+            && captures[entryIndex].directOnly == captures[entryIndex - 1].directOnly;
+    }
+
+    void PlaceCamera(const CaptureEntry& entry)
+    {
+        if (!entry.hasView)
+            return;
+        World::Entity camera = world.First(Components::Camera::mask);
+        if (!camera.IsValid())
+            camera.Make(Components::Transform::mask | Components::WorldMatrix::mask | Components::Camera::mask, "Camera");
+        const float* v = entry.view;
+        float3 position = float3(v[0], v[1], v[2]);
+        float3 z = normalize(float3(v[3], v[4], v[5]) - position);
+        float3 x = normalize(cross(float3(0, 1, 0), z));
+        float3 y = cross(z, x);
+        auto& transform = camera.Get<Components::Transform>();
+        transform.position = position;
+        transform.rotation = MatrixToQuaternion(float3x3((float)x.x, (float)x.y, (float)x.z, (float)y.x, (float)y.y, (float)y.z, (float)z.x, (float)z.y, (float)z.z));
+        transform.scale = 1;
+        transform.version++;
+        auto& lens = camera.Get<Components::Camera>();
+        lens.fovY = v[6];
+        lens.nearClip = 0.02f;
+        lens.farClip = 8000.0f;
     }
 
     // Slides every camera along world X; the renderer rebuilds the camera matrix from the Transform

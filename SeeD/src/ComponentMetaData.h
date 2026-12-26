@@ -249,6 +249,7 @@ knownComponents.push_back(
 			{ "width", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, width), sizeof(Components::StartLine::width), "across the track (local X), centred on the entity. Metres, scale is ignored @drag(0.05, 0.1, 1000) @format(%.2f m)" },
 			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, height), sizeof(Components::StartLine::height), "above the entity origin (local Y). Drive through along the entity's local +Z (the arrow) for a lap to count @drag(0.05, 0.1, 1000) @format(%.2f m)" },
 			{ "below", PropertyTypes::_float, NULL, 1, offsetof(Components::StartLine, below), sizeof(Components::StartLine::below), "under the entity origin: a car whose reference point dips under the floor (suspension, landing a jump) still crosses @drag(0.01, 0, 100) @format(%.2f m)" },
+			{ "resetInPlace", PropertyTypes::_bool, NULL, 1, offsetof(Components::StartLine, resetInPlace), sizeof(Components::StartLine::resetInPlace), "a reset puts the car back on its wheels where it stands, not at the last gate it validated" },
 		}
  	}); 
 // LapTimer.h
@@ -259,6 +260,13 @@ knownComponents.push_back(
 			{ "width", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, width), sizeof(Components::Checkpoint::width), "across the track (local X) @drag(0.05, 0.1, 1000) @format(%.2f m)" },
 			{ "height", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, height), sizeof(Components::Checkpoint::height), "above the entity origin (local Y) @drag(0.05, 0.1, 1000) @format(%.2f m)" },
 			{ "below", PropertyTypes::_float, NULL, 1, offsetof(Components::Checkpoint, below), sizeof(Components::Checkpoint::below), "under the entity origin (see StartLine::below) @drag(0.01, 0, 100) @format(%.2f m)" },
+		}
+ 	}); 
+// Leaves.h
+knownComponents.push_back(
+ 	{ "Leaf", Components::Leaf::mask, nullptr, alignof(Components::Leaf), 
+ 		{
+			{ "fallsFrom", PropertyTypes::_float, NULL, 1, offsetof(Components::Leaf, fallsFrom), sizeof(Components::Leaf::fallsFrom), "m above where it lies: once settled there, it falls again from a tree. 0: it stays on the ground" },
 		}
  	}); 
 // Physic.h
@@ -275,6 +283,7 @@ knownComponents.push_back(
 			{ "gravityFactor", PropertyTypes::_float, NULL, 1, offsetof(Components::RigidBody, gravityFactor), sizeof(Components::RigidBody::gravityFactor), "scales the world gravity for this body" },
 			{ "allowSleeping", PropertyTypes::_uint, NULL, 1, offsetof(Components::RigidBody, allowSleeping), sizeof(Components::RigidBody::allowSleeping) },
 			{ "isSensor", PropertyTypes::_uint, NULL, 1, offsetof(Components::RigidBody, isSensor), sizeof(Components::RigidBody::isSensor), "reports overlaps without solving contacts" },
+			{ "startAsleep", PropertyTypes::_uint, NULL, 1, offsetof(Components::RigidBody, startAsleep), sizeof(Components::RigidBody::startAsleep), "Dynamic: stays where it was placed until something touches it" },
 		}
  	}); 
 // Physic.h

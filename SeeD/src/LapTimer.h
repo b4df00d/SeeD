@@ -15,6 +15,7 @@ namespace Components
         float width = 4.0f;     // across the track (local X), centred on the entity. Metres, scale is ignored @drag(0.05, 0.1, 1000) @format(%.2f m)
         float height = 2.0f;    // above the entity origin (local Y). Drive through along the entity's local +Z (the arrow) for a lap to count @drag(0.05, 0.1, 1000) @format(%.2f m)
         float below = 0.5f;     // under the entity origin: a car whose reference point dips under the floor (suspension, landing a jump) still crosses @drag(0.01, 0, 100) @format(%.2f m)
+        bool resetInPlace = false;  // a reset puts the car back on its wheels where it stands, not at the last gate it validated
     };
 
     // A gate a lap must go through, in index order, between two crossings of the StartLine: a lap that
@@ -163,6 +164,8 @@ namespace RCBuggy
 
         std::unordered_map<uint, CarLaps> cars;     // by entity id; the stored entity's rev is checked
         bool hasStartLine = false;
+        LapGate startGate;                          // when there is one
+        bool resetInPlace = false;                  // the StartLine's
         uint checkpointCount = 0;                   // as of this frame's Update, for the HUD
         bool wasPlaying = false;
 
@@ -204,17 +207,27 @@ namespace RCBuggy
         }
 
         // Driver::resetPose: the car goes back to the last gate it validated, and its lap stays valid
-        // (it lost the time, and skipped nothing). False when it validated none yet.
+        // (it lost the time, and skipped nothing). False, to right it where it stands, when it validated none
+        // yet or on a StartLine::resetInPlace. A car that fell off the world goes to its gate or the start line.
         bool RespawnPose(World::Entity vehicle, float3& position, quaternion& rotation)
         {
             auto found = cars.find(vehicle.id);
-            if (found == cars.end() || found->second.car.rev != vehicle.rev || !found->second.hasRespawn)
+            if (found == cars.end() || found->second.car.rev != vehicle.rev)
                 return false;
             CarLaps& car = found->second;
-            position = car.respawnPos;
-            rotation = car.respawnRot;
-            car.respawned = true;
-            return true;
+            car.respawned = car.hasRespawn;
+            PhysicsGetWorldPose(vehicle, position, rotation);
+            bool fell = (float)position.y < RCBuggy::Driver::fallOffHeight;
+            if (!fell && (resetInPlace || !car.hasRespawn))
+                return false;
+            if (car.hasRespawn)
+            {
+                position = car.respawnPos;
+                rotation = car.respawnRot;
+            }
+            else if (hasStartLine)
+                startGate.ResetPose(0.1f, position, rotation);
+            return car.hasRespawn || hasStartLine;
         }
 
         // The gate just validated becomes the car's respawn point, at the height the car crossed it
@@ -253,11 +266,11 @@ namespace RCBuggy
             // The first StartLine.
             World::EntityList lines = world->Query(Components::StartLine::mask, 0, true);
             hasStartLine = !lines.empty();
-            LapGate startGate;
             if (hasStartLine)
             {
                 World::Entity line = lines[0];
                 const Components::StartLine& sl = line.Get<Components::StartLine>();
+                resetInPlace = sl.resetInPlace;
                 startGate = LapGate(line, sl.width, sl.height, sl.below);
             }
 
