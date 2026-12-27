@@ -289,21 +289,88 @@ def squirrel(name):
     return m
 
 
+def rounded(half_x, half_z, corner, steps=5):
+    """A rectangle with round corners, seen from above."""
+    a = np.concatenate([np.linspace(k, k + 1, steps) * math.pi / 2 for k in range(4)])
+    x, z = np.cos(a), np.sin(a)
+    middle = np.repeat([(1, 1), (-1, 1), (-1, -1), (1, -1)], steps, 0) * [half_x - corner, half_z - corner]
+    return middle + np.stack([x, z], 1) * corner
+
+
+def shell(m, material, outline, profile, cap=True):
+    """Rings of an outline going up the outside. profile: (scale, height)."""
+    rows = [np.stack([outline[::-1, 0] * f, np.full(len(outline), y), outline[::-1, 1] * f], 1) for f, y in profile]
+    m.grid(material, rows, closed=True)
+    if cap:
+        m.face(material, rows[-1])
+
+
+def plank(m, material, a, b, width, thick, worn=0.004):
+    """A board from a to b, flat side up, its edges rounded over."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d = unit(b - a)
+    side = unit(cross(UP, d)) if abs(d[1]) < 0.99 else vec(1, 0, 0)
+    top, w, h = cross(d, side), width / 2, thick / 2
+    ring = [(w - worn, -h), (w, worn - h), (w, h - worn), (w - worn, h), (worn - w, h), (-w, h - worn), (-w, worn - h), (worn - w, -h)]
+    ends = [[p + d * inset + side * x * f + top * y * f for x, y in ring] for p, inset, f in ((a, 0, 0.94), (a, worn, 1), (b, -worn, 1), (b, 0, 0.94))]
+    for low, high in zip(ends, ends[1:]):
+        for k in range(8):
+            m.face(material, [low[k], low[(k + 1) % 8], high[(k + 1) % 8], high[k]][::-1], grain=d)
+    m.face(material, ends[0], grain=side)
+    m.face(material, ends[-1][::-1], grain=side)
+
+
+def tyre(m, x, y, z, radius, width, lugs, hub):
+    """A small wheel with its tread, its rim and its bolts. Axle along X."""
+    with m.at(x, y, z, roll=math.pi / 2):
+        w = width / 2
+        m.lathe("rubber", [(radius * 0.62, -w * 0.8), (radius * 0.80, -w), (radius * 0.94, -w * 0.9), (radius * 0.97, 0), (radius * 0.94, w * 0.9), (radius * 0.80, w), (radius * 0.62, w * 0.8)], 30)
+        for k in range(lugs):
+            a = 2 * math.pi * k / lugs
+            for s in (-1, 1):
+                p = lambda t, r, y: vec(math.cos(a + t) * r, y, math.sin(a + t) * r)
+                m.beam("rubber", p(0.35 / lugs * 6, radius * 0.955, s * w * 0.08), p(0, radius * 0.95, s * w * 0.9), radius * 0.09, radius * 0.09)
+        m.lathe(hub, [(radius * 0.64, -w * 0.62), (radius * 0.64, w * 0.62), (radius * 0.58, w * 0.66), (radius * 0.52, w * 0.40), (radius * 0.26, w * 0.34), (radius * 0.22, w * 0.95), (0.001, w * 1.0)], 24)
+        m.lathe(hub, [(0.001, -w * 1.0), (radius * 0.22, -w * 0.95), (radius * 0.26, -w * 0.34), (radius * 0.52, -w * 0.40), (radius * 0.58, -w * 0.66), (radius * 0.64, -w * 0.62)], 24)
+        for s in (-1, 1):
+            m.cylinder("steel", (0, s * w - 0.005, 0), radius * 0.10, 0.012, 6)
+
+
 def adirondack_chair(name):
-    """Slats, a low seat, wide arms; it looks along +Z."""
-    m = Mesh(name)
+    """Slats, a low seat, wide arms; it looks along +Z. Its paint has seen a few winters."""
+    m, wood = Mesh(name), "paint_worn"
     for k in range(6):
-        z = 0.32 - k * 0.095
-        m.box("paint_white", (-0.27, 0.36 - 0.022 * k, z - 0.085), (0.27, 0.378 - 0.022 * k, z), grain=(1, 0, 0))
-    for k in range(5):
-        x, high = -0.22 + 0.11 * k, 0.98 - 0.045 * abs(k - 2) ** 1.5
-        m.beam("paint_white", (x, 0.22, -0.20), (x, high, -0.52), 0.095, 0.018)
+        z = 0.30 - k * 0.095
+        y = 0.372 - 0.022 * k - 0.014 * math.sin(math.pi * (k + 0.5) / 6)
+        plank(m, wood, (-0.275, y, z), (0.275, y - 0.001 * (k % 2), z), 0.084, 0.020)
+        for x in (-0.262, 0.262):
+            m.cylinder("screw", (x, y + 0.0085, z), 0.0045, 0.002, 6)
+    for k in range(7):                      # a fan
+        t = k - 3
+        foot, head = vec(0.062 * t, 0.235, -0.20), vec(0.090 * t, 1.00 - 0.020 * abs(t) ** 1.7, -0.53)
+        side, d = vec(1, 0, 0), unit(head - foot)
+        out = cross(side, d)
+        rows = []
+        for f in np.linspace(0, 1, 9):
+            w = (0.027 + 0.014 * f) * (1 if f < 0.93 else math.sqrt(max(0.0, 1 - ((f - 0.93) / 0.075) ** 2)))
+            rows.append([foot + (head - foot) * f + side * x * w + out * y for x, y in ((-1, 0.007), (-0.88, 0.0095), (0.88, 0.0095), (1, 0.007), (1, -0.007), (0.88, -0.0095), (-0.88, -0.0095), (-1, -0.007))])
+        for low, high in zip(rows, rows[1:]):
+            for i in range(8):
+                m.face(wood, [low[i], low[(i + 1) % 8], high[(i + 1) % 8], high[i]], grain=d)
+        for y, z in ((0.33, -0.241), (0.68, -0.392)):
+            m.sphere("screw", (foot + (head - foot) * ((y - 0.235) / (head[1] - 0.235)) + out * 0.0095), 0.0045, 6)
     for s in (-1, 1):
-        m.beam("paint_white", (s * 0.29, 0.38, 0.32), (s * 0.29, 0.05, -0.66), 0.025, 0.12)
-        m.box("paint_white", (s * 0.29, 0, 0.24), (s * 0.315, 0.55, 0.33))
-        m.box("paint_white", (s * 0.25, 0.55, -0.42), (s * 0.39, 0.572, 0.40))
-        m.beam("paint_white", (s * 0.30, 0.55, -0.36), (s * 0.30, 0.12, -0.42), 0.025, 0.08)
-    m.beam("paint_white", (-0.30, 0.56, -0.37), (0.30, 0.56, -0.37), 0.07, 0.025)
+        plank(m, wood, (s * 0.292, 0.335, 0.33), (s * 0.292, 0.03, -0.70), 0.024, 0.115)
+        plank(m, wood, (s * 0.318, 0.0, 0.265), (s * 0.318, 0.545, 0.265), 0.024, 0.09)
+        arm = rounded(0.072, 0.42, 0.05, 6)
+        with m.at(s * 0.335, 0.545, -0.02):
+            shell(m, wood, arm, [(0.97, 0), (1, 0.004), (1, 0.017), (0.985, 0.021)])
+        plank(m, wood, (s * 0.332, 0.47, 0.30), (s * 0.332, 0.545, 0.17), 0.022, 0.05)
+        for z in (0.24, 0.29):
+            m.cylinder("screw", (s * 0.33, 0.565, z), 0.0045, 0.002, 6)
+    plank(m, wood, (-0.33, 0.53, -0.375), (0.33, 0.53, -0.375), 0.05, 0.025)
+    plank(m, wood, (-0.28, 0.255, -0.255), (0.28, 0.255, -0.255), 0.05, 0.025)
+    plank(m, wood, (-0.28, 0.33, 0.345), (0.28, 0.33, 0.345), 0.022, 0.10)
     return m
 
 
@@ -321,25 +388,31 @@ def leaning_ladder(name, height=3.1):
 
 
 def wheelbarrow(name):
+    """A pressed steel tray on ash handles, full of leaves."""
     m = Mesh(name)
-    lo, hi = [(-0.20, 0.26, -0.24), (0.20, 0.26, -0.24), (0.16, 0.24, 0.26), (-0.16, 0.24, 0.26)], [(-0.33, 0.56, -0.44), (0.33, 0.56, -0.44), (0.29, 0.52, 0.46), (-0.29, 0.52, 0.46)]
-    m.face("plastic_green", lo)
-    m.face("plastic_green", lo[::-1])
-    for k in range(4):
-        q = [lo[k], lo[(k + 1) % 4], hi[(k + 1) % 4], hi[k]]
-        m.face("plastic_green", q)
-        m.face("plastic_green", q[::-1])
-    m.tube("steel", [*hi, hi[0]], 0.010, 6)
-    wheel(m, 0, 0.19, 0.55, 0.19, 0.09, "plastic_red")
+    tray = [(0.20, 0.25, 0.012, 0.235, 0.06), (0.225, 0.275, 0.015, 0.243, 0.07), (0.262, 0.335, 0.015, 0.33, 0.08), (0.305, 0.415, 0.012, 0.455, 0.09), (0.325, 0.450, 0.010, 0.535, 0.09), (0.340, 0.466, 0.010, 0.538, 0.095)]
+    rows = [np.stack([(p := rounded(w, l, c, 6)[::-1])[:, 0], np.full(24, y) - 0.05 * p[:, 1], p[:, 1] + dz], 1) for w, l, dz, y, c in tray]
+    m.grid("enamel_green", rows, closed=True)
+    m.grid("enamel_green", [r[::-1] * [0.985, 1, 0.985] + [0, 0.004, 0] for r in rows], closed=True)
+    m.face("enamel_green", rows[0][::-1])
+    m.tube("enamel_green", [*rows[-1], rows[-1][0]], 0.0095, 7, caps=False)
+    tyre(m, 0, 0.19, 0.60, 0.19, 0.085, 22, "enamel_red")
+    m.tube("steel", [(-0.115, 0.19, 0.60), (0.115, 0.19, 0.60)], 0.009, 8)
     for s in (-1, 1):
-        m.tube("wood", [(s * 0.07, 0.19, 0.55), (s * 0.17, 0.25, 0.20), (s * 0.27, 0.46, -0.95)], 0.018, 8)
-        m.tube("rubber", [(s * 0.262, 0.44, -0.86), (s * 0.275, 0.47, -1.02)], 0.023, 8)
-        m.tube("steel", [(s * 0.20, 0.27, -0.10), (s * 0.24, 0.0, -0.28), (s * 0.22, 0.29, -0.42)], 0.012, 6)
+        m.tube("wood", [(s * 0.085, 0.185, 0.66), (s * 0.11, 0.205, 0.45), (s * 0.19, 0.25, 0.05), (s * 0.235, 0.33, -0.42), (s * 0.275, 0.455, -0.88)], [0.017, 0.019, 0.020, 0.019, 0.016], 8, grain=True)
+        m.tube("rubber", [(s * 0.271, 0.443, -0.84), (s * 0.274, 0.452, -0.87), (s * 0.284, 0.482, -0.99), (s * 0.285, 0.485, -1.0)], [0.020, 0.022, 0.0205, 0.012], 10)
+        for z, y in ((0.60, 0.19),):
+            m.box("steel", (s * 0.070, y - 0.03, z - 0.045), (s * 0.077, y + 0.03, z + 0.045))
+        m.tube("steel", [(s * 0.205, 0.265, 0.02), (s * 0.235, 0.12, -0.16), (s * 0.245, 0.012, -0.24), (s * 0.245, 0.010, -0.33), (s * 0.238, 0.13, -0.37), (s * 0.228, 0.31, -0.36)], 0.0115, 8)
+        m.beam("steel", (s * 0.10, 0.215, 0.50), (s * 0.15, 0.40, 0.42), 0.022, 0.004)
+        for z, y in ((0.22, 0.235), (-0.20, 0.292)):
+            m.cylinder("chrome", (s * (0.165 if z > 0 else 0.212), y + 0.006, z), 0.010, 0.012, 6)
+    m.beam("steel", (-0.24, 0.125, -0.165), (0.24, 0.125, -0.165), 0.020, 0.004)
     rng = np.random.default_rng(230)
-    for _ in range(170):                    # leaves to the brim
-        x, z = rng.uniform(-0.27, 0.27), rng.uniform(-0.40, 0.42)
-        a, b = rng.uniform(0, 6.28), rng.uniform(-0.5, 0.5)
-        c, u = vec(x, 0.55 + 0.10 * (1 - (x / 0.3) ** 2) * (1 - (z / 0.45) ** 2) + rng.uniform(-0.02, 0.02), z), vec(math.cos(a), b * 0.5, math.sin(a)) * 0.045
+    for _ in range(260):                    # leaves to the brim
+        x, z = rng.uniform(-0.29, 0.29), rng.uniform(-0.41, 0.43)
+        a, b = rng.uniform(0, 6.28), rng.uniform(-0.6, 0.6)
+        c, u = vec(x, 0.505 - 0.05 * z + 0.12 * (1 - (x / 0.31) ** 2) * (1 - (z / 0.46) ** 2) + rng.uniform(-0.02, 0.02), z), vec(math.cos(a), b * 0.5, math.sin(a)) * 0.048
         w = cross(u, unit(vec(b * 0.5, 1, 0.2)))
         m.face(("leaf_red", "leaf_orange", "leaf_yellow", "leaf_brown")[rng.integers(4)], [c - u + w, c + u + w, c + u - w, c - u - w], uv=[(0, 1), (0, 0), (1, 0), (1, 1)])
     return m
@@ -581,33 +654,80 @@ def balloons(name, colors, seed, height=1.1):
 
 
 def bicycle(name, color):
-    """Lying on its kickstand: leaning a little."""
-    m = Mesh(name)
-    R = 0.27
+    """On its kickstand, leaning a little; it looks along +Z."""
+    m, R = Mesh(name), 0.27
     with m.at(roll=0.16):
         for z in (-0.47, 0.47):
             with m.at(0, R, z, roll=math.pi / 2):
-                m.tube("rubber", ring(R - 0.02, 0, 28), 0.021, 8, caps=False)
-                m.tube("chrome", ring(R - 0.045, 0, 28), 0.008, 6, caps=False)
-                for k in range(14):
-                    m.beam("chrome", (0, 0.01 * (-1) ** k, 0), ((R - 0.045) * math.cos(k * 0.449), 0, (R - 0.045) * math.sin(k * 0.449)), 0.003)
-                m.cylinder("chrome", (0, -0.035, 0), 0.018, 0.07, 10)
-        crank, seat, head = vec(0, 0.25, -0.05), vec(0, 0.62, -0.20), vec(0, 0.63, 0.30)
-        for a, b in ((crank, seat), (crank, head - [0, 0.08, 0]), (seat - [0, 0.06, 0], head), (vec(0, R, -0.47), crank), (vec(0, R, -0.47), seat - [0, 0.05, 0])):
-            m.tube(color, [a, b], 0.016, 8)
-        for s in (-0.035, 0.035):
-            m.tube(color, [(s, R, 0.47), (s, 0.56, 0.33)], 0.010, 6)
-        m.tube(color, [(0, 0.55, 0.335), (0, 0.72, 0.265)], 0.015, 8)
-        m.tube("chrome", [(-0.27, 0.86, 0.16), (-0.16, 0.86, 0.22), (0, 0.72, 0.265), (0.16, 0.86, 0.22), (0.27, 0.86, 0.16)], 0.011, 8)
+                m.lathe("rubber", [(R - 0.036, -0.012), (R - 0.022, -0.021), (R - 0.006, -0.014), (R, 0), (R - 0.006, 0.014), (R - 0.022, 0.021), (R - 0.036, 0.012)], 44)
+                m.lathe("chrome", [(R - 0.050, -0.006), (R - 0.046, -0.014), (R - 0.034, -0.014), (R - 0.034, 0.014), (R - 0.046, 0.014), (R - 0.050, 0.006), (R - 0.050, -0.006)], 44)
+                for k in range(66):         # knobs
+                    a = k * 2 * math.pi / 66
+                    m.beam("rubber", (math.cos(a) * (R - 0.004), -0.010, math.sin(a) * (R - 0.004)), (math.cos(a + 0.03) * (R - 0.004), 0.010, math.sin(a + 0.03) * (R - 0.004)), 0.006, 0.008)
+                for k in range(28):         # laced: they leave the hub sideways
+                    a, side = k * 2 * math.pi / 28, (-1) ** k
+                    b = a + 0.75 * (1 if k % 4 < 2 else -1)
+                    m.tube("chrome", [(0.024 * math.cos(b), side * 0.026, 0.024 * math.sin(b)), ((R - 0.049) * math.cos(a), 0, (R - 0.049) * math.sin(a))], 0.0011, 3, caps=False)
+                m.lathe("chrome", [(0.006, -0.048), (0.012, -0.046), (0.012, -0.030), (0.028, -0.028), (0.028, -0.024), (0.013, -0.020), (0.013, 0.020), (0.028, 0.024), (0.028, 0.028), (0.012, 0.030), (0.012, 0.046), (0.006, 0.048)], 14)
+                m.box("lamp_amber", (0.12, -0.004, -0.018), (0.155, 0.004, 0.018))
+            arc = np.linspace(-0.3, 2.6, 22) if z < 0 else np.linspace(0.75, 2.35, 15)
+            m.grid(color, [[(x, R + (R + 0.020 - 40 * x * x * 0.35) * math.sin(a), z - (R + 0.020 - 40 * x * x * 0.35) * math.cos(a) * (1 if z < 0 else -1) * -1) for x in (0.026, 0.017, 0, -0.017, -0.026)] for a in arc])
+            m.grid(color, [[(x, R + (R + 0.018 - 40 * x * x * 0.35) * math.sin(a), z - (R + 0.018 - 40 * x * x * 0.35) * math.cos(a) * (1 if z < 0 else -1) * -1) for x in (-0.026, -0.017, 0, 0.017, 0.026)] for a in arc])
+        crank, seat, low, high = vec(0, 0.25, -0.05), vec(0, 0.60, -0.195), vec(0, 0.545, 0.335), vec(0, 0.655, 0.292)
+        for a, b, r in ((crank, seat, 0.0155), (crank, low, 0.0175), (seat - [0, 0.05, 0], high - [0, 0.02, 0], 0.0155), (low, high, 0.021)):
+            m.tube(color, [a, b], r, 12)
+        for p, d in ((crank, vec(1, 0, 0)), (seat - [0, 0.03, 0], unit(seat - crank)), (low, unit(high - low)), (high, unit(high - low))):
+            m.tube("chrome", [p - d * (0.036 if p is crank else 0.010), p + d * (0.036 if p is crank else 0.010)], 0.0235, 12)
         for s in (-1, 1):
-            m.tube("plastic_red", [(s * 0.21, 0.86, 0.19), (s * 0.30, 0.86, 0.14)], 0.016, 8)
-            m.beam("iron", crank, crank + vec(s * 0.05, s * 0.11, s * 0.05), 0.016)
-            m.box("plastic_black", crank + vec(s * 0.05, s * 0.11 - 0.01, s * 0.05 - 0.03), crank + vec(s * 0.13, s * 0.11 + 0.01, s * 0.05 + 0.03))
-        m.tube("chrome", [seat, seat + vec(0, 0.10, -0.03)], 0.011, 6)
-        m.sphere("plastic_black", (0, 0.735, -0.24), (0.065, 0.028, 0.13), 14)
-        with m.at(0.025, 0.25, -0.05, roll=math.pi / 2):
-            m.tube("chrome", ring(0.075, 0, 20), 0.006, 4, caps=False)
-    m.beam("chrome", (0, 0.24, -0.15), (-0.17, 0.0, -0.17), 0.012)
+            for a in (crank, seat - [0, 0.035, 0]):
+                m.tube(color, [a + [s * 0.012, 0, 0], (a + vec(0, R, -0.47)) / 2 + [s * 0.034, 0, 0], (s * 0.046, R, -0.47)], [0.011, 0.010, 0.008], 8)
+            m.tube(color, [(s * 0.030, 0.55, 0.335), (s * 0.034, 0.45, 0.375), (s * 0.044, R, 0.47)], [0.012, 0.011, 0.008], 8)
+            m.tube("steel", [(s * 0.05, R, -0.47), (s * 0.055, 0.60, -0.52)], 0.004, 6)
+            m.beam("iron", crank + [s * 0.045, 0, 0], crank + vec(s * 0.055, s * 0.125, s * 0.055), 0.016, 0.009)
+            pedal = crank + vec(s * 0.10, s * 0.125, s * 0.055)
+            for z in (-0.032, 0.032):
+                m.box("plastic_black", pedal + vec(-0.042, -0.009, z - 0.008), pedal + vec(0.042, 0.009, z + 0.008))
+                m.box("lamp_amber", pedal + vec(-0.030, -0.006, z * 1.27 - 0.0015), pedal + vec(0.030, 0.006, z * 1.27 + 0.0015))
+            m.tube("steel", [pedal - [s * 0.045, 0, 0], pedal + [s * 0.042, 0, 0]], 0.007, 8)
+            m.tube("rubber", [(s * 0.215, 0.850, 0.185), (s * 0.222, 0.850, 0.181), (s * 0.305, 0.846, 0.128), (s * 0.312, 0.846, 0.124)], [0.016, 0.0175, 0.0165, 0.018], 10)
+            m.tube("chrome", [(s * 0.19, 0.846, 0.205), (s * 0.215, 0.838, 0.225), (s * 0.285, 0.832, 0.180)], [0.007, 0.006, 0.004], 6)
+            m.tube("plastic_black", [(s * 0.19, 0.846, 0.21), (s * 0.13, 0.84, 0.33), (s * 0.03, 0.73, 0.36), (0, 0.60, 0.345) if s > 0 else (0, 0.52, 0.10)], 0.0028, 5, caps=False)
+            m.tube("chrome", [(s * 0.052, 0.60, -0.52), (s * 0.055, 0.615, -0.30), (s * 0.03, 0.605, -0.215)], 0.005, 6)
+        m.tube("chrome", [(0, 0.64, 0.297), (0, 0.735, 0.262), (0, 0.742, 0.275), (0, 0.742, 0.305)], 0.0115, 10)
+        m.tube("chrome", [(-0.31, 0.846, 0.125), (-0.20, 0.852, 0.195), (-0.11, 0.80, 0.27), (-0.05, 0.745, 0.305), (0.05, 0.745, 0.305), (0.11, 0.80, 0.27), (0.20, 0.852, 0.195), (0.31, 0.846, 0.125)], 0.0105, 10)
+        for z in np.linspace(-0.62, -0.32, 5):                                  # the rack
+            m.tube("chrome", [(-0.052, 0.605 - 0.00 * z, z), (0.052, 0.605, z)], 0.004, 6)
+        for s in (-1, 1):
+            m.tube("chrome", [(s * 0.052, 0.603, -0.63), (s * 0.052, 0.603, -0.30)], 0.005, 6)
+        m.box("lamp_red", (-0.018, 0.50, -0.76), (0.018, 0.535, -0.745))
+        with m.at(0, 0.655, 0.375):                                             # its headlamp
+            m.tube("chrome", [(0, 0, -0.045), (0, 0, -0.030), (0, 0, 0.010), (0, 0, 0.015)], [0.010, 0.026, 0.034, 0.034], 14, caps=False)
+            m.tube("lamp_glass", [(0, 0, 0.008), (0, 0, 0.018)], [0.033, 0.020], 14)
+        m.tube("chrome", [seat - [0, 0.02, 0], seat + vec(0, 0.105, -0.04)], 0.0125, 10)
+        rows = []
+        for t, half, y in ((-0.125, 0.030, 0.012), (-0.11, 0.066, 0.020), (-0.07, 0.074, 0.020), (-0.02, 0.055, 0.012), (0.04, 0.028, 0.009), (0.10, 0.017, 0.010), (0.125, 0.008, 0.004)):
+            rows.append([(half * math.cos(a), 0.722 + y + 0.018 * math.sin(a) if math.sin(a) > 0 else 0.722 + y + 0.030 * math.sin(a), -0.235 + t) for a in np.linspace(0, 2 * math.pi, 14, endpoint=False)])
+        m.grid("rubber", rows, closed=True)
+        m.face("rubber", rows[0][::-1])
+        m.face("rubber", rows[-1])
+        for s in (-1, 1):                                                       # its springs
+            m.tube("chrome", [(s * 0.035 + 0.011 * math.cos(a), 0.672 + a * 0.0011, -0.31 + 0.011 * math.sin(a)) for a in np.linspace(0, 31, 60)], 0.0022, 4, caps=False)
+        with m.at(0.048, 0.25, -0.05, roll=math.pi / 2):                        # chainring, guard
+            m.lathe("chrome", [(0.062, -0.002), (0.076, -0.002), (0.076, 0.002), (0.062, 0.002)], 30)
+            for k in range(5):
+                a = k * 2 * math.pi / 5
+                m.beam("chrome", (0, 0, 0), (0.066 * math.cos(a), 0, 0.066 * math.sin(a)), 0.012, 0.004)
+            for k in range(30):
+                a = k * 2 * math.pi / 30
+                m.beam("chrome", (0.074 * math.cos(a), 0, 0.074 * math.sin(a)), (0.082 * math.cos(a), 0, 0.082 * math.sin(a)), 0.005, 0.003)
+        for up in (-1, 1):                                                      # chain, link by link
+            a, b = vec(0.048, 0.25 + up * 0.080, -0.05), vec(0.048, R + up * 0.030, -0.47)
+            for k in range(34):
+                p, q = a + (b - a) * k / 34, a + (b - a) * (k + 0.86) / 34
+                m.beam("steel", p, q, 0.007 if k % 2 else 0.0045, 0.006)
+        with m.at(0.048, R, -0.47, roll=math.pi / 2):
+            m.lathe("steel", [(0.010, -0.002), (0.032, -0.002), (0.032, 0.002), (0.010, 0.002)], 16)
+    m.tube("chrome", [(-0.02, 0.24, -0.15), (-0.12, 0.075, -0.17), (-0.170, 0.006, -0.175), (-0.195, 0.004, -0.175)], 0.0065, 8)
     return m
 
 
@@ -627,17 +747,83 @@ def tricycle(name):
 
 
 def lawnmower(name):
-    m = Mesh(name)
-    m.box("plastic_red", (-0.26, 0.09, -0.32), (0.26, 0.22, 0.32))
-    m.lathe("plastic_red", [(0.24, 0.22), (0.20, 0.27), (0.13, 0.28)], 20)
-    m.lathe("plastic_black", [(0.13, 0.27), (0.14, 0.40), (0.10, 0.44), (0.01, 0.45)], 16)
-    m.box("steel", (0.10, 0.28, -0.08), (0.20, 0.38, 0.08))
-    for x in (-0.29, 0.29):
-        for z in (-0.25, 0.27):
-            wheel(m, x, 0.10, z, 0.10, 0.045, "plastic_white")
-        m.tube("steel", [(x * 0.8, 0.18, -0.28), (x * 0.8, 0.65, -0.75), (x * 0.8, 0.98, -1.05)], 0.012, 8)
-    m.tube("plastic_black", [(-0.235, 0.98, -1.05), (0.235, 0.98, -1.05)], 0.015, 8)
-    m.sphere("paint_charcoal", (0, 0.36, -0.52), (0.20, 0.17, 0.26), 14)
+    """A push mower with a season behind it. It looks along +Z."""
+    m, rng = Mesh(name), np.random.default_rng(231)
+    deck = rounded(0.265, 0.33, 0.13, 8)
+    shell(m, "enamel_red", deck, [(0.985, 0.055), (1.0, 0.060), (1.0, 0.150), (0.985, 0.166), (0.94, 0.176), (0.80, 0.182), (0.76, 0.190), (0.72, 0.212), (0.68, 0.218), (0.45, 0.220)])
+    shell(m, "underbody", deck[::-1] * 0.985, [(1, 0.16), (1, 0.056)], cap=False)
+    m.face("underbody", np.stack([deck[:, 0] * 0.98, np.full(len(deck), 0.12), deck[:, 1] * 0.98], 1))
+    for x in (-0.12, 0.12):                 # ribs pressed in the deck
+        m.tube("enamel_red", [(x * 1.25, 0.176, 0.27), (x * 1.6, 0.180, 0.10), (x * 1.6, 0.180, -0.12), (x * 1.25, 0.176, -0.27)], 0.009, 8)
+    chute = [(0.235, 0.165, 0.13), (0.235, 0.165, -0.11), (0.375, 0.075, -0.15), (0.375, 0.075, 0.17)]
+    m.face("plastic_black", chute[::-1] if cross(np.subtract(chute[1], chute[0]), np.subtract(chute[2], chute[0]))[1] < 0 else chute)
+    m.face("plastic_black", [np.subtract(p, (0, 0.006, 0)) for p in (chute if cross(np.subtract(chute[1], chute[0]), np.subtract(chute[2], chute[0]))[1] < 0 else chute[::-1])])
+    for z in (0.13, -0.11):
+        side = [(0.235, 0.165, z), (0.375, 0.075, z * 1.33), (0.375, 0.055, z * 1.33), (0.235, 0.075, z)]
+        m.face("plastic_black", side)
+        m.face("plastic_black", side[::-1])
+    m.tube("steel", [(0.240, 0.170, -0.13), (0.240, 0.170, 0.15)], 0.005, 6)
+    for x in (-1, 1):
+        for z in (-0.255, 0.255):
+            tyre(m, x * 0.300, 0.098, z, 0.098, 0.046, 20, "plastic_white")
+            m.beam("steel", (x * 0.262, 0.098, z), (x * 0.262, 0.175, z - 0.05), 0.026, 0.004)       # the height lever
+            m.sphere("plastic_black", (x * 0.265, 0.192, z - 0.062), (0.009, 0.014, 0.009), 8)
+    for k in range(9):                      # the cylinder's fins
+        shell(m, "steel_worn", rounded(0.075, 0.068, 0.012, 3) + [0.0, 0.115], [(0.98, 0.240 + 0.011 * k), (1, 0.241 + 0.011 * k), (1, 0.244 + 0.011 * k), (0.98, 0.245 + 0.011 * k)])
+    shell(m, "steel_worn", rounded(0.060, 0.055, 0.012, 3) + [0.0, 0.115], [(1, 0.215), (1, 0.345), (0.9, 0.350)])
+    shell(m, "steel_worn", rounded(0.105, 0.105, 0.03, 4), [(1, 0.216), (1, 0.262), (0.95, 0.272)])
+    m.tube("iron", [(0, 0.325, 0.185), (0, 0.325, 0.215)], 0.008, 6)            # the plug and its wire
+    m.tube("rubber", [(0, 0.325, 0.205), (0, 0.327, 0.235), (-0.05, 0.345, 0.225), (-0.10, 0.340, 0.12)], [0.010, 0.010, 0.004, 0.004], 7)
+    m.lathe("plastic_black", [(0.112, 0.268), (0.118, 0.272), (0.118, 0.345), (0.112, 0.362), (0.092, 0.372), (0.088, 0.380), (0.070, 0.384), (0.001, 0.385)], 30)
+    for k in range(18):                     # the slots of the starter
+        a = k * 2 * math.pi / 18
+        m.beam("grille", (0.078 * math.cos(a), 0.3835, 0.078 * math.sin(a)), (0.030 * math.cos(a), 0.3855, 0.030 * math.sin(a)), 0.006, 0.003)
+    m.lathe("enamel_red", [(0.024, 0.384), (0.024, 0.390), (0.001, 0.391)], 16)
+    with m.at(-0.135, 0.285, -0.01):        # tank, its cap
+        shell(m, "enamel_red", rounded(0.038, 0.085, 0.022, 5), [(0.93, 0), (1, 0.010), (1, 0.072), (0.92, 0.084)])
+        m.cylinder("plastic_black", (0, 0.084, 0.035), 0.021, 0.016, 14)
+    with m.at(0.150, 0.262, 0.045):         # muffler
+        shell(m, "steel", rounded(0.028, 0.058, 0.012, 4), [(0.95, 0), (1, 0.006), (1, 0.068), (0.95, 0.074)])
+        for k in range(5):
+            m.box("grille", (0.0275, 0.014 + 0.011 * k, -0.040), (0.0292, 0.019 + 0.011 * k, 0.040))
+    with m.at(0.115, 0.270, -0.105, 0.6):   # air filter
+        shell(m, "plastic_black", rounded(0.042, 0.050, 0.016, 4), [(1, 0), (1, 0.060), (0.9, 0.070)])
+        m.cylinder("chrome", (0, 0.070, 0), 0.006, 0.010, 6)
+    m.tube("steel", [(-0.075, 0.225, -0.095), (-0.075, 0.300, -0.115)], 0.010, 8)       # dipstick
+    m.cylinder("plastic_yellow", (-0.075, 0.298, -0.115), 0.014, 0.014, 10)
+    for s in (-1, 1):
+        m.tube("chrome", [(s * 0.225, 0.165, -0.275), (s * 0.235, 0.300, -0.375), (s * 0.235, 0.620, -0.680)], 0.0115, 10)
+        m.tube("chrome", [(s * 0.218, 0.560, -0.625), (s * 0.218, 0.930, -0.980), (s * 0.200, 0.965, -1.020), (s * 0.160, 0.972, -1.030)], 0.0115, 10)
+        m.box("steel", (s * 0.212, 0.150, -0.300), (s * 0.236, 0.200, -0.255))
+        for t in (0.575, 0.610):            # butterfly nuts
+            p = vec(s * 0.244, t, -0.64 - (t - 0.575))
+            m.cylinder("steel", p - [0, 0.006, 0], 0.008, 0.012, 8)
+            m.beam("plastic_black", p + [s * 0.012, -0.018, 0], p + [s * 0.012, 0.018, 0], 0.012, 0.007)
+    m.tube("chrome", [(-0.170, 0.971, -1.029), (0.170, 0.971, -1.029)], 0.0115, 10)
+    m.tube("rubber", [(-0.165, 0.971, -1.029), (0.165, 0.971, -1.029)], 0.0165, 12)
+    m.tube("chrome", [(-0.216, 0.740, -0.800), (0.216, 0.740, -0.800)], 0.0095, 8)
+    m.tube("steel", [(-0.215, 0.875, -0.930), (-0.190, 0.935, -0.945), (-0.15, 0.945, -0.960), (0.15, 0.945, -0.960), (0.190, 0.935, -0.945), (0.215, 0.875, -0.930)], 0.0045, 6)      # the bar you hold
+    m.tube("plastic_black", [(0.212, 0.875, -0.930), (0.226, 0.62, -0.70), (0.222, 0.36, -0.44), (0.12, 0.27, -0.22), (0.10, 0.28, -0.13)], 0.0035, 5)
+    m.tube("linen", [(0.0, 0.350, -0.115), (0.10, 0.52, -0.42), (0.200, 0.705, -0.770)], 0.0022, 5)      # the cord, and its handle
+    m.beam("plastic_black", (0.170, 0.715, -0.775), (0.235, 0.700, -0.768), 0.014, 0.018)
+    rows = []                               # the bag sags behind the deck
+    for t, half, low, high in ((-0.27, 0.13, 0.13, 0.30), (-0.32, 0.165, 0.10, 0.40), (-0.42, 0.185, 0.075, 0.455), (-0.55, 0.190, 0.065, 0.470), (-0.68, 0.180, 0.080, 0.450), (-0.76, 0.150, 0.115, 0.400), (-0.79, 0.090, 0.18, 0.33)):
+        a = np.linspace(0, 2 * math.pi, 28, endpoint=False)
+        c, s = np.cos(a), np.sin(a)
+        square = (np.abs(c) ** 4 + np.abs(s) ** 4) ** -0.25
+        crease = 1 + 0.018 * np.sin(5 * a + 14 * t) + 0.012 * np.sin(11 * a - 31 * t)
+        rows.append(np.stack([half * c * square * crease, (low + high) / 2 + (high - low) / 2 * s * square * crease, np.full(28, t) + 0.008 * np.sin(4 * a)], 1))
+    facing = np.cross(rows[1][1] - rows[1][0], rows[2][0] - rows[1][0])[0] > 0
+    rows = rows if facing else [r[::-1] for r in rows]
+    m.grid("canvas_dark", rows, closed=True)
+    m.face("canvas_dark", rows[-1])
+    m.face("canvas_dark", rows[-1][::-1])
+    m.tube("steel", [(-0.17, 0.27, -0.30), (-0.17, 0.455, -0.36), (0.17, 0.455, -0.36), (0.17, 0.27, -0.30)], 0.006, 6)
+    for _ in range(90):                     # clippings
+        a, f = rng.uniform(0, 6.28), rng.uniform(0.62, 0.97)
+        x, z = 0.262 * f * math.cos(a), 0.325 * f * math.sin(a)
+        d, y = vec(math.cos(a * 7), 0, math.sin(a * 7)) * 0.012, 0.187 if f > 0.75 else 0.222
+        m.face("blade", [vec(x, y, z) - d, vec(x, y + 0.002, z) + cross(UP, d) * 0.14, vec(x, y + 0.004, z) + d])
     return m
 
 
@@ -948,9 +1134,28 @@ def doghouse(name):
 
 
 def birdbath(name):
-    m = Mesh(name)
-    m.lathe("stone", [(0.20, 0), (0.20, 0.05), (0.13, 0.09), (0.07, 0.18), (0.065, 0.50), (0.10, 0.58), (0.28, 0.66), (0.34, 0.74), (0.32, 0.75), (0.24, 0.69), (0, 0.67)], 28)
-    m.lathe("water", [(0.29, 0.725), (0, 0.725)], 28)
+    """A fluted foot, a shell of a bowl, moss where it overflows."""
+    m, rng = Mesh(name), np.random.default_rng(232)
+    m.lathe("stone_pale", [(0.215, -0.02), (0.215, 0.035), (0.205, 0.048), (0.185, 0.052), (0.180, 0.080), (0.150, 0.098), (0.110, 0.115), (0.085, 0.135)], 40)
+    a = np.linspace(0, 2 * math.pi, 80, endpoint=False)
+    rows = []
+    for y, r in ((0.13, 0.085), (0.15, 0.078), (0.24, 0.066), (0.38, 0.058), (0.50, 0.062), (0.545, 0.072)):
+        flute = r * (1 - 0.085 * np.abs(np.sin(a * 8)) ** 0.6 * (0.14 < y < 0.54))
+        rows.append(np.stack([flute * np.cos(-a), np.full(80, y), flute * np.sin(-a)], 1))
+    m.grid("stone_pale", rows, closed=True)
+    m.lathe("stone_pale", [(0.072, 0.540), (0.092, 0.548), (0.096, 0.562), (0.084, 0.576), (0.100, 0.590)], 40)
+    bowl = []
+    for r, y, scallop in ((0.10, 0.588, 0), (0.20, 0.618, 0.004), (0.285, 0.665, 0.009), (0.335, 0.712, 0.014), (0.350, 0.735, 0.016), (0.348, 0.744, 0.016), (0.332, 0.742, 0.014), (0.312, 0.722, 0.008), (0.24, 0.694, 0.003), (0.10, 0.680, 0), (0.002, 0.678, 0)):
+        reach = r + scallop * np.cos(a * 16)
+        bowl.append(np.stack([reach * np.cos(-a), y + 0.4 * scallop * np.cos(a * 16), reach * np.sin(-a)], 1))
+    m.grid("stone_pale", bowl, closed=True)
+    m.lathe("water", [(0.317, 0.722), (0.002, 0.722)][::1], 40)
+    for k in range(5):                      # leaves afloat
+        x, z, turn = rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), rng.uniform(0, 6.28)
+        u, w = vec(math.cos(turn), 0, math.sin(turn)) * 0.04, vec(-math.sin(turn), 0, math.cos(turn)) * 0.04
+        c = vec(x, 0.7245, z)
+        m.face(("leaf_red", "leaf_orange", "leaf_yellow")[k % 3], [c - u + w, c + u + w, c + u - w, c - u - w], uv=[(0, 1), (0, 0), (1, 0), (1, 1)])
+    m.grid("moss", [[(1.004 * (r + 0.001) * math.cos(-t), y, 1.004 * (r + 0.001) * math.sin(-t)) for t in np.linspace(0.6, 3.2, 24)] for y, r in ((0.13, 0.086), (0.24, 0.067), (0.38, 0.059), (0.50, 0.063))], uv=[[(k / 23, 1 - f) for k in range(24)] for f in (0, 0.3, 0.7, 1)])
     return m
 
 

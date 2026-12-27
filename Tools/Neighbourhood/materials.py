@@ -69,27 +69,27 @@ def cells(seed, n, x, y):
     return first, second, value
 
 
-def cracks(seed, n, width):
-    u, v = coordinates()
-    wander = 0.05
-    first, second, _ = cells(seed, n, u + wander * (noise(seed + 50, 3, 40) - 0.5), v + wander * (noise(seed + 51, 3, 40) - 0.5))
-    return 1 - smooth(0, width * n, second - first)
-
-
 def asphalt():
-    grain, patch = noise(1, 60, 400), noise(2, 1, 5)
-    crack = cracks(3, 3, 0.004) * smooth(0.52, 0.62, noise(4, 1, 3))
-    stones = smooth(0.62, 0.75, grain)
-    color = mix((0.285, 0.282, 0.28), (0.365, 0.358, 0.345), patch) * (0.75 + 0.5 * grain[..., None])
-    color = mix(color, (0.56, 0.54, 0.50), stones * 0.5) * (1 - 0.75 * crack[..., None])
-    return color, normal_map(noise(1, 200, 500) * 0.5 - crack, 0.8)
+    """Crushed stones of three sizes, worn flat, in bitumen gone grey. The cracks are geometry, see cracks.py."""
+    size = 2048
+    u, v = coordinates(size)
+    grain, patch, pores = noise(1, 200, 900, size=size), noise(2, 1, 6, size=size), noise(3, 40, 160, size=size)
+    color, height = mix((0.225, 0.222, 0.22), (0.30, 0.295, 0.285), patch) * (0.72 + 0.56 * grain[..., None]), 0.25 * grain
+    kinds = np.array([(0.40, 0.39, 0.37), (0.33, 0.33, 0.335), (0.48, 0.455, 0.42), (0.27, 0.265, 0.26), (0.43, 0.38, 0.33), (0.36, 0.355, 0.34)])
+    for k, (n, present) in enumerate(((430, 0.55), (290, 0.50), (180, 0.28))):
+        first, second, pick = cells(4 + k, n, u, v)
+        stone = (pick < present) * smooth(0.10, 0.28, second - first) * (first < 0.55)
+        tone = kinds[(pick * 991 % len(kinds)).astype(int)] * (0.82 + 0.36 * (pick * 53 % 1))[..., None] * (0.85 + 0.3 * grain[..., None])
+        color, height = mix(color, tone, stone * 0.85), np.maximum(height, stone * (0.55 + 0.15 * k))
+    pit = smooth(0.66, 0.76, pores)
+    return color * (1 - 0.45 * pit[..., None]), normal_map(height - 0.6 * pit, 1.1)
 
 
 def concrete():
     grain, stain = noise(5, 40, 350), noise(6, 1, 8)
-    crack = cracks(7, 2, 0.002) * smooth(0.58, 0.66, noise(8, 1, 3))
-    color = mix((0.50, 0.485, 0.45), (0.66, 0.645, 0.61), stain) * (0.86 + 0.28 * grain[..., None]) * (1 - 0.6 * crack[..., None])
-    return color, normal_map(grain * 0.4 - crack, 2)
+    dirt, bubbles = smooth(0.45, 0.85, noise(7, 1, 9)), smooth(0.74, 0.80, noise(8, 130, 330))
+    color = mix((0.50, 0.485, 0.45), (0.66, 0.645, 0.61), stain) * (0.86 + 0.28 * grain[..., None]) * (1 - 0.30 * bubbles[..., None])
+    return mix(color, (0.40, 0.375, 0.33), dirt * 0.45), normal_map(grain * 0.4 - 0.6 * bubbles, 2)
 
 
 def sidewalk():     # one slab per tile, a tooled joint at its edge
@@ -249,15 +249,6 @@ def wheel_track():
     u, _ = coordinates(size)
     alpha = noise(80, 60, 400, size=size) + 0.6 * (noise(81, 1, 8, (1, 0.4), size) - 0.5) > 0.52 + 0.55 * np.abs(2 * u - 1) ** 2
     return np.concatenate([mix((0.36, 0.355, 0.345), (0.47, 0.46, 0.44), noise(82, 80, 400, size=size)), alpha[..., None].astype(float)], 2)
-
-
-def crazing(seed):
-    """Tired asphalt, broken like a dry pond."""
-    u, v = coordinates()
-    first, second, _ = cells(seed, 13, u + 0.03 * (noise(seed + 1, 3, 40) - 0.5), v + 0.03 * (noise(seed + 2, 3, 40) - 0.5))
-    reach = np.hypot(u - 0.5, v - 0.5) * 2 + 0.9 * (noise(seed + 3, 1, 6) - 0.5)
-    alpha = (second - first < 0.085 * (1 - reach) + 0.03) & (reach < 0.85)
-    return np.concatenate([np.ones((SIZE, SIZE, 3)) * 0.10, alpha[..., None].astype(float)], 2)
 
 
 def oil_film():
@@ -597,7 +588,7 @@ def write_textures(folder):
             "leaves_red": leaves(28, (0.60, 0.13, 0.08), (0.34, 0.06, 0.05), 95, 0.17, 0.62),
             "leaves_yellow": leaves(29, (0.66, 0.63, 0.15), (0.38, 0.44, 0.09), 110, 0.13, 0.45),
             "leaves_small": leaves(30, (0.24, 0.40, 0.12), (0.10, 0.20, 0.06), 190, 0.10, 0.55),
-            "pine_spray": pine_spray(), "grass_blade": grass_blade(), "rubber_marks": rubber_marks(), "silt": silt(), "grime": grime(), "oil_film": oil_film(), "moss": moss(), "rut": rut(), "earth": spot(115, 6, 60, 0.36, (0.23, 0.175, 0.125), (0.42, 0.33, 0.24)), "damp": spot(120, 3, 40, 0.30, (0.14, 0.138, 0.135), (0.20, 0.197, 0.19)), "wheel_track": wheel_track(), "crazing_0": crazing(83), "crazing_1": crazing(87), "road_paint": road_paint(),
+            "pine_spray": pine_spray(), "grass_blade": grass_blade(), "rubber_marks": rubber_marks(), "silt": silt(), "grime": grime(), "oil_film": oil_film(), "moss": moss(), "rut": rut(), "earth": spot(115, 6, 60, 0.36, (0.23, 0.175, 0.125), (0.42, 0.33, 0.24)), "damp": spot(120, 3, 40, 0.30, (0.14, 0.138, 0.135), (0.20, 0.197, 0.19)), "drip": spot(125, 20, 120, 0.42, (0.16, 0.15, 0.14), (0.27, 0.255, 0.235)), "wheel_track": wheel_track(), "road_paint": road_paint(),
             **dict(zip(chalk.DRAWINGS, workers.map(drawing, chalk.DRAWINGS.values(), range(100, 200)))), **dict(zip(chalk.LINES, workers.map(chalk_line, chalk.LINES.values(), range(200, 300, 20)))),
             "leaf_red": maple_leaf(40, (0.72, 0.16, 0.05), (0.36, 0.04, 0.03)), "leaf_orange": maple_leaf(41, (0.88, 0.42, 0.06), (0.55, 0.17, 0.03)),
             "leaf_yellow": maple_leaf(42, (0.92, 0.72, 0.14), (0.62, 0.38, 0.06)), "leaf_brown": maple_leaf(43, (0.46, 0.27, 0.12), (0.22, 0.11, 0.05)),
@@ -628,11 +619,11 @@ def surface(name, tile, rough, color=(1, 1, 1)):
 
 
 MATERIALS = {
-    "asphalt": surface("asphalt", 2.0, 0.9), "concrete": surface("concrete", 2.5, 0.85), "sidewalk": surface("sidewalk", 1.5, 0.85),
+    "asphalt": surface("asphalt", 2.0, 0.9, (1.36, 1.36, 1.36)), "concrete": surface("concrete", 2.5, 0.85), "sidewalk": surface("sidewalk", 1.5, 0.85),
     "grass": surface("grass", 2.0, 0.95, (1.25, 1.2, 1.0)), "soil": surface("soil", 1.2, 1.0), "gravel": surface("gravel", 0.55, 0.95),
     "brick": surface("brick_red", 1.8, 0.88), "pavers": surface("pavers", 1.1, 0.85), "bark": surface("bark", 0.9, 0.95), "bark_smooth": surface("bark_smooth", 0.9, 0.9), "moss": dict(map="moss", rough=1.0, specular=0.2, cutout=True), "earth": dict(map="earth", rough=1.0, specular=0.2, cutout=True),
     "rut": dict(map="rut", rough=1.0, specular=0.2, cutout=True), "damp": dict(map="damp", rough=0.35, cutout=True), "crack_dirt": surface("soil", 0.8, 1.0, (1.10, 1.18, 1.22)), "straw": dict(color=(0.40, 0.34, 0.17), rough=0.85, two_sided=True),
-    "stone_pale": surface("concrete", 0.6, 0.8, (1.0, 0.95, 0.86)), "brick_edge": surface("stucco", 0.5, 0.9, (0.40, 0.17, 0.115)), "brick_edge_dark": surface("stucco", 0.5, 0.9, (0.27, 0.13, 0.10)),
+    "pebbles": dict(map="gravel", tile=4.0, rough=0.9, color=(1.75, 1.78, 1.82)), "stone_pale": surface("concrete", 0.6, 0.8, (1.0, 0.95, 0.86)), "brick_edge": surface("stucco", 0.5, 0.9, (0.40, 0.17, 0.115)), "brick_edge_dark": surface("stucco", 0.5, 0.9, (0.27, 0.13, 0.10)),
     "sand": surface("stucco", 0.35, 0.95, (0.86, 0.66, 0.40)), "sand_wet": surface("stucco", 0.35, 0.9, (0.70, 0.50, 0.29)),
     "terracotta": dict(color=(0.52, 0.24, 0.13), rough=0.8),
     "stone": surface("concrete", 0.8, 0.8, (0.75, 0.72, 0.68)), "stone_warm": surface("concrete", 0.7, 0.85, (0.78, 0.66, 0.52)), "stone_dark": surface("concrete", 0.9, 0.85, (0.50, 0.49, 0.47)),
@@ -648,8 +639,9 @@ MATERIALS = {
     "plywood": surface("plywood", 1.5, 0.75), "ply_light": surface("wood", 1.4, 0.8, (1.0, 1.0, 0.95)), "ply_dark": surface("wood", 1.4, 0.85, (0.55, 0.46, 0.38)), "screw": dict(color=(0.30, 0.29, 0.27), metal=1.0, rough=0.5),
     "tread_plate": dict(surface("tread_plate", 0.8, 0.45), metal=1.0), "steel_worn": dict(surface("concrete", 0.9, 0.42, (0.80, 0.80, 0.80)), metal=1.0),
     "paint_chipped_orange": surface("chipped_orange", 1.0, 0.55), "paint_chipped_red": surface("chipped_red", 1.0, 0.6), "paint_chipped_blue": surface("chipped_blue", 1.0, 0.6),
+    "enamel_green": surface("scuffed_white", 0.7, 0.4, (0.09, 0.40, 0.17)), "paint_worn": surface("scuffed_white", 0.8, 0.65, (1.0, 0.99, 0.95)), "canvas_dark": surface("stucco", 0.16, 0.95, (0.10, 0.11, 0.125)),
     "mat_blue": surface("stucco", 0.4, 0.8, (0.05, 0.17, 0.40)), "tape_grey": dict(color=(0.30, 0.31, 0.32), rough=0.45),
-    "silt": dict(map="silt", rough=1.0, cutout=True), "oil_film": dict(map="oil_film", rough=0.95, specular=0.1, cutout=True), "wheel_track": dict(map="wheel_track", rough=0.75, cutout=True), "crazing_0": dict(map="crazing_0", rough=0.95, specular=0.1, cutout=True), "crazing_1": dict(map="crazing_1", rough=0.95, specular=0.1, cutout=True),
+    "silt": dict(map="silt", rough=1.0, cutout=True), "oil_film": dict(map="oil_film", rough=0.95, specular=0.1, cutout=True), "wheel_track": dict(map="wheel_track", rough=0.75, cutout=True),
     "feather": dict(color=(0.022, 0.021, 0.026), rough=0.45), "feather_brown": dict(color=(0.16, 0.11, 0.075), rough=0.7), "robin": dict(color=(0.50, 0.16, 0.05), rough=0.75), "fur": dict(color=(0.23, 0.13, 0.07), rough=0.9), "fur_pale": dict(color=(0.55, 0.47, 0.38), rough=0.9),
     "oil": dict(color=(0.018, 0.016, 0.015), rough=0.28),
     "water_puddle": dict(color=(0.022, 0.022, 0.024), rough=0.02),
@@ -659,7 +651,9 @@ MATERIALS = {
     "blade_lush": dict(color=(0.085, 0.19, 0.040), rough=0.7, specular=0.3, two_sided=True, through=(0.28, 0.55, 0.08)),
     "road_yellow": dict(map="road_paint", rough=0.8, cutout=True, color=(0.88, 0.47, 0.04)),
     "kerb_red": surface("concrete", 2.5, 0.6, (0.95, 0.13, 0.09)), "kerb_white": surface("concrete", 2.5, 0.6, (1.35, 1.35, 1.32)),
-    "rubber_marks": dict(map="rubber_marks", rough=0.6, cutout=True), "tar": dict(color=(0.022, 0.022, 0.024), rough=0.9, specular=0.3), "asphalt_new": surface("asphalt", 2.0, 0.85, (0.50, 0.50, 0.52)),
+    "rubber_marks": dict(map="rubber_marks", rough=0.6, cutout=True), "tar": dict(color=(0.034, 0.034, 0.037), rough=0.7, specular=0.4), "asphalt_new": surface("asphalt", 2.0, 0.85, (0.58, 0.58, 0.61)), "asphalt_old": surface("asphalt", 2.0, 0.92, (1.66, 1.63, 1.57)), "asphalt_dark": surface("asphalt", 2.0, 0.88, (1.02, 1.02, 1.04)),
+    "drip": dict(map="drip", rough=0.7, cutout=True), "grit": surface("stucco", 0.18, 1.0, (0.47, 0.40, 0.31)), "crack": surface("soil", 0.5, 1.0, (0.42, 0.44, 0.48)), "pothole": surface("gravel", 0.7, 1.0, (0.62, 0.62, 0.64)), "concrete_old": surface("concrete", 2.5, 0.9, (0.80, 0.78, 0.74)),
+    "sidewalk_old": surface("sidewalk", 1.5, 0.9, (0.82, 0.80, 0.76)), "sidewalk_pale": surface("sidewalk", 1.5, 0.85, (1.10, 1.09, 1.07)),
     "board_chevron": dict(map="board_chevron", rough=0.6), "barricade": dict(map="barricade", rough=0.45), "tape": dict(map="tape", rough=0.5, two_sided=True),
     "sign_detour": dict(map="sign_detour", rough=0.5), "sign_closed": dict(map="sign_closed", rough=0.5), "sign_jump": dict(map="sign_jump", rough=0.7),
     "curtains_lit": dict(map="curtains", rough=0.04, glow=2.2, glow_map="curtains_lit"), "blinds_lit": dict(map="blinds", rough=0.04, glow=2.2, glow_map="blinds_lit"),
@@ -668,7 +662,7 @@ MATERIALS = {
     "enamel_yellow": surface("scuffed_yellow", 0.7, 0.4), "enamel_red": surface("scuffed_red", 0.7, 0.4), "cabinet": dict(color=(0.045, 0.125, 0.075), rough=0.42), "sandbag": surface("stucco", 0.22, 0.95, (0.56, 0.46, 0.32)), "skin": dict(color=(0.72, 0.44, 0.30), rough=0.55),
     "sign_lost": dict(map="sign_lost", rough=0.9), "sign_volts": dict(map="sign_volts", rough=0.4), "sign_number": dict(map="sign_number", rough=0.4), "sign_tag": dict(map="sign_tag", rough=0.4, metal=1.0),
     **{name: dict(map=name, rough=0.6) for name in ("sign_park", "sign_short_cut", "sign_sale", "sign_price")},
-    "pond_water": dict(color=(0.018, 0.026, 0.018), rough=0.03), "duck_grey": dict(color=(0.42, 0.40, 0.37), rough=0.75), "duck_green": dict(color=(0.01, 0.13, 0.06), rough=0.25),
+    "mud": surface("soil", 0.9, 0.45, (0.80, 0.86, 0.90)), "lily": dict(color=(0.065, 0.17, 0.045), rough=0.35, two_sided=True), "pond_water": dict(color=(0.018, 0.026, 0.018), rough=0.03), "duck_grey": dict(color=(0.42, 0.40, 0.37), rough=0.75), "duck_green": dict(color=(0.01, 0.13, 0.06), rough=0.25),
     "cypress": foliage("pine_spray", (0.30, 0.46, 0.12)),
     "linen": dict(color=(0.80, 0.78, 0.72), rough=0.95, two_sided=True, through=(0.85, 0.76, 0.62)), "linen_yellow": dict(color=(0.82, 0.66, 0.28), rough=0.95, two_sided=True, through=(0.90, 0.66, 0.22)),
     "bone": dict(color=(0.72, 0.65, 0.50), rough=0.7), "stencil_pipe": dict(map="stencil_pipe", rough=0.9, cutout=True), "sign_rex": dict(map="sign_rex", rough=0.6),

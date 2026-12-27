@@ -1,5 +1,6 @@
 # Concrete that broke, brick by brick and slab by slab: what the cars see. They roll on the smooth strips of road.py.
 import math
+import cracks
 import numpy as np
 from gltf import Mesh
 from layout import CURB, VERGE, WALK, rough, smooth, street, surface, swell
@@ -22,8 +23,8 @@ def clip(polygon, normal, limit):
     return out
 
 
-def broken(m, material, outline, seeds, place, rng, gap=0.009, tilt=0.008, missing=()):
-    """A slab in pieces, one around each seed. outline: convex, (u, v). place(u, v) -> points of the ground. missing: the seeds whose piece is gone, if it is small."""
+def broken(m, material, outline, seeds, place, rng, gap=0.009, tilt=0.008):
+    """A slab in pieces, one around each seed. outline: convex, (u, v). place(u, v) -> points of the ground."""
     outline, wave = [np.array(p, float) for p in outline], rng.uniform(0, 6.28, 6)
 
     def rough(p):
@@ -41,8 +42,6 @@ def broken(m, material, outline, seeds, place, rng, gap=0.009, tilt=0.008, missi
         if len(edge) < 5:
             continue
         middle, size = edge.mean(0), np.hypot(*(edge - edge.mean(0)).T).mean()
-        if i in missing and size < 0.10:
-            continue
         slope, drop = rng.normal(0, tilt, 2), rng.uniform(-0.002, 0.002)
         bevel = max(0.4, 1 - 0.007 / size)
         rows, uv = [], []
@@ -93,21 +92,104 @@ def raise_slabs(x, z, rng):
 
 def aprons(rail):
     """Where a driveway or a lane comes down to the road: flared, cracked, its lip eaten away."""
-    m = Mesh("aprons")
+    m, earth = Mesh("aprons"), Mesh("apron_beds")
     for k, (a, half) in enumerate(rail.entries):
         rng = np.random.default_rng(500 + k)
-        wide, narrow = half + 0.55, half + 0.04
-        outline = [(a - wide, CURB + 0.012), (a + wide, CURB + 0.012), (a + narrow, VERGE - 0.012), (a - narrow, VERGE - 0.012)]
-        seeds = [np.array([a + u, v]) for u, v in zip(np.linspace(-half, half, 6) + rng.uniform(-0.35, 0.35, 6), rng.uniform(CURB + 0.35, VERGE - 0.1, 6))]
-        crumbs = []
-        for _ in range(3):                  # where it crumbled
-            c = np.array([a + rng.uniform(-half, half), CURB + rng.uniform(0.02, 0.25)])
-            crumbs += [c + rng.normal(0, 1, 2) * (0.16, 0.09) for _ in range(6)]
-        crumbs = [c for c in crumbs if CURB < c[1] < VERGE]
-        missing = [len(seeds) + n for n, c in enumerate(crumbs) if c[1] < CURB + 0.15 and rng.random() < 0.4]
-        broken(m, "concrete", outline, seeds + crumbs, rail.place, rng, missing=missing)
-        bed(m, outline, rail.place)
-    scene.spread("Foliage", m)
+        near, far, wide, narrow = CURB + 0.004, VERGE - 0.006, half + 0.55, half + 0.04
+        flare = lambda d: narrow + (wide - narrow) * ((far - d) / (far - near)) ** 1.6
+        inside = lambda line: line[(line[:, 1] > near) & (line[:, 1] < far) & (np.abs(line[:, 0] - a) < flare(np.clip(line[:, 1], near, far)))]
+
+        def place(u, d):
+            p = rail.place(u, d)
+            p[..., 1] += LIFT
+            return p
+        for u in np.linspace(-half, half, max(2, round(half / 0.9)))[1:-1]:         # joints, then what broke between them
+            cracks.crack(np.stack([np.full(12, a + u), np.linspace(near, far, 12)], 1), 0.012, place, "crack_dirt")
+        for _ in range(int(2 + half)):
+            line = inside(cracks.wander((a + rng.uniform(-half, half), near), math.pi / 2 + rng.uniform(-0.6, 0.6), rng.uniform(0.6, 2.2), rng))
+            if len(line) > 3:
+                cracks.crack(line, cracks.uneven(len(line), rng.uniform(0.006, 0.012), rng, False), place, "crack_dirt")
+        for _ in range(int(3 + 2 * half)):
+            r = rng.uniform(0.02, 0.075)
+            cracks.pit((a + rng.uniform(-half, half), near), (rng.uniform(1.2, 2.6) * r, r), place, rng, "crack_dirt", 0.014, (near + 0.0005, far))
+        f, d = np.meshgrid(np.linspace(-1, 1, max(9, int(half / 0.12))), np.linspace(near, far, 12))
+        ragged = np.where(np.abs(f) == 1, 0.02 * np.sin(17 * d + k) + 0.012 * np.sin(43 * d), 0)
+        u = a + f * flare(d) + ragged
+        m.grid("concrete_old" if k % 3 == 0 else "concrete", place(u, d), np.stack([u, -d], 2))
+        bed(earth, [(a - wide, near), (a + wide, near), (a + narrow, far), (a - narrow, far)], rail.place)
+    scene.spread("Foliage", cracks.cut(m))
+    scene.spread("Foliage", earth)
+
+
+def open_slabs(rail):
+    """The joints of the sidewalk, tooled in the wet concrete, and what broke since."""
+    rng = np.random.default_rng(930)
+    inside = lambda line: line[(line[:, 1] > VERGE) & (line[:, 1] < WALK)]
+    for a, half in rail.entries:            # where the driveway was poured against it
+        for d in (VERGE + 0.008, WALK - 0.009):
+            cracks.crack(np.stack([np.linspace(a - half, a + half, int(half / 0.05)), np.full(int(half / 0.05), d)], 1), 0.015, rail.place, "crack_dirt")
+    for k in range(int(rail.along[-1] / SLAB)):
+        a = k * SLAB
+        joint = np.stack([np.full(12, a), np.linspace(VERGE, WALK, 12)], 1)
+        cracks.crack(joint, 0.011 + 0.002 * rng.random(12), rail.place, "crack_dirt" if rng.random() < 0.6 else "crack", 0.009)
+        if any(abs(rail.apart(a + SLAB / 2, r)) < SLAB + 0.1 for r in raised):
+            continue
+        fate = rng.random()
+        if fate < 0.22:                     # right across
+            line = inside(cracks.wander((a + rng.uniform(0.3, 1.2), VERGE), math.pi / 2 + rng.uniform(-0.4, 0.4), 2.2, rng))
+            cracks.crack(line, cracks.uneven(len(line), rng.uniform(0.005, 0.010), rng, False), rail.place, deep=0.010)
+        elif fate < 0.40:                   # a corner
+            side, far = rng.choice([-1, 1]), rng.uniform(0.25, 0.7)
+            edge, way = (VERGE, math.pi / 4) if rng.random() < 0.5 else (WALK, -math.pi / 4)
+            line = inside(cracks.wander((a + SLAB / 2 + side * (SLAB / 2 - far), edge), way if side > 0 else math.copysign(math.pi, way) - way, 1.6 * far, rng, turn=0.2))
+            cracks.crack(line, cracks.uneven(len(line), 0.008, rng, False), rail.place, "crack_dirt", 0.012)
+        elif fate < 0.48:                   # in three, from the middle
+            middle = np.array([a + rng.uniform(0.5, 1.0), rng.uniform(VERGE + 0.5, WALK - 0.5)])
+            for turn in rng.uniform(0, 6.3) + np.array([0, 2.1, 4.0]):
+                line = inside(cracks.wander(middle, turn, 1.3, rng))
+                line = line[np.abs(line[:, 0] - a - SLAB / 2) < SLAB / 2]
+                cracks.crack(line, cracks.uneven(len(line), 0.007, rng, False), rail.place)
+        for d, limit in ((VERGE + 0.012, (VERGE, WALK)), (WALK - 0.012, (VERGE, WALK - 0.001))):       # chips along its edges
+            if rng.random() < 0.28:
+                r = rng.uniform(0.02, 0.06)
+                cracks.pit((a + rng.uniform(0.1, 1.4), d), (1.8 * r, r), rail.place, rng, "crack_dirt", 0.014, limit)
+
+
+def open_drive(place, u0, u1, v0, v1, seed):
+    """Two rows of slabs, cracked by the weight of the cars."""
+    rng = np.random.default_rng(seed)
+    inside = lambda line: line[(line[:, 0] > u0) & (line[:, 0] < u1) & (line[:, 1] > v0) & (line[:, 1] < v1)]
+    straight = lambda a, b: np.linspace(a, b, max(3, int(np.hypot(*np.subtract(b, a)) / 0.12)))
+    joints = np.arange(v0 + 1.6, v1 - 0.5, 1.6)
+    for v in joints:
+        cracks.crack(straight((u0, v), (u1, v)), 0.012, place, "crack_dirt", 0.010)
+    cracks.crack(straight(((u0 + u1) / 2, v0), ((u0 + u1) / 2, v1)), 0.012, place, "crack_dirt", 0.010)
+    for v in np.arange(v0 + 0.5, v1 - 0.4, 0.9):
+        if rng.random() < 0.6:
+            line = inside(cracks.wander((rng.uniform(u0, u1), v), rng.uniform(0, 6.28), rng.uniform(0.8, 3.0), rng))
+            if len(line) > 4:
+                cracks.crack(line, cracks.uneven(len(line), rng.uniform(0.005, 0.010), rng), place, "crack_dirt" if rng.random() < 0.4 else "crack")
+    for u in (u0, u1):                      # its sides crumble into the lawn
+        for v in np.arange(v0 + 0.6, v1 - 0.3, 1.1):
+            if rng.random() < 0.6:
+                r = rng.uniform(0.03, 0.09)
+                keep = lambda a, b: place(np.clip(a, u0 + 0.0005, u1 - 0.0005), b)
+                cracks.pit((u, v + rng.uniform(-0.4, 0.4)), (0.8 * r, 1.8 * r), keep, rng, "crack_dirt", 0.018)
+
+
+def sidewalk(rail):
+    """Slabs poured at different times."""
+    rng, count = np.random.default_rng(940), int(rail.along[-1] / SLAB) + 1
+    ages = rng.choice(["sidewalk", "sidewalk_old", "sidewalk_pale"], count, p=[0.5, 0.32, 0.18])
+    for start in range(0, count, 12):
+        m = Mesh("sidewalk_%d" % (start // 12))
+        for k in range(start, min(start + 12, count)):
+            a = np.linspace(k * SLAB, min((k + 1) * SLAB, rail.along[-1]), 6)
+            if a[-1] - a[0] > 0.01:
+                rows = [rail.place(a, d) for d in np.linspace(VERGE, WALK - 0.001, 5)]
+                m.grid(ages[k], rows, [np.stack([a, np.full(6, VERGE - d)], 1) for d in np.linspace(VERGE, WALK, 5)])
+                m.grid(ages[k], [rows[-1], rail.place(a, WALK - 0.0005) + [0, -0.06, 0]])
+        scene.add("Foliage", cracks.cut(m))
 
 
 def slabs(rail):
@@ -128,6 +210,25 @@ def slabs(rail):
 
 def wheels():
     unseen.add("Colliders", felt_by_wheels)
+
+
+def lip(m, material, line, out, rng, wide=0.07, lift=0.0, level=surface, high=0.005):
+    """What spills over an edge, here more and there less: earth onto concrete, gravel onto grass. line: (x, z) along the edge;
+    out: the side it spills to, 1 for the left; lift: how much higher that side is."""
+    t = np.gradient(line, axis=0)
+    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    across, n = np.stack([t[:, 1], -t[:, 0]], 1) * out, len(line)
+    knots = np.arange(0, n + 6, 5)
+    reach = wide * (0.10 + np.interp(np.arange(n), knots, rng.random(len(knots))) ** 2 + 0.12 * rng.random(n))
+    ends = np.clip(np.minimum(np.arange(n), n - 1 - np.arange(n)) / 3, 0, 1)
+    rows, uv = [], []
+    for d, y in ((np.full(n, -0.07), -0.014), (np.full(n, -0.022), high * 0.8), (0.35 * reach, high), (0.8 * reach, high * 0.45), (reach, -0.003)):
+        p = line + across * d[:, None]
+        rows.append(np.stack([p[:, 0], level(*(line + across * np.maximum(d, 0.0)[:, None]).T) + lift + np.where(ends > 0, y + 0.0016 * rng.normal(size=n) * (y > 0), -0.02), p[:, 1]], 1))
+        uv.append(p)
+    rows[0][:, 1] = level(*uv[0].T) - 0.012
+    order = 1 if out > 0 else -1
+    m.grid(material, rows[::order], uv[::order])
 
 
 def brick_edging(paths):

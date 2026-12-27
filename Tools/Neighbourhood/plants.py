@@ -300,6 +300,14 @@ def fringe(name, seed, long=0.5, blades=105):
     return m
 
 
+def pair(name, one, other, x=0.0, z=0.0):
+    """Two of them end to end in one mesh, each x and z from the middle: half the objects."""
+    m = Mesh(name)
+    m.stamp(one, x, 0, z)
+    m.stamp(other, -x, 0, -z)
+    return m
+
+
 def reeds(name, seed, count=34, height=1.0):
     """Cattails: long blades in a clump, a few brown heads."""
     m, rng = Mesh(name), np.random.default_rng(300 + seed)
@@ -323,11 +331,10 @@ def pebble(m, material, at, r, rng):
     a = -np.arange(5) * math.pi / 2.5 + rng.uniform(0, 1)
     wide = r * rng.uniform(0.75, 1.25, 5)
     ring = lambda f, y: at + np.stack([np.cos(a) * wide * f, np.full(5, y), np.sin(a) * wide * f], 1)
-    high = r * rng.uniform(0.55, 0.95)
-    m.grid(material, [ring(1, -0.3 * r), ring(0.82, 0.65 * high), ring(0.02, high)], closed=True)
-
-
-STONES = ("stone_warm", "stone_dark", "stone_pale")
+    high = r * rng.uniform(0.38, 0.65)
+    tone = rng.random(2) * 10               # its own spot of the texture
+    uv = [[tone + (f * math.cos(b) * r, f * math.sin(b) * r) for b in np.linspace(0, 2 * math.pi, 6)] for f in (1, 0.8, 0.02)]
+    m.grid(material, [ring(1, -0.3 * r), ring(0.82, 0.65 * high), ring(0.02, high)], uv, closed=True)
 
 
 def gravel_patch(name, seed, side=0.5, count=120):
@@ -335,7 +342,7 @@ def gravel_patch(name, seed, side=0.5, count=120):
     m, rng = Mesh(name), np.random.default_rng(seed)
     for _ in range(count):
         x, z = rng.uniform(-side / 2, side / 2, 2)
-        pebble(m, STONES[rng.integers(3)], vec(x, 0, z), 0.0035 + 0.011 * rng.random() ** 3, rng)
+        pebble(m, "pebbles", vec(x, 0, z), 0.0035 + 0.011 * rng.random() ** 3, rng)
     return m
 
 
@@ -368,8 +375,7 @@ def grit(name, seed, long=0.9, wide=0.26):
     spot = lambda: (rng.uniform(-wide / 2, wide / 2), rng.normal(0, 0.25) * long)
     for _ in range(26):
         (x, z), r = spot(), rng.uniform(0.0025, 0.007)
-        with m.at(x, r * 0.5, z, rng.uniform(0, 6), scale=(r * rng.uniform(0.9, 1.5), r * 0.8, r)):
-            m.sphere(STONES[rng.integers(3)], (0, 0, 0), 1.0, 6)
+        pebble(m, "pebbles", vec(x, 0.1 * r, z), 1.25 * r, rng)
     for _ in range(5):
         (x, z), a, l = spot(), rng.uniform(0, 6.28), rng.uniform(0.03, 0.09)
         d = vec(math.cos(a), 0, math.sin(a)) * l
@@ -377,7 +383,7 @@ def grit(name, seed, long=0.9, wide=0.26):
     for _ in range(2):
         x, z = spot()
         with m.at(x, 0.008, z, rng.uniform(0, 6), pitch=1.4):
-            m.lathe("acorn", [(0.001, -0.012), (0.007, -0.008), (0.0085, 0.0), (0.008, 0.006)], 8)
+            m.lathe("bark", [(0.001, -0.012), (0.007, -0.008), (0.0085, 0.0), (0.008, 0.006)], 8)
             m.lathe("bark", [(0.0095, 0.004), (0.009, 0.010), (0.003, 0.014), (0.001, 0.018)], 8)
     return m
 

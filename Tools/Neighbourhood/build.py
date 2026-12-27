@@ -4,7 +4,7 @@
 #
 # Any Python with numpy does; the one inside Blender has it. Always the same output, in Source\CricketHollow.
 import argparse, math, multiprocessing, os
-import clutter, layout, park, paving, racing, road, town, yards
+import clutter, cracks, layout, park, paving, racing, road, town, yards
 from materials import write_textures
 from world import eased, scene, unseen
 
@@ -61,13 +61,16 @@ def main():
     clutter.weeds(town.trees + yards.TREES)
     clutter.junctions()
     clutter.lanes()
+    clutter.driveways()
     paving.brick_edging(yards.front_paths)
+    scene.spread("Foliage", cracks.lining)
     clutter.doorsteps(plots, yards.around)
     clutter.animals()
-    scene.add("Detail", yards.drives)
+    scene.spread("Foliage", cracks.cut(yards.drives))
     unseen.add("Colliders", eased)
     paving.wheels()
     yards.lawn()
+    yards.bare_ground(town.trees + yards.TREES + park.TREES)
     yards.grass()
     light()
     scene.write(OUT)

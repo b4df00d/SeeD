@@ -1,7 +1,7 @@
 # What nobody placed: dirt in the gutters, water, oil, twigs, weeds, and what people leave at their door.
 import math
 import numpy as np
-import plants, props, town
+import cracks, paving, plants, props, town
 from gltf import Mesh
 from layout import BRIDGE, LANES, CURB, DECK, DETOUR, GARDEN_HALF, GARDEN_JUMPS, GUTTER, SANDBOX, POOL, ROAD, START, STREET_JUMPS, VERGE, WALK, detour, garden, garden_half, height, trail, line_offset, outside, road_height, street, surface
 from road import ribbon, the_rail
@@ -80,7 +80,7 @@ def stains():
         line = lambda a, b: [(s + (a[0] + (b[0] - a[0]) * f) * math.cos(turn) - (a[1] + (b[1] - a[1]) * f) * math.sin(turn), o + (a[0] + (b[0] - a[0]) * f) * math.sin(turn) + (a[1] + (b[1] - a[1]) * f) * math.cos(turn)) for f in np.linspace(0, 1, 6)]
         for a, b in (((-0.7, 0), (0.7, 0)), ((0.7, 0), (0.45, 0.16)), ((0.7, 0), (0.45, -0.16))):       # the surveyor's arrows
             ribbon(m, color, line(a, b), 0.05, 0.0055)
-    scene.spread("Foliage", m)
+    scene.spread("Foliage", cracks.cut(m))
     valve = props.valve_cover("valve_cover")
     for s, o in ((22, 1.7), (49, -1.2), (96, 2.4), (118, -0.7), (140, 1.9), (168, -2.3), (207, 1.1), (244, 0.9), (271, -2.0), (331, 2.2), (344, -1.1), (365, 1.4)):
         lay(valve, *on_path(street, s, o), lift=0.001, size=0.09)
@@ -113,6 +113,12 @@ def weeds(trees):
                     x, z, _ = on_path(street, s + rng.uniform(-0.4, 0.4), side * d)
                     if ground.lane[int((z + 84) / ground.STEP), int((x + 88) / ground.STEP)] > 0.4:
                         tuft(x, z, scale)
+    seeds = np.array(cracks.earthy)
+    small, young = Mesh("crack_weeds"), [plants.tuft("young_%d" % k, 145 + k, 12, 0.03) for k in range(4)]
+    for x, y, z in seeds[rng.permutation(len(seeds))[:1000]]:
+        if ground.lane[int((z + 84) / ground.STEP), int((x + 88) / ground.STEP)] > 0.3 and abs(float(street.nearest(x, z)[1]) - START) > 2:
+            small.stamp(young[int(rng.integers(4))], x, y, z, rng.uniform(0, 6.28), rng.uniform(0.18, 0.5))
+    scene.spread("Foliage", small)
     for path, half in LANES:     # beside the lanes
         for side in (-1, 1):
             for s in np.arange(1, path.length - 1, 0.55):
@@ -137,13 +143,14 @@ def weeds(trees):
 
 def fringe_along(points, inward, paved=()):
     """Grass hanging over an edge that goes through points; inward: the side it leans to, 1 for the left of the way. paved: rectangles where none grows."""
-    kinds = [shared(plants.fringe, "fringe_%d" % k) for k in range(4)]
+    kinds = [shared(plants.fringe, "fringe_long_%d" % k) for k in range(4)]
+    points = points[::2]
     for p, q in zip(points, points[1:]):
         d = (q - p) / np.hypot(*(q - p))
         lean = np.array([d[1], -d[0]]) * inward
         x, z = (p + q) / 2
-        if float(street.nearest(x, z)[0]) > WALK + 0.15 and all(float(outside(way, x, z)) > 0.15 for way in paved):
-            put(kinds[int(rng.integers(4))], x, z, math.atan2(lean[0], lean[1]), (1, rng.uniform(0.7, 1.2), rng.uniform(0.6, 1.3)), "Foliage", lift=0.008, flat=(0.2, 0.05))
+        if float(street.nearest(x, z)[0]) > WALK + 0.15 and float(surface(x, z) - height(x, z)) < 0.05 and all(float(outside(way, x, z)) > 0.15 for way in paved):
+            put(kinds[int(rng.integers(4))], x, z, math.atan2(lean[0], lean[1]), (float(np.hypot(*(q - p))) / 0.92, rng.uniform(0.7, 1.2), rng.uniform(0.6, 1.3)), "Foliage", lift=0.008, flat=(0.2, 0.05))
 
 
 def junctions():
@@ -155,6 +162,8 @@ def junctions():
             for u, inward in ((u0 - out, -1), (u1 + out, 1)):
                 line = [np.array([x, z]) + right * u + ahead * v for v in np.linspace(v0 + 0.3, v1, int((v1 - v0) / step))]
                 fringe_along(line, inward)
+                fine = np.linspace(line[0], line[-1], max(6, int(np.hypot(*(line[-1] - line[0])) / 0.07)))
+                paving.lip(m, "crack_dirt", fine, -inward, rng, 0.10, 0.02)
     for along in (-0.75, 0.45):                 # feet under the swings, and at the end of the slide
         x, z, yaw = on_path(garden, 27.5, 4.0, math.pi / 2)
         right, ahead = frame(yaw)
@@ -171,25 +180,25 @@ def junctions():
                 if not 0 < s + way * far < path.length:
                     x, z = np.array([x, z]) + path.at(s)[1] * way * (far - abs(np.clip(s + way * far, 0, path.length) - s))
                 if VERGE < float(street.nearest(x, z)[0]):
-                    plants.pebble(m, plants.STONES[int(rng.integers(3))], np.array([x, float(surface(x, z)), z]), 0.003 + 0.009 * rng.random() ** 3, rng)
+                    plants.pebble(m, "pebbles", np.array([x, float(surface(x, z)), z]), 0.003 + 0.009 * rng.random() ** 3, rng)
     scene.spread("Foliage", m)
 
 
-def earth(m, x, z, radius, turn, lift=0.004):
+def earth(m, x, z, radius, turn, lift=0.004, material="earth"):
     """A patch of dirt, thin at its edge."""
     rows, uv, a = [], [], np.linspace(0, 2 * math.pi, 29)
     for f in np.linspace(1, 0.05, 7):
         px, pz = x + radius * f * np.cos(-a), z + radius * f * np.sin(-a)
         rows.append(np.stack([px, surface(px, pz) + lift, pz], 1))
         uv.append(np.stack([0.5 + 0.5 * f * np.cos(a + turn), 0.5 + 0.5 * f * np.sin(a + turn)], 1))
-    m.grid("earth", rows, uv)
+    m.grid(material, rows, uv)
 
 
 def lanes():
     """What the cars drive on in the garden: loose stones, ruts, grass that comes back from the sides."""
     stones = [shared(plants.gravel_patch, "gravel_patch_%d" % k, 400 + k, 0.5, (140, 100, 65)[k % 3]) for k in range(6)]
     jump = lambda s, o: any((-4.6 if j == SANDBOX else -1.7) < s - j < 2.2 and abs(o) < 1.75 for j, _, _ in GARDEN_JUMPS)
-    ruts, pool = Mesh("ruts"), float(detour.nearest(*(np.array(v) for v in street.at(POOL, -8.8)[0]))[1])
+    spill, ruts, pool = Mesh("lane_edges"), Mesh("ruts"), float(detour.nearest(*(np.array(v) for v in street.at(POOL, -8.8)[0]))[1])
     boards = (pool + DECK[0] - 0.3, pool + DECK[2] + 0.3)
     bare = {garden: jump, detour: lambda s, o: boards[0] < s < boards[1], trail: lambda s, o: abs(s - BRIDGE) < 2.0}
     for (path, half), lift, share in zip(LANES, (0.021, 0.029, 0.021), (0.95, 0.75, 0.7)):
@@ -203,6 +212,12 @@ def lanes():
         for side in (-1, 1):
             line = np.array([path.at(s, side * (float(half(s)) + 0.01))[0] for s in np.arange(first + 0.2, last - 0.2, 0.46)])
             fringe_along(line, -side, drive_edges + front_paths)
+            fine = np.array([path.at(s, side * (float(half(s)) - 0.05))[0] for s in np.arange(first + 0.4, last - 0.4, 0.08)])
+            clear = np.array([all(float(outside(way, *p)) > 0.1 for way in drive_edges + front_paths) for p in fine])
+            cuts = np.flatnonzero(np.diff(np.concatenate([[0], clear, [0]])))
+            for a, b in zip(cuts[::2], cuts[1::2]):
+                if b - a > 5:
+                    paving.lip(spill, "gravel", fine[a:b], side, rng, 0.34, 0.006, surface, 0.012)
     around = lambda s: 2.35 * math.exp(-((s - SANDBOX + 0.8) / 3.4) ** 4)
     first, last = off_the_street(garden, 0.0, 0.5)
     begin, end = off_the_street(detour, 0.0, 0.4)
@@ -238,6 +253,21 @@ def animals():
 
 
 mirrored = {}
+
+
+def driveways():
+    """What the wind pushed against the garage doors, what the cars dripped in front of them."""
+    drifts, m = [shared(plants.leaf_drift, "drift_%d" % k) for k in range(8)], Mesh("drive_stains")
+    for x, z, yaw, u0, u1, v0, v1 in drive_edges:
+        right, ahead = frame(yaw)
+        for u in np.arange(u0 + 0.6, u1 - 0.4, 0.85):
+            if rng.random() < 0.8:
+                px, pz = np.array([x, z]) + right * u + ahead * (v0 + 0.11)
+                lay(drifts[int(rng.integers(8))], px, pz, yaw + math.pi / 2, (0.8, rng.uniform(0.7, 1.3), rng.uniform(0.6, 1.0)), 0.016, 0.12)
+        for _ in range(3):
+            px, pz = np.array([x, z]) + right * rng.uniform(u0 + 0.8, u1 - 0.8) + ahead * (v0 + rng.uniform(1.6, 3.4))
+            earth(m, px, pz, rng.uniform(0.18, 0.5), rng.uniform(0, 6), 0.0235, "drip")
+    scene.spread("Foliage", cracks.cut(m))
 
 
 def doorsteps(plots, world_of):

@@ -1,10 +1,10 @@
 # The houses and what is around them: lawns, driveways, the raced garden, the hills beyond.
 import math
 import numpy as np
-import houses, plants, props, roots, vehicles
+import houses, paving, plants, props, roots, vehicles
 from gltf import Mesh, UP, vec
 from layout import CURB, DECK, DETOUR, DETOUR_HALF, GARDEN_HALF, POND, POOL, SANDBOX, VERGE, WALK, Deck, decks, detour, detour_half, dug, garden, garden_half, grades, height, hill, outside, pads, smooth, street, swell, terraces
-from world import EDGE_X, EDGE_Z, add, frame, ground, lane, lowered, off_the_street, on_path, put, rng, scene, shared, slab
+from world import EDGE_X, EDGE_Z, add, frame, ground, lane, lawn_height, lowered, off_the_street, on_path, put, rng, scene, shared, slab
 
 SETBACK = 13.0                              # from the centre of the street to the front of a house
 LOOKS = [("ranch", "paint_butter", "paint_white", "roof_brown", "paint_forest"), ("colonial", "paint_white", "paint_white", "roof_slate", "paint_navy"),
@@ -21,6 +21,7 @@ BENCHES = [(35.4, 2.5, -2.36), (27.4, 2.3, 2.44)]     # x, z, yaw: in the park, 
 SEESAW = (41.2, 1.2, 0.7)
 TERRACES = [(*GARDEN_BEDS, 0.0, 5.1, 2.1, 1.6), (-15.0, -9.5, 0.95, 1.7, 1.7, 2.0), (*on_path(garden, 27.5, 4.0, math.pi / 2), 1.7, 1.5, 2.0), (-15.5, 9.5, -2.0, 0.8, 1.7, 1.5),     # x, z, yaw, half sizes, reach
             (-30.0, -14.0, 0.9, 0.8, 0.9, 1.2), (*PICNIC, 0.4, 1.4, 1.2, 1.5), (*POND[:2], 0.0, 4.6, 2.5, 2.5), *((*bench, 1.5, 0.6, 0.9) for bench in BENCHES), (*SEESAW, 0.5, 1.7, 1.2), (-34.0, -1.0, 2.0, 0.6, 0.6, 0.8), (-33.5, 2.6, 1.0, 0.6, 0.6, 0.8)]
+WORN = [PICNIC, *((x + 0.55 * math.sin(yaw), z + 0.55 * math.cos(yaw)) for x, z, yaw in BENCHES), *((SEESAW[0] + s * 1.5 * math.sin(SEESAW[2] + t), SEESAW[1] + s * 1.5 * math.cos(SEESAW[2] + t)) for s in (-1, 1) for t in (0, math.pi / 2))]      # by feet
 walls_at = []                               # (x, z) along the retaining walls
 drives, mailboxes = Mesh("driveways"), []   # (metres along the street, side)
 mouths, hoops = [], []                      # (metres along the street, side) of the driveways, (x, z, yaw) of the basketball hoops
@@ -131,10 +132,10 @@ def build(plot):
 
     centre, front, reach = side * houses.TYPES[kind][1], houses.GARAGE_FRONT[kind], plot.setback - WALK + 0.3
     slab(drives, "concrete", x, z, yaw, centre - 2.6, centre + 2.6, front, reach)
-    for v in np.arange(front + 1.6, reach - 0.5, 1.6):      # its joints
-        u, w = np.meshgrid(np.linspace(centre - 2.58, centre + 2.58, 22), [v + 0.008, v - 0.008])
-        px, pz = world(u, w)
-        drives.grid("tar", np.stack([px, height(px, pz) + 0.0215, pz], 2))
+    def on_drive(u, v):
+        px, pz = world(u, v)
+        return np.stack([px, lawn_height(px, pz, 0.02), pz], -1)
+    paving.open_drive(on_drive, centre - 2.6, centre + 2.6, front, reach - 0.35, 950 + len(lowered))
     ground.taken |= ground.rectangle(x, z, yaw, centre - 2.7, centre + 2.7, front - 0.2, reach + 0.3)
     along = float(street.nearest(*map(np.array, world(centre, plot.setback - 5)))[1])
     gutter = street.at(along, plot.side * 3.5)[0]
@@ -147,6 +148,7 @@ def build(plot):
     ground.taken |= ground.rectangle(x, z, yaw, side * door - 1.4, side * door + 1.4, 0, step + 0.1)
     ground.taken |= ground.rectangle(x, z, yaw, side * door - 0.7, side * door + 0.7, 0, reach + 0.3)
 
+    planted = []
     for k, lx in enumerate(np.arange(-7.8, 8.8, 0.95)):     # planting along the front
         px, pz = world(lx, 0.62 if kind != "ranch" or side * lx < 2.4 else 2.2)
         if ground.free(px, pz, 0.40):
@@ -154,6 +156,8 @@ def build(plot):
             plant = [shared(plants.shrub, "boxwood", "leaves_small", 1), shared(plants.shrub, "bush", "leaves_green", 2, (0.45, 0.42, 0.45), 300),
                      shared(plants.flowers, "daisies", 3, "plastic_white"), shared(plants.flowers, "geraniums", 4, "plastic_red", 26)][which]
             put(plant, px, pz, k * 1.3, rng.uniform(0.8, 1.05), "Foliage", clear=0.38)
+            planted.append((lx, 0.62 if kind != "ranch" or side * lx < 2.4 else 2.2))
+    border(world, planted, yaw)
     if not (plot.side < 0 and DETOUR[0][0] - 4 < along < DETOUR[-1][0] + 4):
         mailboxes.append((float(street.nearest(*map(np.array, world(centre + side * 3.0, plot.setback - 4.9)))[1]), plot.side))
     if plot.car is not None:
@@ -166,6 +170,82 @@ def build(plot):
         px, pz = world(centre - side * 3.2 if kind == "colonial" else centre + side * 3.35, front - 1.2 - k * 0.75)
         if ground.free(px, pz, 0.3):
             put(shared(props.trash_bin, "bin_" + color, color), px, pz, yaw, clear=0.4, flat=(0.25, 0.3))
+
+
+def border(world, planted, yaw):
+    """A mound of mulch under what grows along the front, held by stones, with something low at its edge."""
+    cuts = [0] + [k for k in range(1, len(planted)) if planted[k][0] - planted[k - 1][0] > 1.0 or planted[k][1] != planted[k - 1][1]] + [len(planted)]
+    for a, b in zip(cuts, cuts[1:]):
+        if a == b:
+            continue
+        m, v = Mesh("border_%d" % len(scene.meshes)), planted[a][1]
+        u = np.linspace(planted[a][0] - 0.50, planted[b - 1][0] + 0.50, max(8, int((planted[b - 1][0] - planted[a][0] + 1) / 0.12)))
+        front = v + 0.58 + 0.10 * np.sin(u * 1.7 + yaw) + 0.05 * np.sin(u * 4.1)
+        round_off = 0.55 * np.clip(1 - np.minimum(u - u[0], u[-1] - u) / 0.45, 0, 1) ** 2
+        front, back = front - round_off, np.full(len(u), v - 0.52)
+        rows, uv = [], []
+        for f in np.linspace(0, 1, 9):
+            x, z = world(u, front + (back - front) * f)
+            up = 0.065 * min(1, 6 * f) ** 0.6 * np.clip(np.minimum(u - u[0], u[-1] - u) / 0.12, 0, 1) - 0.012 + 0.010 * np.sin(13 * u + 40 * f) * (0 < f < 1)
+            rows.append(np.stack([x, height(x, z) + up, z], 1))
+            uv.append(np.stack([u, front + (back - front) * f], 1))
+        if np.cross(rows[0][1] - rows[0][0], rows[1][0] - rows[0][0])[1] < 0:
+            rows, uv = rows[::-1], uv[::-1]
+        m.grid("mulch", rows, uv)
+        edging = np.stack([u, front + 0.03], 1)
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(edging, axis=0).T))])
+        for t in np.arange(0.09, run[-1], 0.185):
+            x, z = world(np.interp(t, run, edging[:, 0]), np.interp(t, run, edging[:, 1]))
+            k = int(rng.integers(4))
+            m.stamp(shared(props.rock, "edging_%d" % k, 20 + k), x, float(height(x, z)) - 0.012, z, rng.uniform(0, 6.28), (0.10, 0.08, 0.09) * rng.uniform(0.85, 1.15, 3))
+        low = [shared(plants.flowers, "marigolds", 31, "plastic_orange", 14, 0.13, 0.13, 0.030), shared(plants.flowers, "alyssum", 32, "plastic_white", 26, 0.09, 0.15, 0.017), shared(plants.flowers, "pansies", 33, "plastic_violet", 12, 0.11, 0.12, 0.034)]
+        for t in np.arange(0.25, run[-1] - 0.1, 0.42):
+            x, z = world(np.interp(t, run, edging[:, 0]), np.interp(t, run, edging[:, 1]) - 0.17)
+            if rng.random() < 0.75:
+                m.stamp(low[int(t / 1.3) % 3], x, float(height(x, z)) + 0.02, z, rng.uniform(0, 6.28), rng.uniform(0.8, 1.15))
+        scene.spread("Foliage", m, 40.0)
+        for f in np.linspace(0, 1, int(run[-1] / 0.2) + 2):
+            for g in (0.0, 0.5):
+                w = u[0] + (u[-1] - u[0]) * f
+                ground.take(*world(w, np.interp(w, u, front + (back - front) * g)), 0.17)
+
+
+worn = np.zeros(ground.x.shape)             # 1 where nothing grows any more, on the ground's grid
+
+
+def wear(x, z, radius, amount=1.0):
+    """Feet, roots and shade thin the grass around a point."""
+    w = ground.window(x, z, 1.4 * radius)
+    r = np.hypot(ground.x[w] - x, ground.z[w] - z) / radius
+    worn[w] = np.maximum(worn[w], amount * np.clip(1.35 - r + 0.22 * np.sin(5 * ground.x[w] + z) * np.cos(6 * ground.z[w] - x), 0, 1))
+
+
+def bare_ground(trees):
+    """Earth, needles and twigs under the trees and along the ways people take."""
+    for x, z, name in trees:
+        if abs(x) < EDGE_X - 4 and abs(z) < EDGE_Z - 4 and float(street.nearest(x, z)[0]) < 24:
+            wear(x, z, rng.uniform(1.0, 1.7), 0.95)
+    for x, z, yaw, u0, u1, v0, v1 in front_paths:           # cutting the corner to the door
+        right, ahead = frame(yaw)
+        for f in np.linspace(0.15, 0.85, 7):
+            u, v = (u1 + 0.35 + 1.1 * f, v0 + 0.5 + 1.5 * f)
+            wear(*(np.array([x, z]) + right * u + ahead * v), 0.30, 0.75)
+    for x, z in WORN:
+        wear(x, z, 0.75, 1.0)
+    for _ in range(70):                     # moles, dogs, a dry summer
+        wear(rng.uniform(-55, 62), rng.uniform(-55, 55), rng.uniform(0.3, 1.1), rng.uniform(0.4, 0.9))
+    m = Mesh("bare_ground")
+    grid = np.argwhere((worn > 0.35) & (ground.distance > WALK + 0.35) & (ground.lane > 0.75) & ((ground.distance < 16) | (ground.lane < 11)) & ~(dug(ground.x, ground.z) > 0.02))
+    for j, i in grid[rng.permutation(len(grid))[:len(grid) * 2 // 3]]:
+        x, z, r = ground.x[j, i] + rng.uniform(-0.12, 0.12), ground.z[j, i] + rng.uniform(-0.12, 0.12), rng.uniform(0.22, 0.42) * (0.6 + 0.5 * worn[j, i])
+        a = np.linspace(0, 2 * math.pi, 15)
+        rows, uv, turn = [], [], rng.uniform(0, 6.28)
+        for f in (1, 0.66, 0.33, 0.03):
+            px, pz = x + r * f * np.cos(-a), z + r * f * np.sin(-a)
+            rows.append(np.stack([px, height(px, pz) + 0.003 + 0.004 * (1 - f) + 0.0006 * rng.random(), pz], 1))
+            uv.append(np.stack([0.5 + 0.5 * f * np.cos(a + turn), 0.5 + 0.5 * f * np.sin(a + turn)], 1))
+        m.grid("earth", rows, uv)
+    scene.spread("Foliage", m)
 
 
 def meeting(a, b):
@@ -230,7 +310,7 @@ def lawn():
             x, z = np.arange(x0, x0 + 11 + step / 2, step), np.arange(z0, z0 + 12 + step / 2, step)
             X, Z = np.meshgrid(x, z)
             distance = street.nearest(X, Z)[0]
-            y = np.where(distance < WALK - 0.02, hill(X, Z) + 0.11, height(X, Z, distance)) - 0.004
+            y = np.where(distance < WALK - 0.02, hill(X, Z) + 0.06, height(X, Z, distance)) - 0.004
             d = distance > 5.6
             keep = d[:-1, :-1] | d[1:, 1:] | d[:-1, 1:] | d[1:, :-1]
             if keep.any():
@@ -253,10 +333,13 @@ def grass():
     small = [[shared(plants.grass_patch, "grass_small_%d_%d" % (n, k), 10 + 3 * n + k, 0.5, 250, *mood) for k in range(2)] for n, mood in enumerate(moods)]
     Y = height(ground.x, ground.z, ground.distance)
     dz, dx = np.gradient(Y, ground.STEP)
-    free = ~ground.taken & (swell(ground.x, ground.z) < 0.04) & ((ground.distance < 19) | (ground.lane < 13))
+    thin = [shared(plants.grass_patch, "grass_thin_%d" % k, 90 + k, 0.5, 80, 0.55) for k in range(3)]
+    free = ~ground.taken & (swell(ground.x, ground.z) < 0.04) & ((ground.distance < 16) | (ground.lane < 11))
+    free &= worn < 0.97
     h, w = free.shape
     quads = free.reshape(h // 2, 2, w // 2, 2).all((1, 3))
-    whole = quads.reshape(h // 4, 2, w // 4, 2).all((1, 3))
+    tired = worn.reshape(h // 2, 2, w // 2, 2).mean((1, 3)) > 0.40
+    whole = (quads & ~tired).reshape(h // 4, 2, w // 4, 2).all((1, 3))
     quads &= ~np.kron(whole, np.ones((2, 2), bool))
     for cells, patches, k in ((whole, big, 4), (quads, small, 2)):
         for j, i in zip(*np.nonzero(cells)):
@@ -264,6 +347,9 @@ def grass():
             y = Y[a - 1:a + 1, b - 1:b + 1].mean()
             x, z = (ground.x[a, b] + ground.x[a, b - 1]) / 2, (ground.z[a, b] + ground.z[a - 1, b]) / 2
             mood = math.sin(x * 0.23 + 1.3) * math.cos(z * 0.19) + 0.6 * math.sin(x * 0.61 - z * 0.47) + rng.normal(0, 0.35)
+            if k == 2 and tired[j, i]:
+                scene.add("Foliage", thin[rng.integers(3)], x, y, z, rng.integers(4) * math.pi / 2, 1.0, vec(-dx[a, b], 1, -dz[a, b]))
+                continue
             scene.add("Foliage", patches[0 if mood < -0.35 else 1 if mood < 0.65 else 2][rng.integers(2)], x, y, z, rng.integers(4) * math.pi / 2, 1.0, vec(-dx[a, b], 1, -dz[a, b]))
 
 

@@ -18,8 +18,8 @@ def vec(*p):
 
 
 def unit(v):
-    length = np.linalg.norm(v)
-    return v / length if length > 1e-12 else np.array(UP)
+    length = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return np.asarray(v) / length if length > 1e-12 else np.array(UP)
 
 
 def cross(a, b):
@@ -51,7 +51,7 @@ class Mesh:
         n = np.zeros(3)
         for i in range(1, len(points) - 1):
             n += cross(points[i] - points[0], points[i + 1] - points[0])
-        if np.linalg.norm(n) < 1e-10:
+        if n @ n < 1e-20:
             return
         n = unit(n)
         if grain is not None:
@@ -233,17 +233,23 @@ class Mesh:
             for mine, theirs in zip(part, arrays):
                 mine.extend(theirs)
 
+    def stamp(self, other, x, y, z, yaw=0.0, scale=1.0, pitch=0.0, roll=0.0):
+        """A copy of another mesh, there for good: cheaper to draw than one more object."""
+        with self.at(x, y, z, yaw, pitch, roll, scale):
+            self.merge(other)
+
     def pieces(self, cell):
         """Cut on a grid of cell metres: (piece around its own middle, that middle)."""
         found = {}
         for material, (*arrays, idx) in self.parts.items():
-            pos, corners = np.asarray(arrays[0], float), np.asarray(idx).reshape(-1, 3)
+            arrays, corners = [np.asarray(a, float) for a in arrays], np.asarray(idx).reshape(-1, 3)
+            pos = arrays[0]
             squares, which = np.unique(np.floor(pos[corners].mean(1)[:, ::2] / cell).astype(int), axis=0, return_inverse=True)
             for k, square in enumerate(squares):
                 used, renamed = np.unique(corners[which.ravel() == k], return_inverse=True)
                 middle = np.array([(square[0] + 0.5) * cell, 0, (square[1] + 0.5) * cell])
                 piece, _ = found.setdefault(tuple(square), (Mesh("%s_%d" % (self.name, len(found))), middle))
-                piece.parts[material] = [pos[used] - middle, *(np.asarray(a, float)[used] for a in arrays[1:]), renamed.ravel()]
+                piece.parts[material] = [pos[used] - middle, *(a[used] for a in arrays[1:]), renamed.ravel()]
         return found.values()
 
     def triangles(self):

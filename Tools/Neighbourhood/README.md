@@ -43,16 +43,20 @@ boards mark the corners.
 
 The house icon makes them, from two scenes:
 
-- `CricketHollow.gltf`: what is under `Solid` is hit as it is seen (road, kerbs, houses, cars). `Foliage` (grass,
+- `CricketHollow.gltf`: what is under `Solid` is hit as it is seen (lawns, houses, cars). `Foliage` (grass, asphalt, kerbs,
   leaves, trunks, chalk, wires, water) is only seen, and so is `Detail`, whose stand-ins are in the other scene.
-- `CricketHollowColliders.gltf`, never drawn: jumps, cones, rocks, driveways and paths without steps, their edges
-  sunk in the ground (`colliders.py`).
+- `CricketHollowColliders.gltf`, never drawn: the road, its kerbs and sidewalks without their cracks, jumps, cones, rocks,
+  driveways and paths without steps, their edges sunk in the ground (`colliders.py`).
 - `Loose`: balls, cones and toys are dynamic bodies, asleep until something touches them.
 - Leaves carry a `Leaf` component (`Leaves.h`): the wake of a car lifts them, and some fall from the trees.
 
 The ground is built twice: a detailed one to see, a smoother one to drive on. How much of the roughness of gravel, broken
 concrete and cracks the tires feel is one setting, `FELT` in `layout.py`: 8 mm, never more than 10. Tree roots are not
 roughness but relief: they are hit at their real height, with sides a car can roll over.
+
+Cracks, joints and potholes are geometry (`cracks.py`). They are opened first, each with its walls, and then `cracks.cut`
+takes them out of every mesh that lies there: asphalt, slabs, driveways, chalk. The wheels feel none of it but the potholes,
+a dip of a centimetre. What spills over an edge (earth, sand, gravel) is a `paving.lip`.
 
 A node's components are written as in a .seed file, in its `seed_components` extra.
 
@@ -64,7 +68,8 @@ would build them. `python grounding.py 4` lists the objects that float or sink b
 
 `python polycount.py` lists the heaviest meshes and what stands around the car every 20 m. What costs frame time is the
 number of objects and the size of the meshes more than triangles: grass patches have one material, and what covers the
-whole neighbourhood goes through `Scene.spread`, which cuts it in 20 m pieces that can be culled.
+whole neighbourhood goes through `Scene.spread`, which cuts it in 20 m pieces that can be culled. A small thing repeated in one place is stamped
+in a mesh (`Mesh.stamp`) instead of being one more object.
 
 ## Files
 
@@ -75,10 +80,11 @@ whole neighbourhood goes through `Scene.spread`, which cuts it in 20 m pieces th
 | `world.py` | the scene being built: free ground, how to put things on it |
 | `road.py` | the street, its kerbs and its paint |
 | `racing.py` | gates, jumps, boards, balloons, cones, balls, toys, leaves |
-| `roots.py`, `paving.py` | the roots and what they lift; broken aprons and slabs, brick edging |
+| `cracks.py` | cracks, joints, tar, potholes, and the holes they leave in what lies above |
+| `roots.py`, `paving.py` | the roots and what they lift; sidewalk, aprons, driveways, what spills over their edges, brick edging |
 | `clutter.py` | the small things: leaves, stones, ruts, grass over the edges, garden tools, animals |
 | `park.py` | the park in the hairpin: pond, brook, bridge, footpath |
-| `yards.py`, `town.py` | houses with their gardens; trees, lamps, wires, parked cars, woods |
+| `yards.py`, `town.py` | houses with their gardens, planting beds, worn lawns; trees, lamps, wires, parked cars, woods |
 | `houses.py`, `vehicles.py`, `props.py`, `plants.py` | the models |
 | `materials.py` | the textures, all procedural |
 | `colliders.py` | what the cars hit |

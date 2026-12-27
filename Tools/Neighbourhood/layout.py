@@ -76,6 +76,7 @@ class Path:
         ends = np.concatenate([self.points[-2:-1], self.points, self.points[1:2]]) if closed else np.pad(self.points, ((1, 1), (0, 0)), mode="edge")
         d = ends[2:] - ends[:-2]
         self.tangents = d / np.hypot(*d.T)[:, None]
+        self.known = {}                     # square of the ground -> see candidates
 
     @staticmethod
     def even(P, step):
@@ -106,17 +107,34 @@ class Path:
         t /= np.hypot(*t)
         return p + np.array([t[1], -t[0]]) * offset, t
 
+    SQUARE = 2.0                            # metres
+
+    def candidates(self, i, j):
+        """The points of the path that can be the nearest one to something in a square of the ground."""
+        if (i, j) not in self.known:
+            away = np.hypot(*(self.points[::2] - [(i + 0.5) * self.SQUARE, (j + 0.5) * self.SQUARE]).T)
+            k = np.nonzero(away <= away.min() + 1.4143 * self.SQUARE)[0]
+            self.known[i, j] = self.points[::2][k], self.s[::2][k]
+        return self.known[i, j]
+
     def nearest(self, x, z):
         """Distance to the path and metres along it, for arrays of points."""
         x, z = np.asarray(x, float), np.asarray(z, float)
+        if x.ndim == 0:
+            points, metres = self.candidates(math.floor(x / self.SQUARE), math.floor(z / self.SQUARE))
+            d = (points[:, 0] - x) ** 2 + (points[:, 1] - z) ** 2
+            k = d.argmin()
+            return np.sqrt(d[k]), metres[k]
         shape, x, z = x.shape, x.ravel(), z.ravel()
-        near = within_reach(self.points[::2], np.stack([x, z], 1)) if len(x) > 8 else np.s_[:]
-        coarse, metres = self.points[::2][near], self.s[::2][near]
         distance, along = np.empty(len(x)), np.empty(len(x))
-        for i in range(0, len(x), 20000):
-            d = (x[i:i + 20000, None] - coarse[:, 0]) ** 2 + (z[i:i + 20000, None] - coarse[:, 1]) ** 2
+        i, j = np.floor(x / self.SQUARE).astype(int), np.floor(z / self.SQUARE).astype(int)
+        order = np.lexsort((j, i))
+        cuts = np.flatnonzero((np.diff(i[order]) != 0) | (np.diff(j[order]) != 0)) + 1
+        for w in np.split(order, cuts) if len(x) else ():
+            points, metres = self.candidates(int(i[w[0]]), int(j[w[0]]))
+            d = (x[w, None] - points[:, 0]) ** 2 + (z[w, None] - points[:, 1]) ** 2
             k = d.argmin(1)
-            distance[i:i + 20000], along[i:i + 20000] = np.sqrt(d[np.arange(len(k)), k]), metres[k]
+            distance[w], along[w] = np.sqrt(d[np.arange(len(k)), k]), metres[k]
         return distance.reshape(shape), along.reshape(shape)
 
 
