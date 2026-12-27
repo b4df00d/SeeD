@@ -4,7 +4,7 @@ Team Associated RC10B84 (4WD, kit 90050, carpet setup), modelled from code in Bl
 
 ```
 blender -b --factory-startup -P build.py -- [--render] [--views front_left,top] [--no-export] [--seed]
-blender -b --factory-startup -P ../RCModel/check.py -- out/RC10B84.glb 403.8
+blender -b --factory-startup -P ../RCModel/check.py -- out/RC10B84.glb 398.3
 ```
 
 - `build.py` builds the car and writes `out/`: `.glb`, `.fbx`, `.usdc`, `.usdz`, `.blend`, textures.
@@ -24,8 +24,11 @@ The steering rack and the servo link belong to the chassis: SeeD has no moving p
 
 - From the manual (9 Mar 2026): ride height, camber, caster, link, driveshaft and hinge-pin lengths, hexes, springs, oils,
   pistons, anti-roll bars, gearing.
+- Read off the manual's straight-on views (page 24 front and rear, page 15 from above), about 1 to 2 mm: shock and camber-link
+  mounts, both towers, rear diff. Same method as for the B7.1, where it agrees with the real car. Rear scale: the B7's arm,
+  76.5 mm between its pins, which the B84 uses. The rear hinge pins sit at the height measured on a real B7.1.
 - Scaled from the manufacturer's photos: everything else, typically 2 to 3 mm, up to about 5 mm off. Wheelbase 287.5 mm is
-  measured this way; the manufacturer says it varies.
+  measured this way; the manufacturer says it varies. The B7.1's came out 8 mm too long like that.
 - Estimated: mass, centre of mass, bellcrank throw.
 - Motor, speed control, servo, receiver, battery, fan, wheels and tires are not in the kit. They follow the product photos.
 - Left out: third-party sponsor decals.

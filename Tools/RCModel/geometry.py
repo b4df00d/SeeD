@@ -5,9 +5,12 @@ from contextlib import contextmanager
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 
 SHARP_ANGLE = math.radians(32)
 UV_MM = 8.0  # one texture tile covers 8 mm
+TEXTURE_DRIFT = 0.0006  # share of the texture it may slip by on a simplified sheet: 0.2 mm on a body shell
 DETAILED = "Detailed"  # a part of that suffix replaces the one without in beauty shots, and is hidden otherwise
 
 materials = {}   # name -> bpy material, filled by materials.py
@@ -367,24 +370,86 @@ def tube(part, mat, points, r, seg=10, smooth=1):
     loft(part, mat, sections)
 
 
-def sheet(part, mat, grid, thickness, uv=None):
+def _simplified(bm, coords, keep, fixed):
+    """bm with only that share of its triangles, and the texture coordinates of its new vertices.
+    The fixed vertices do not move, nor do those where the texture would drift: a flat panel can carry a texture that is not."""
+    vertices = list(bm.verts)
+    points, texture = [v.co.copy() for v in vertices], [coords[v] for v in vertices]
+    fixed = {i for i, v in enumerate(vertices) if v in fixed}
+    full = bm.copy()
+    bmesh.ops.triangulate(full, faces=full.faces)
+    while True:
+        result = _decimated(bm, keep, fixed)
+        # Read on the full sheet: interpolated by the decimation, the coordinates drift by a millimetre.
+        resultTexture = _texture_at([v.co for v in result.verts], full, texture)
+        drifted = {i for i, (a, b) in enumerate(zip(texture, _texture_at(points, result, resultTexture)))
+                   if max(abs(a[0] - b[0]), abs(a[1] - b[1])) > TEXTURE_DRIFT}
+        if drifted <= fixed:
+            break
+        fixed |= drifted
+        result.free()
+    bm.free()
+    full.free()
+    return result, dict(zip(result.verts, resultTexture))
+
+
+def _decimated(bm, keep, fixed):
+    mesh = bpy.data.meshes.new("Sheet")
+    bm.to_mesh(mesh)
+    obj = bpy.data.objects.new("Sheet", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    free = obj.vertex_groups.new(name="Free")
+    free.add([i for i in range(len(bm.verts)) if i not in fixed], 1, 'REPLACE')
+    decimate = obj.modifiers.new("Decimate", "DECIMATE")
+    decimate.ratio, decimate.vertex_group = keep, free.name
+    result = bmesh.new()
+    result.from_object(obj, bpy.context.evaluated_depsgraph_get())
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(mesh)
+    return result
+
+
+def _texture_at(points, bm, texture):
+    """Texture coordinates of bm, given per vertex, at its nearest point to each of these."""
+    tree = BVHTree.FromBMesh(bm)
+    bm.verts.index_update()
+    bm.faces.ensure_lookup_table()
+    result = []
+    for p in points:
+        nearest, _, face, _ = tree.find_nearest(p)
+        corners = bm.faces[face].verts
+        weights = poly_3d_calc([c.co for c in corners], nearest)
+        result.append(tuple(sum(texture[c.index][i] * w for c, w in zip(corners, weights)) for i in (0, 1)))
+    return result
+
+
+def sheet(part, mat, grid, thickness, uv=None, keep=1, seam=None):
     """Thickened open surface from a grid[row][column] of 3D points; uv has the same layout.
-    A point equal to the one of the previous row is the same vertex: that is how an edge is trimmed at an angle."""
+    A point equal to the one of the previous row is the same vertex: that is how an edge is trimmed at an angle.
+    keep: share of the triangles left once the flat areas are merged.
+    seam: index of the column where another sheet continues this one: it stays in place, without a side wall."""
     bm = bmesh.new()
     rows = []
     for row in grid:
         before = rows[-1] if rows else [None] * len(row)
         rows.append([v if v and v.co == Vector(p) else bm.verts.new(p) for v, p in zip(before, row)])
     corners = (dict.fromkeys((a[i], a[i + 1], b[i + 1], b[i])) for a, b in zip(rows, rows[1:]) for i in range(len(a) - 1))
-    faces = [bm.faces.new(c) for c in corners if len(c) > 2]
-    bm.normal_update()
-    back = {}
+    for c in corners:
+        if len(c) > 2:
+            bm.faces.new(c)
     coords = {v: uv[r][c] for r, row in enumerate(rows) for c, v in enumerate(row)} if uv else None
+    fixed = {row[seam] for row in rows} if seam is not None else set()
+    joint = {tuple(v.co) for v in fixed}
+    if keep < 1:
+        bm, coords = _simplified(bm, coords, keep, fixed)
+    bm.normal_update()
+    faces = list(bm.faces)
+    back = {}
     for v in list(bm.verts):
         back[v] = bm.verts.new(v.co - v.normal * thickness)
         if uv:
             coords[back[v]] = coords[v]
-    rim = [e for e in bm.edges if len(e.link_faces) == 1]
+    rim = [e for e in bm.edges if len(e.link_faces) == 1 and not all(tuple(v.co) in joint for v in e.verts)]
     rimLoops = [e.link_loops[0] for e in rim]
     rimPairs = [(l.vert, l.link_loop_next.vert) for l in rimLoops]
     for f in faces:

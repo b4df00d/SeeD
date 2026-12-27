@@ -12,6 +12,7 @@ CORNER = 1.2  # mm from a crease to where its rounding starts
 CORNER_ROWS = 3  # quads around a crease
 ROW = 1.8  # mm, height of the quads between two creases
 COLUMN = 1.4  # mm between two cross-sections
+KEEP = 0.25  # share of the triangles left once the flat panels are merged
 BEVEL = 2.0  # mm, width of a recess's wall when it is not deeper than that
 
 TEX_W, TEX_H = 4096, 2048  # two halves stacked
@@ -175,7 +176,7 @@ class Shell:
                     rowUV.append(((y - self.y0) / (self.y1 - self.y0), vOffset + girth[i] / GIRTH / 2))
                 grid.append(row[::-side])
                 uv.append(rowUV[::-side])
-            g.sheet("Shell", "BodyPaint", grid, 0.8, uv)
+            g.sheet("Shell", "BodyPaint", grid, 0.8, uv, KEEP, seam=0 if side > 0 else -1)
 
 
 def _subdivided(polygon, steps=8):

@@ -1,7 +1,8 @@
 """Mechanical assemblies of the RC10B84, kit carpet setup. X = car's left, -Y = front, Z = up, ground at Z = 0.
 
 Sources: manual 90050 (9 Mar 2026) for the setup sheet, link, shock, driveshaft and hardware sizes;
-the manufacturer's plan-view photo for positions, scaled on the battery, motor and wing.
+its page 24 front and rear views and page 15 top views for the suspension points, towers and rear gearbox, with the rear
+hinge pins at the height measured on a real B7.1; the manufacturer's plan-view photo for the rest.
 """
 import math
 
@@ -43,10 +44,10 @@ def kick(x, forward, up):
 
 FRONT_AXLE = Vector((FRONT_TRACK, FRONT_Y, FRONT_TIRE_R))
 FRONT_PIN = kick(92, 35, 10)  # arm to caster block
-FRONT_SHOCK_TOP = kick(27, 55, 64.5)
-FRONT_SHOCK_BOTTOM = kick(56, 57, 3)
-FRONT_CAMBER_INNER = Vector((18.8, -141, 50))
-FRONT_CAMBER_OUTER = Vector((87.4, -135, 63))
+FRONT_SHOCK_TOP = kick(22, 55, 65)
+FRONT_SHOCK_BOTTOM = kick(58, 57, 6)
+FRONT_CAMBER_INNER = kick(18.6, 31.7, 36)
+FRONT_CAMBER_OUTER = kick(87.4, 34, 40.7)
 FRONT_DIFF = Vector((0, -146, 36))
 KINGPIN_X, KINGPIN_HALF = 99.0, 17.5
 CRANK_POST = Vector((25, -83.5, 0))
@@ -54,17 +55,19 @@ STEER_INNER = Vector((28.3, -117, 42.5))
 STEER_OUTER = Vector((91, -122.5, 46))
 
 REAR_AXLE = Vector((REAR_TRACK, REAR_Y, REAR_TIRE_R))
-REAR_DIFF = Vector((0, REAR_Y, 36))
-REAR_PIN = Vector((93, 144.25, 28))  # arm to hub
-REAR_SHOCK_TOP = Vector((37, 136, 89))
-REAR_SHOCK_BOTTOM = Vector((65.5, 120, 28))
-REAR_CAMBER_INNER = Vector((22, 156, 50))
-REAR_CAMBER_OUTER = Vector((88.5, 148, 64))
-REAR_TOWER_Y = 147.0
-HUB = move(REAR_PIN.x - 95, REAR_PIN.y - 143, 0)  # places the B7.1 hub on this car's pin
+REAR_DIFF = Vector((0, REAR_Y, 32))
+REAR_PIN_INNER = Vector((17.5, 144.25, 18.5))
+REAR_PIN = Vector((93, 144.25, 31.2))  # arm to hub
+REAR_SHOCK_TOP = Vector((36.2, 127, 83.7))
+REAR_SHOCK_BOTTOM = Vector((69.4, 125.5, 22.3))
+REAR_CAMBER_INNER = Vector((22.7, 148.3, 46.2))
+REAR_CAMBER_OUTER = Vector((88.4, 146, 61.7))
+REAR_TOWER_Y = 141.5
+HUB = move(REAR_PIN.x - 95, REAR_PIN.y - 143, REAR_PIN.z - 28)  # places the B7.1 hub on this car's pin
+WING = move(0, REAR_TOWER_Y - 147, -5)  # and its wing
 
 SHAFT_Z = 36.0  # centre driveline
-DIFF_JOINT = 23.0  # outdrive joint from the centre line
+FRONT_JOINT, REAR_JOINT = 21.0, 18.0  # outdrive joints from the centre line, one 78.5 and one 69 mm bone away from the wheels
 
 
 # ---------------------------------------------------------------- chassis
@@ -153,11 +156,11 @@ def lower_braces():
             beam("Braces", "NylonBlack", [(1, y0, z), (1, y1, z)], w, h, smooth=1, chamfer=.7)
         for k in range(1, 7):
             box("Braces", "NylonBlack", (1, y0 + (y1 - y0) * k / 7, BASE + 5), (10, 1.6, 7), .3)
-    beam("Braces", "NylonBlack", [(2, 138, 63), (4, 126, 57), (8, 114, 48.5), (11, 101, 39), (11.5, 86, 28), (11.5, 64, 24)], 6.5, 8,
+    beam("Braces", "NylonBlack", [(2, 133, 59), (4, 122, 54), (8, 112, 47), (11, 101, 39), (11.5, 86, 28), (11.5, 64, 24)], 6.5, 8,
          smooth=6)
     for y, z in ((80, 26.5), (67, 24)):
         socket_screw('B', (14.7, y, z), (1, 0, 0), 8)
-    socket_screw('B', (2, 135, 67.3), (0, 0, 1), 8)
+    socket_screw('B', (2, 130, 63.3), (0, 0, 1), 8)
     for y in (86, 30.5):  # battery stops
         cyl("Braces", "Anodized", (-1, y, 24), (-8.6, y, 24), 2.6, .4)
 
@@ -242,8 +245,8 @@ def rear_gear(y, x=0, z=0):
 def gearbox(floor):
     """Case shared by both ends: split housing, pinion nose, bearings, outdrives. floor: plate top under the diff axis."""
     black = "NylonBlack"
-    case = hull([(0, 0, 20.5), (-17, 0, 12), (-20, floor + 3, 3), (18, floor + 3, 3)])
-    flange = hull([(0, 0, 22.5), (-17, 0, 14), (-23, floor + 3, 3), (21, floor + 3, 3)])
+    case = hull([(0, floor + 20.5, 20.5), (-17, 0, 12), (-20, floor + 3, 3), (18, floor + 3, 3)])
+    flange = hull([(0, floor + 21.5, 21.5), (-17, 0, 14), (-23, floor + 3, 3), (21, floor + 3, 3)])
     with at(ALONG_X):
         plate("Gearbox", black, case, 29, [], 2, 0)
         plate("Gearbox", black, flange, 5, [], .8, 0)
@@ -262,7 +265,7 @@ def gearbox(floor):
             a = math.radians(22.5 + 45 * k)
             beam("Gearbox", black, [(s * 14.8, 11 * math.cos(a), 11 * math.sin(a)), (s * 14.3, 19 * math.cos(a), 17 * math.sin(a))],
                  2, 3, up=(1, 0, 0), smooth=1, chamfer=.4)
-        outdrive((s * 15.5, 0, 0), (s * 27.5, 0, 0), 5.6, 6.8)
+        outdrive((s * 15.5, 0, 0), (s * 24.5, 0, 0), 5.6, 6.8)
         for y, z in ((14, 15), (-10, 18), (19, -9)):
             cyl("Gearbox", black, (s * 9, y, z), (s * 14.8, y, z), 3.6, .5)
             socket_screw('B', (s * 14.8, y, z), (s, 0, 0), 6)
@@ -326,12 +329,11 @@ def roll_bar(half, radius, linkFoot):
 
 def front_tower():
     """In the kick frame, a carbon plate standing perpendicular to the kicked chassis, 43 mm ahead of the kick."""
-    half = [(0, 57), (13, 58, 5), (22, 69, 4), (32, 69, 4), (33.5, 60, 4), (25, 46, 6), (22, 30, 4), (21, 21, 3), (14.5, 21, 3),
-            (13, 42, 4), (0, 46)]
-    pad = [(9, 73.5), (22, 74.5), (31, 73.5), (35, 68), (35, 62), (31, 61.5), (30, 66.5), (11, 66.5)]
+    half = [(0, 64), (9, 64.5, 5), (22, 70, 4), (29.5, 69, 4), (29.5, 60, 4), (16, 50, 5), (26.6, 40.5, 3), (26.6, 29.5, 3),
+            (17, 29.5, 3), (13, 42, 4), (0, 46)]
     with at(move(0, -43, 0) @ STANDING):
         plate("ShockTower", "CarbonFibre", symmetric(half), 4, [], .3, 1)
-        bridge = symmetric([(0, 57), (15, 63), (33, 64), (33, 74, 4), (10, 74, 6), (0, 69)])
+        bridge = symmetric([(0, 57), (15, 63), (30, 64), (30, 74, 4), (10, 74, 6), (0, 69)])
         with at(move(0, 0, -5.2)):
             plate("TowerCover", "NylonBlack", bridge, 6, [], 1.4, 2)
     profile = [(36, 7, 68.5), (38, 10, 71.5), (46, 11.5, 73.8), (55, 11.5, 73.4), (61, 10.5, 71), (65.5, 7.5, 66)]
@@ -339,15 +341,15 @@ def front_tower():
         sections = []
         for forward, w, z in g.smooth_path(profile, 5):
             arch = [(math.cos(math.pi * k / 14), math.sin(math.pi * k / 14)) for k in range(15)]
-            sections.append([(s * (23.5 + w * c), -forward, z - 6 + 6 * h ** .6) for c, h in arch]
-                            + [(s * (23.5 + (w - 2) * c), -forward, z - 8.5 + 6 * h ** .6) for c, h in reversed(arch)])
+            sections.append([(s * (21 + w * c), -forward, z - 6 + 6 * h ** .6) for c, h in arch]
+                            + [(s * (21 + (w - 2) * c), -forward, z - 8.5 + 6 * h ** .6) for c, h in reversed(arch)])
         g.loft("TowerCover", "NylonBlack", sections)
-        x, up = s * FRONT_SHOCK_TOP.x, 64.5
+        x, up = s * FRONT_SHOCK_TOP.x, 65
         with at(frame((x, -45, up), (x, -51, up))):
             lathe("ShockMounts", "Anodized", [(4, 0), (4, 1), (g.ngon(6, 7), 1.2), (g.ngon(6, 7), 4.8), (3, 5.8)], 36)
         cyl("Hardware", "SteelBlack", (x, -40, up), (x, -60, up), 1.5)
-        for z in (27, 36):
-            socket_screw('B', (s * 17.7, -45, z), (0, -1, 0), 8)
+        for z in (32, 45):
+            socket_screw('B', (s * 16.5, -45, z), (0, -1, 0), 8)
 
 
 def front_arm():
@@ -355,17 +357,17 @@ def front_arm():
     black = "NylonBlack"
     z = lambda x: 6 + 4 * max(0, (x - 20) / 72)
     path = lambda points, w, h: beam("Arm", black, [(x, -f, z(x) + dz) for x, f, dz in points], w, h, smooth=5)
-    path([(18, 54, 0), (34, 52.5, -2.5), (48, 50.5, -4.5), (64, 50.5, -4), (78, 50.5, -1.5), (92, 50, 0)], 5, 9)
+    path([(18, 54, 0), (34, 52.5, -1.2), (48, 50.5, -1.8), (64, 50.5, -1.5), (78, 50.5, -.7), (92, 50, 0)], 5, 9)
     path([(18, 19, 0), (40, 18, 0), (56, 22, 0), (74, 25.5, 0), (92, 21, 0)], 5, 9)
     for a, b, w in (((21, 19), (21, 54), 6), ((34, 19), (48, 51), 3.4), ((48, 20), (34, 51), 3.4), ((58, 23), (58, 50), 4.5),
                     ((60, 48), (76, 27), 3.4), ((60, 25), (76, 48), 3.4), ((80, 25), (80, 50), 4.5), ((90, 22), (90, 49), 5)):
-        beam("Arm", black, [(x, -f, z(x) - (3.5 if f > 40 and 30 < x < 66 else .5)) for x, f in (a, b)], w, 6.5, smooth=1)
-    for x in (49, 56):  # shock holes B and A
-        cyl("Arm", black, (x, -47, 3), (x, -53.6, 3), 4.4, .8)
-    x, f, up = 56, 57, 3
+        beam("Arm", black, [(x, -f, z(x) - (1.6 if f > 40 and 30 < x < 66 else .5)) for x, f in (a, b)], w, 6.5, smooth=1)
+    for x in (58, 63):  # shock holes A and B
+        cyl("Arm", black, (x, -47, 6), (x, -53.6, 6), 4.4, .8)
+    x, f, up = 58, 57, 6
     cyl("Hardware", "SteelBlack", (x, -47, up), (x, -61.5, up), 1.5)
     socket_screw('S', (x, -60.5, up), (0, -1, 0), 4)
-    box("Arm", black, (56, -50.5, 3), (9, 6, 7), 1.5)
+    box("Arm", black, (58, -50.5, 6), (9, 6, 7), 1.5)
     cyl("Arm", black, (18, -14.8, 6), (18, -60, 6), 4.4, .7)
     for f0, f1 in ((17, 24), (45.5, 53)):
         cyl("Arm", black, (92, -f0, 10), (92, -f1, 10), 4.4, .8)
@@ -398,7 +400,7 @@ def caster_block():
         ring("CasterBlock", "Anodized", p, p + d * 1.6, 4.4, 1.6, 28)
     # Camber-link seat on top
     seat = FRONT_CAMBER_OUTER - axis * 7.5
-    beam("CasterBlock", black, [center + inboard * 6.5 + axis * 12.5, seat - axis * 2.5], 11, 6, up=ahead, smooth=1, chamfer=1.2)
+    beam("CasterBlock", black, [center + inboard * 6.5 + axis * 10, seat - axis * 3.5], 11, 6, up=ahead, smooth=1, chamfer=1.2)
     cyl("CasterBlock", black, seat - axis * 5, seat, 4.8, .8)
     ball_stud(FRONT_CAMBER_OUTER, -axis, 1, 5)
 
@@ -428,7 +430,7 @@ def steering_block():
     ball_stud(STEER_OUTER, (0, 0, -1), .4, 1.2)
     lock_nut((91, -122.5, 42), (0, 0, -1), 5.5, 3.6)
     # CVA: 78.5 mm bone, stub axle, 5 mm clamping hex
-    joint, hub = front_gear(0, -DIFF_JOINT), Vector((KINGPIN_X + .5, y, z))
+    joint, hub = front_gear(0, -FRONT_JOINT), Vector((KINGPIN_X + .5, y, z))
     cyl("DriveShaft", "SteelBlack", joint, hub, 2.1, .3)
     ball("DriveShaft", "SteelBlack", joint, 4.1)
     cyl("DriveShaft", "Steel", joint - Vector((0, 0, 6)), joint + Vector((0, 0, 6)), 1, .2)
@@ -499,40 +501,40 @@ def rear_end():
     floor = BASE - REAR_DIFF.z
     with at(REAR_GEAR):
         gearbox(floor)
-        box("Gearbox", "NylonBlack", (0, 11.5, 34), (27, 13, 44), 2)  # upright for tower and wing mount
+        box("Gearbox", "NylonBlack", (0, 6.3, 29), (27, 13, 34), 2)  # upright for tower and wing mount
         box("Gearbox", "NylonBlack", (0, 4, 24), (24, 18, 14), 2)
         for s in (-1, 1):
-            beam("Gearbox", "NylonBlack", [(s * 10, 18.6, 14), (s * 10, 18.6, 52)], 4, 2.4, up=(0, 1, 0), smooth=1)
+            beam("Gearbox", "NylonBlack", [(s * 10, 13.4, 14), (s * 10, 13.4, 42)], 4, 2.4, up=(0, 1, 0), smooth=1)
         with at(move(0, 24.4, 3) @ STANDING @ rot('Y', 180)):
             with at(move(0, 0, -2)):
                 plate("Gearbox", "NylonBlack", [(-12, -6, 2), (12, -6, 2), (12, 5, 2), (-12, 5, 2)], 4.4, [], .8, 0)
             plate("ArmMounts", "Anodized", [(-10, -3, 1), (10, -3, 1), (10, 3, 1), (-10, 3, 1)], 1.6, [], .3, 0)
             with at(move(0, 0, .85)):
                 g.text("ArmMounts", "LabelWhite", "ASSOCIATED", 2.9, .1, .2, .05)
-    socket_screw('B', (0, 164.5, 77), (0, 1, 0), 8, 4)
+    socket_screw('B', (0, 159, 72), (0, 1, 0), 8, 4)
     for s in (-1, 1):
-        beam("WingBrace", "NylonBlack", [(0, 163.5, 76, 9, 4), (s * 6, 164, 80, 6, 4), (s * 12, 166.5, 86, 6, 4)], up=(0, 1, 0), smooth=4)
-        beam("Gearbox", "NylonBlack", [(s * 15, 154, 68), (s * 21, 152.5, 57)], 4, 7, up=(0, 1, 0), smooth=1)
-    arm_mount(124.6, 17.5, 23, 21.5, -1)
-    arm_mount(165.2, 17.5, 23, 21.5, 1)
+        beam("WingBrace", "NylonBlack", [(0, 158, 71, 9, 4), (s * 6, 158.5, 75, 6, 4), (s * 12, 161, 81, 6, 4)], up=(0, 1, 0), smooth=4)
+        beam("Gearbox", "NylonBlack", [(s * 15, 145, 62), (s * 21, 145, 51)], 4, 7, up=(0, 1, 0), smooth=1)
+    arm_mount(124.6, 17.5, 23, REAR_PIN_INNER.z, -1)
+    arm_mount(165.2, 17.5, 23, REAR_PIN_INNER.z, 1)
     plate_ = [(-15, 14.5, 2), (15, 14.5, 2), (15, 22, 2), (-15, 22, 2)]
     with at(move(0, 170.4, 0) @ STANDING):
         plate("Bumper", "NylonBlack", plate_, 4.5, [], 1, 0)
     for s in (-1, 1):
-        cyl("Hardware", "Steel", (s * 17.5, 122, 21.5), (s * 17.5, 168, 21.5), 1.5)
+        cyl("Hardware", "Steel", (s * 17.5, 122, REAR_PIN_INNER.z), (s * 17.5, 168, REAR_PIN_INNER.z), 1.5)
         with at(g.MIRROR if s < 0 else Matrix.Identity(4)):
             ball_stud(REAR_CAMBER_INNER, (0, -1, 0), 2, 5)
-    roll_bar([(18, 170, 30.5), (25, 168.5, 30.5), (38, 162, 30), (50, 154, 30)], 1.0, Vector((54, 151, 22)))
+    roll_bar([(18, 170, 26.5), (25, 168.5, 26.5), (38, 162, 28), (50, 154, 31)], 1.0, REAR_ARM @ Vector((54, 151, 21)))
 
 
 def rear_tower():
-    z = 96.0
-    half = [(0, z - 9), (12, z - 9, 6), (30, z - 1, 6), (43, z, 5), (44, z - 11, 5), (36, z - 17, 6), (22, z - 27, 7), (18.5, z - 35, 4), (27, z - 40, 3),
-            (27.5, z - 51, 3), (16, z - 51, 3), (13, z - 40, 3), (0, z - 38)]
+    z = REAR_SHOCK_TOP.z + 7
+    half = [(0, z - 9), (12, z - 9, 6), (30, z - 1, 6), (43, z, 5), (44, z - 11, 5), (36, z - 17, 6), (22, z - 27, 7), (18.5, z - 35, 4), (27, z - 41, 3),
+            (27.5, z - 49.5, 3), (16, z - 49.5, 3), (13, z - 40, 3), (0, z - 38)]
     slot = [(-6, z - 14, 2.5), (6, z - 14, 2.5), (6, z - 20, 2.5), (-6, z - 20, 2.5)]
     cap = symmetric([(0, z - 7), (12, z - 7, 6), (30, z + 1, 6), (46, z + 2, 5), (46.5, z - 6, 4), (40, z - 7, 3), (30, z - 6, 4), (12, z - 14, 4),
                      (0, z - 14)])
-    holes = [circle(s * x, z - dz, 1.7, 14) for s in (-1, 1) for x, dz in ((20, 14), (25, 19.5), (31, 6), (41.5, 9), (22, 42), (17.5, 44))]
+    holes = [circle(s * x, z - dz, 1.7, 14) for s in (-1, 1) for x, dz in ((20, 14), (25, 19.5), (31, 6), (39, 5.5), (22.7, 40), (19, 44.5))]
     with group("RearTower"):
         with at(move(0, REAR_TOWER_Y, 0) @ STANDING):
             plate("ShockTower", "CarbonFibre", symmetric(half), 4, [slot] + holes, .3, 1)
@@ -548,24 +550,28 @@ def rear_tower():
             lock_nut((x, y - 4.2, top), (0, -1, 0), 5.5, 4.2, flange=3.8)
 
 
+REAR_ARM = (move(*REAR_PIN_INNER) @ rot('Y', math.degrees(math.atan2(6.5, 75.5) - math.atan2(REAR_PIN.z - REAR_PIN_INNER.z, 75.5)))
+            @ move(-17.5, -144.25, -21.5))  # from the pins the arm is drawn on to the car's
+
+
 def rear_arm():
-    """Left arm: the shock hangs on its front rail."""
+    """Left arm, drawn with its pins at z = 21.5 and 28: the shock hangs on its front rail."""
     black = "NylonBlack"
-    beam("Arm", black, [(17.5, 130, 21.5), (34, 130.5, 19), (54, 133, 18.5), (74, 133, 22), (93, 129.5, 28)], 6, 9)
+    beam("Arm", black, [(17.5, 130, 21.5), (34, 131, 19), (54, 135, 18.5), (74, 135, 22), (93, 129.5, 28)], 6, 9)
     beam("Arm", black, [(17.5, 159, 21.5), (35, 156.5, 19), (55, 157, 18.5), (75, 160, 22), (93, 159, 28)], 6, 9)
     for a, b, w, h in (((20, 130, 21.5), (20, 159, 21.5), 7, 8), ((28, 131, 19.5), (50, 156, 18.5), 4, 6), ((50, 132, 18.5), (28, 156, 19.5), 4, 6),
                        ((58, 133, 18.7), (58, 157, 18.7), 5, 7), ((60, 156, 19), (78, 134, 23), 4, 6), ((90, 130, 28), (90, 158, 28), 5, 7)):
         beam("Arm", black, [a, b], w, h, smooth=1)
-    beam("Arm", black, [(52, 132, 19.5), (65.5, 129.5, 26), (79, 132, 24)], 5, 9, smooth=5)
+    beam("Arm", black, [(56, 134.5, 19), (69.5, 133, 21), (82, 133.5, 24)], 5, 9, smooth=5)
     cyl("Arm", black, (17.5, 128, 21.5), (17.5, 161.8, 21.5), 4.6, .8)
     for y0, y1 in ((126.8, 134.8), (153.6, 161.6)):
         cyl("Arm", black, (93, y0, 28), (93, y1, 28), 4.6, .8)
     cyl("Hardware", "Steel", (93, 125, 28), (93, 163, 28), 1.5)
     socket_screw('B', (93, 126.8, 28), (0, -1, 0), 4)
-    x, y, z = REAR_SHOCK_BOTTOM
-    with at(frame((x, 128, z), (x, y + 3, z))):
+    x, y, z = REAR_ARM.inverted() @ REAR_SHOCK_BOTTOM
+    with at(frame((x, y + 8.6, z), (x, y + 3.6, z))):
         lathe("ShockMounts", "Anodized", [(g.ngon(6, 7), 0), (g.ngon(6, 7), 3.4), (3, 5)], 36)
-    cyl("Hardware", "SteelBlack", (x, 131, z), (x, y - 5, z), 1.5)
+    cyl("Hardware", "SteelBlack", (x, y + 9, z), (x, y - 5, z), 1.5)
     lock_nut((x, y - 4.2, z), (0, -1, 0), 5.5, 4, flange=3.8)
 
 
@@ -688,9 +694,9 @@ def rear_wheel():
 # ---------------------------------------------------------------- assembly
 
 def pivots():
-    p = {"Steering": (0, -100, 40), "RearWing": (0, 155, 90), "RearTower": (0, REAR_TOWER_Y, 75), "Drivetrain": (0, 0, SHAFT_Z),
+    p = {"Steering": (0, -100, 40), "RearWing": (0, REAR_TOWER_Y + 8, 85), "RearTower": (0, REAR_TOWER_Y, 75), "Drivetrain": (0, 0, SHAFT_Z),
          "FrontEnd": tuple(FRONT_DIFF), "RearEnd": tuple(REAR_DIFF)}
-    left = {"FrontWheel": FRONT_AXLE, "RearWheel": REAR_AXLE, "FrontArm": kick(18, 35, 6), "RearArm": (17.5, REAR_PIN.y, 21.5),
+    left = {"FrontWheel": FRONT_AXLE, "RearWheel": REAR_AXLE, "FrontArm": kick(18, 35, 6), "RearArm": REAR_PIN_INNER,
             "FrontHub": FRONT_PIN, "FrontKnuckle": (KINGPIN_X, FRONT_Y, FRONT_TIRE_R), "RearHub": REAR_PIN,
             "FrontShock": FRONT_SHOCK_TOP, "RearShock": REAR_SHOCK_TOP, "FrontCamberLink": FRONT_CAMBER_INNER,
             "SteeringLink": STEER_INNER, "RearCamberLink": REAR_CAMBER_INNER, "Bellcrank": (CRANK_POST.x, CRANK_POST.y, 33)}
@@ -711,7 +717,7 @@ def build():
     rear_tower()
     steering()
     electronics()
-    with group("RearWing"):
+    with group("RearWing"), at(WING):
         b7.wing_mount()
         b7.rear_wing()
     for suffix, s in (("L", 1), ("R", -1)):
@@ -732,10 +738,10 @@ def build():
                 turnbuckle(FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER, 25.2)
             with group(f"SteeringLink_{suffix}"):
                 turnbuckle(STEER_INNER, STEER_OUTER, 21.2)
-            with group(f"RearArm_{suffix}"):
+            with group(f"RearArm_{suffix}"), at(REAR_ARM):
                 rear_arm()
             with group(f"RearHub_{suffix}"), at(HUB):
-                b7.rear_hub(toHub @ REAR_AXLE, toHub @ REAR_CAMBER_OUTER, toHub @ rear_gear(0, DIFF_JOINT), 7)
+                b7.rear_hub(toHub @ REAR_AXLE, toHub @ REAR_CAMBER_OUTER, toHub @ rear_gear(0, REAR_JOINT), 7)
             with group(f"RearShock_{suffix}"):
                 shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, 27.5, False, 6)
             with group(f"RearCamberLink_{suffix}"):
@@ -757,9 +763,9 @@ def hardpoints():
         "frontBellcrankPivot": Vector((CRANK_POST.x, CRANK_POST.y, STEER_INNER.z)), "frontBellcrankAxis": Vector((0, 0, 1)),
         "frontWheelCenter": FRONT_AXLE, "frontAxle": wheel_axis(FRONT_CAMBER),
         "frontShockTop": FRONT_SHOCK_TOP, "frontShockBottom": FRONT_SHOCK_BOTTOM,
-        "rearLowerInner": Vector((17.5, REAR_PIN.y, 21.5)), "rearLowerAxis": Vector((0, 1, 0)), "rearLowerOuter": REAR_PIN,
+        "rearLowerInner": REAR_PIN_INNER, "rearLowerAxis": Vector((0, 1, 0)), "rearLowerOuter": REAR_PIN,
         "rearUpperInner": REAR_CAMBER_INNER, "rearUpperOuter": REAR_CAMBER_OUTER,
         "rearWheelCenter": REAR_AXLE, "rearAxle": wheel_axis(REAR_CAMBER),
         "rearShockTop": REAR_SHOCK_TOP, "rearShockBottom": REAR_SHOCK_BOTTOM,
-        "driveshaftInner": rear_gear(0, DIFF_JOINT),
+        "driveshaftInner": rear_gear(0, REAR_JOINT),
     }

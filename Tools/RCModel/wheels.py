@@ -11,6 +11,7 @@ import materials
 from geometry import DETAILED, at, lathe, move, rot
 
 SEGMENTS = 64
+RIM_SEGMENTS = 256  # SeeD's LODs keep a share of them, and the rim is what shows how round a wheel is
 TREAD_PIXELS = 1024
 
 
@@ -92,10 +93,12 @@ def wheel(halfWidth, hubFace, dishZ, bead=30.5):
            (g.ngon(6, 12.4), hubFace - 3), (9, hubFace - 3), (10, dishZ - 2.2)]
     seat = [(bead + 1.2, -hw + 1.5), (bead, -hw + 2), (bead - 1.2, 0), (bead, hw - 2), (bead + 1.2, hw - 1.5)]  # under the beads
     lightHub = [(2.6, dishZ - .2), (2.6, hubFace - 3), (9, hubFace - 3), (10, dishZ - 2.2)]
-    lathe("Rim", "WheelWhite", outside + lightHub + inside, SEGMENTS, closed=True)
-    lathe("Rim" + DETAILED, "WheelWhite", outside[:1] + seat + outside[2:] + hub + inside, 96, closed=True)
-    for part in ("Rim", "Rim" + DETAILED):
+    lathe("Rim", "WheelWhite", outside + lightHub + inside, RIM_SEGMENTS, closed=True)
+    lathe("Rim" + DETAILED, "WheelWhite", outside[:1] + seat + outside[2:] + hub + inside, RIM_SEGMENTS, closed=True)
+    # The ribs have their own material, hence their own mesh in SeeD: their sharp edges would use up the rim's LODs.
+    # Their name puts them after the rim and the tire, whose numbers in the file saved scenes refer to.
+    for part in ("WheelRibs", "WheelRibs" + DETAILED):
         for k in range(10):
             with at(rot('Z', 36 * k)):
-                g.loft(part, "WheelWhite", [[(9, y, hubFace - 1), (9, y, dishZ - 1.6), (22, y, dishZ - 1.4), (bead - 3, y, hw - 2.6),
+                g.loft(part, "NylonWhite", [[(9, y, hubFace - 1), (9, y, dishZ - 1.6), (22, y, dishZ - 1.4), (bead - 3, y, hw - 2.6),
                                              (bead - 2.4, y, -1)] for y in (-.7, .7)])
