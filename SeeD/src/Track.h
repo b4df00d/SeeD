@@ -21,7 +21,7 @@
 
 #define TRACK_MAX_POINTS 128
 #define TRACK_MAX_JUMPS 16
-#define TRACK_MAX_REMOVED_WALLS 64
+#define TRACK_MAX_WALL_MARKS 128
 
 namespace Components
 {
@@ -114,10 +114,12 @@ namespace Components
         bool jumpReverse[TRACK_MAX_JUMPS] = {}; // @hidden
         bool jumpTape[TRACK_MAX_JUMPS] = {}; // @hidden
         float jumpTapeWidth[TRACK_MAX_JUMPS] = {}; // @hidden
-        // ---- shared cell walls removed by hand (2D editor): each point removes the wall nearest to it
-        uint removedWallCount = 0; // @hidden
-        float removedWallX[TRACK_MAX_REMOVED_WALLS] = {}; // @hidden
-        float removedWallZ[TRACK_MAX_REMOVED_WALLS] = {}; // @hidden
+        // ---- shared cell walls given their own type by hand (2D editor): each mark sets the type of the wall
+        //      nearest to it, the others follow borderType
+        uint wallMarkCount = 0; // @hidden @was(removedWallCount)
+        float wallMarkX[TRACK_MAX_WALL_MARKS] = {}; // @hidden @was(removedWallX)
+        float wallMarkZ[TRACK_MAX_WALL_MARKS] = {}; // @hidden @was(removedWallZ)
+        uint wallMarkType[TRACK_MAX_WALL_MARKS] = {}; // as borderType, None hides the wall @hidden
         // ---- materials @group(Materials, closed)
         Handle<Material> roadMaterial;
         Handle<Material> borderMaterial;
@@ -147,6 +149,8 @@ namespace Components
                 pointWidth[i] = 1.0f;
             for (uint j = 0; j < TRACK_MAX_JUMPS; j++)
                 ResetJump(j);
+            for (uint j = 0; j < TRACK_MAX_WALL_MARKS; j++)
+                wallMarkType[j] = 2;    // hidden: all a mark could do before it had a type
         }
         void ResetJump(uint j)
         {
@@ -207,7 +211,7 @@ namespace Components
 // =================================================================================================
 namespace TrackGen
 {
-    enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2 };
+    enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2, borderTypeCount };
     enum WallMode : uint { wallFollow = 0, wallCells = 1 };
     enum CurbStyle : uint { curbStripes = 0, curbDiscs = 1 };
     enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpSteps = 5, jumpTypeCount };
@@ -1441,9 +1445,9 @@ namespace TrackGen
         ms.AddFace(f.data(), uv.data(), segs, mat, 0, up);                         // top
     }
 
-    static std::vector<V2> BorderProfile(const Components::Track& s)
+    static std::vector<V2> BorderProfile(const Components::Track& s, uint type)
     {
-        if (s.borderType == borderRope)
+        if (type == borderRope)
         {
             float r = s.borderWidth * 0.5f;
             std::vector<V2> p;
@@ -1874,8 +1878,7 @@ namespace TrackGen
         return best;
     }
 
-    // The wall nearest to p, if closer than reach, else -1.
-    // Cuts every wall into equal open chunks of at most maxLength, so they can be removed one by one.
+    // Cuts every wall into equal open chunks of at most maxLength, so each can have its own type.
     // Cuts fall inside a segment: both sides end square to the same direction and meet exactly.
     static std::vector<Polyline> SplitWalls(const std::vector<Polyline>& walls, float maxLength)
     {
@@ -1921,6 +1924,22 @@ namespace TrackGen
         return out;
     }
 
+    // Halfway along the wall: the point furthest from the walls it meets at its ends.
+    static V2 WallMiddle(const Polyline& w)
+    {
+        float left = 0.5f * PolylineLength(w.pts, w.closed);
+        for (size_t i = 0; i < w.pts.size(); i++)
+        {
+            V2 a = w.pts[i], b = w.pts[(i + 1) % w.pts.size()];
+            float length = Length(b - a);
+            if (left <= length && length > 0.0f)
+                return Lerp(a, b, left / length);
+            left -= length;
+        }
+        return w.pts[0];
+    }
+
+    // The wall nearest to p, if closer than reach, else -1.
     static int NearestWall(const std::vector<Polyline>& walls, V2 p, float reach)
     {
         int found = -1;
@@ -1936,20 +1955,20 @@ namespace TrackGen
         return found;
     }
 
-    // A removal point keeps hold of its wall while the track is edited, within this distance.
-    static const float removedWallReach = 0.5f;
-    static const float wallChunkLength = 4.0f;    // walls are cut into chunks of at most this, each removable by hand
+    // A mark keeps hold of its wall while the track is edited, within this distance.
+    static const float wallMarkReach = 0.5f;
+    static const float wallChunkLength = 4.0f;    // walls are cut into chunks of at most this, each with its own type
 
-    static std::vector<bool> RemovedWalls(const Components::Track& s, const std::vector<Polyline>& walls)
+    static std::vector<uint> WallTypes(const Components::Track& s, const std::vector<Polyline>& walls)
     {
-        std::vector<bool> removed(walls.size(), false);
-        for (uint j = 0; j < std::min(s.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); j++)
+        std::vector<uint> types(walls.size(), std::min(s.borderType, (uint)borderNone));
+        for (uint j = 0; j < std::min(s.wallMarkCount, (uint)TRACK_MAX_WALL_MARKS); j++)
         {
-            int k = NearestWall(walls, { s.removedWallX[j], s.removedWallZ[j] }, removedWallReach);
+            int k = NearestWall(walls, { s.wallMarkX[j], s.wallMarkZ[j] }, wallMarkReach);
             if (k >= 0)
-                removed[k] = true;
+                types[k] = std::min(s.wallMarkType[j], (uint)borderNone);
         }
-        return removed;
+        return types;
     }
 
     static std::shared_ptr<Build> Generate(const Components::Track& s, Options opt)
@@ -2056,43 +2075,47 @@ namespace TrackGen
         };
 
         // ---- borders: shared cell walls, or battens / rope following both road edges
-        if (s.borderType != borderNone)
+        auto borderMat = [](uint type) -> uint { return type == borderRope ? matRope : matBorder; };
+        auto borderGroup = [](uint type) { return type == borderRope ? 1 : 0; };    // ropes are smooth
+        if (cells)
         {
-            std::vector<V2> prof = BorderProfile(s);
-            bool rope = s.borderType == borderRope;
-            uint mat = rope ? matRope : matBorder;
-            int group = rope ? 1 : 0;
-            if (cells)
+            std::vector<Issue> found;
+            IssueSet wallIssues{ found };
+            cells->Extract((int)s.wallSmooth, s.clearance, b.walls, wallIssues);
+            b.walls = SplitWalls(b.walls, wallChunkLength);
+            b.wallTypes = WallTypes(s, b.walls);
+            for (const Issue& i : found)
             {
-                cells->Extract((int)s.wallSmooth, s.clearance, b.walls, issues);
-                b.walls = SplitWalls(b.walls, wallChunkLength);
-                b.wallRemoved = RemovedWalls(s, b.walls);
-                if (opt.meshes)
-                    for (uint k = 0; k < (uint)b.walls.size(); k++)
-                    {
-                        if (b.wallRemoved[k])
-                            continue;
-                        Piece piece;
-                        piece.name = std::format("Wall_{:03}", k);
-                        SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, prof, 0.5f * border, tile, true, true, 0.0f, mat, group);
-                        drape(piece.mesh);
-                        b.pieces.push_back(std::move(piece));
-                    }
+                int k = NearestWall(b.walls, i.pos, big);
+                if (k >= 0 && b.wallTypes[k] != borderNone)     // a hidden wall is never too close to the road
+                    issues.Add(i.pos, i.kind, i.text);
             }
-            else if (opt.meshes)
+            for (uint k = 0; opt.meshes && k < (uint)b.walls.size(); k++)
             {
-                uint mats[2] = { mat, mat };
-                for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
+                uint type = b.wallTypes[k];
+                if (type == borderNone)
+                    continue;
+                Piece piece;
+                piece.name = std::format("Wall_{:03}", k);
+                SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, BorderProfile(s, type), 0.5f * s.borderWidth, tile, true, true, 0.0f, borderMat(type), borderGroup(type));
+                drape(piece.mesh);
+                b.pieces.push_back(std::move(piece));
+            }
+        }
+        else if (s.borderType != borderNone && opt.meshes)
+        {
+            std::vector<V2> prof = BorderProfile(s, s.borderType);
+            uint mats[2] = { borderMat(s.borderType), borderMat(s.borderType) };
+            for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
+            {
+                std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
+                for (int side : { 1, -1 })
                 {
-                    std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
-                    for (int side : { 1, -1 })
-                    {
-                        Piece piece;
-                        piece.name = std::format("Border{}_S{:02}", side > 0 ? "L" : "R", sec);
-                        Sweep(piece.mesh, b, side, prof, idxs, false, tile, mats, [](uint) { return 0; }, false, bounds[sec] * ds, group);
-                        drape(piece.mesh);
-                        b.pieces.push_back(std::move(piece));
-                    }
+                    Piece piece;
+                    piece.name = std::format("Border{}_S{:02}", side > 0 ? "L" : "R", sec);
+                    Sweep(piece.mesh, b, side, prof, idxs, false, tile, mats, [](uint) { return 0; }, false, bounds[sec] * ds, borderGroup(s.borderType));
+                    drape(piece.mesh);
+                    b.pieces.push_back(std::move(piece));
                 }
             }
         }
@@ -3169,11 +3192,40 @@ static void TrackLayoutBounds(const Components::Track& t, const TrackGen::Build*
 // What the layout drawing highlights: the canvas's hovered and selected things. Nothing for a thumbnail.
 struct TrackLayoutMarks
 {
-    bool removedWalls = false;      // draw the removed walls, dim
+    bool hiddenWalls = false;       // draw the hidden walls, dashed
     bool gateNumbers = false;
     int wall = -1;
     int jumps[2] = { -1, -1 };
 };
+
+// A wall as the 2D view and the game editor's icons show it: a batten is a plain white bar, a rope a brown cord
+// with its strands, a hidden wall a thin dashed line.
+static void TrackDrawWall(ImDrawList* dl, const std::vector<ImVec2>& pts, bool closed, uint type, float width)
+{
+    bool rope = type == TrackGen::borderRope;
+    if (type != TrackGen::borderNone)
+        dl->AddPolyline(pts.data(), (int)pts.size(), rope ? IM_COL32(130, 75, 35, 255) : IM_COL32(235, 235, 225, 255), closed ? ImDrawFlags_Closed : 0, width);
+    if (type == TrackGen::borderBatten)
+        return;
+    float step = rope ? std::max(width, 4.0f) : 10.0f, along = 0.5f * step;    // to the next strand or dash
+    size_t segments = closed ? pts.size() : pts.size() - 1;
+    for (size_t i = 0; i < segments; i++)
+    {
+        ImVec2 a = pts[i], b = pts[(i + 1) % pts.size()];
+        float length = hypotf(b.x - a.x, b.y - a.y);
+        for (; along < length; along += step)
+        {
+            float dx = (b.x - a.x) / length, dy = (b.y - a.y) / length;
+            ImVec2 p(a.x + dx * along, a.y + dy * along);
+            float h = 0.5f * width;
+            if (rope)
+                dl->AddLine(ImVec2(p.x - (dx - dy) * h, p.y - (dy + dx) * h), ImVec2(p.x + (dx - dy) * h, p.y + (dy + dx) * h), IM_COL32(240, 190, 115, 255), std::max(1.0f, 0.3f * width));
+            else
+                dl->AddLine(ImVec2(p.x - dx * 3.0f, p.y - dy * 3.0f), ImVec2(p.x + dx * 3.0f, p.y + dy * 3.0f), IM_COL32(165, 175, 190, 255), std::max(1.5f, 0.3f * width));
+        }
+        along -= length;
+    }
+}
 
 // The generated layout as the 2D editor shows it: carpet strips, road, borders, walls, curbs, discs,
 // relief, start line, checkpoints and jumps.
@@ -3212,18 +3264,19 @@ static void TrackDrawLayout(ImDrawList* dl, const TrackView& v, const Components
     for (uint i = 0; i < segs; i++)
         dl->AddLine(v.ToScreen(b->pts[i]), v.ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
 
-    float wallPx = std::max(1.0f, t.borderWidth * v.scale);
+    float wallPx = std::max(Clamp(v.scale * 0.2f, 1.0f, 5.0f), t.borderWidth * v.scale);    // wide enough to tell the types apart
     std::vector<ImVec2> sp;
     for (uint k = 0; k < (uint)b->walls.size(); k++)
     {
         const TrackGen::Polyline& w = b->walls[k];
-        bool removed = k < (uint)b->wallRemoved.size() && b->wallRemoved[k];
-        if (removed && !marks.removedWalls)
+        uint type = b->wallTypes[k];
+        if (type == borderNone && !marks.hiddenWalls)
             continue;
-        ImU32 col = (int)k == marks.wall ? IM_COL32(255, 230, 80, 255) : removed ? IM_COL32(235, 235, 225, 60) : IM_COL32(235, 235, 225, 255);
         sp.clear();
         for (V2 p : w.pts) sp.push_back(v.ToScreen(p));
-        dl->AddPolyline(sp.data(), (int)sp.size(), col, w.closed ? ImDrawFlags_Closed : 0, wallPx);
+        if ((int)k == marks.wall)
+            dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(255, 230, 80, 255), w.closed ? ImDrawFlags_Closed : 0, wallPx + 6.0f);
+        TrackDrawWall(dl, sp, w.closed, type, wallPx);
     }
     for (const TrackGen::Polyline& c : b->curbLines)
     {
@@ -3380,10 +3433,36 @@ public:
         memcpy(t.jumpAlong, u.jumpAlong, sizeof(t.jumpAlong));
         memcpy(t.jumpDistance, u.jumpDistance, sizeof(t.jumpDistance));
         memcpy(t.jumpOffset, u.jumpOffset, sizeof(t.jumpOffset));
-        t.removedWallCount = u.removedWallCount;
-        memcpy(t.removedWallX, u.removedWallX, sizeof(t.removedWallX));
-        memcpy(t.removedWallZ, u.removedWallZ, sizeof(t.removedWallZ));
+        t.wallMarkCount = u.wallMarkCount;
+        memcpy(t.wallMarkX, u.wallMarkX, sizeof(t.wallMarkX));
+        memcpy(t.wallMarkZ, u.wallMarkZ, sizeof(t.wallMarkZ));
+        memcpy(t.wallMarkType, u.wallMarkType, sizeof(t.wallMarkType));
         undo.pop_back();
+    }
+
+    // Replaces the marks holding the wall by one in its middle; none when it follows the track's border type.
+    void SetWallType(Components::Track& t, uint wall, uint type)
+    {
+        const std::vector<TrackGen::Polyline>& walls = preview->walls;
+        uint kept = 0;
+        for (uint j = 0; j < std::min(t.wallMarkCount, (uint)TRACK_MAX_WALL_MARKS); j++)
+        {
+            if (TrackGen::NearestWall(walls, { t.wallMarkX[j], t.wallMarkZ[j] }, TrackGen::wallMarkReach) == (int)wall)
+                continue;
+            t.wallMarkX[kept] = t.wallMarkX[j];
+            t.wallMarkZ[kept] = t.wallMarkZ[j];
+            t.wallMarkType[kept] = t.wallMarkType[j];
+            kept++;
+        }
+        if (type != t.borderType && kept < TRACK_MAX_WALL_MARKS)
+        {
+            TrackGen::V2 p = TrackGen::WallMiddle(walls[wall]);
+            t.wallMarkX[kept] = p.x;
+            t.wallMarkZ[kept] = p.y;
+            t.wallMarkType[kept] = type;
+            kept++;
+        }
+        t.wallMarkCount = kept;
     }
 
     // The centre of the points' bounding box.
@@ -3398,7 +3477,7 @@ public:
         return { 0.5f * (mnx + mxx), 0.5f * (mnz + mxz) };
     }
 
-    // Moves the whole track (points, removed walls, reference image) so the points are centred on the carpet.
+    // Moves the whole track (points, wall marks, reference image) so the points are centred on the carpet.
     void CentreOnCarpet(Components::Track& t)
     {
         uint count = std::min(t.pointCount, (uint)TRACK_MAX_POINTS);
@@ -3411,10 +3490,10 @@ public:
             t.pointX[i] -= c.x;
             t.pointZ[i] -= c.y;
         }
-        for (uint i = 0; i < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); i++)
+        for (uint i = 0; i < std::min(t.wallMarkCount, (uint)TRACK_MAX_WALL_MARKS); i++)
         {
-            t.removedWallX[i] -= c.x;
-            t.removedWallZ[i] -= c.y;
+            t.wallMarkX[i] -= c.x;
+            t.wallMarkZ[i] -= c.y;
         }
         t.referenceX -= c.x;
         t.referenceZ -= c.y;
@@ -3434,10 +3513,10 @@ public:
             t.pointX[i] *= sx;
             t.pointZ[i] *= sz;
         }
-        for (uint i = 0; i < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); i++)
+        for (uint i = 0; i < std::min(t.wallMarkCount, (uint)TRACK_MAX_WALL_MARKS); i++)
         {
-            t.removedWallX[i] *= sx;
-            t.removedWallZ[i] *= sz;
+            t.wallMarkX[i] *= sx;
+            t.wallMarkZ[i] *= sz;
         }
         if (sx == sz)
         {
@@ -3659,22 +3738,6 @@ static void TrackDrawJumpParams(Components::Track& t, uint j)
     if (t.jumpTape[j])
         ImGui::DragFloat("tape width", &t.jumpTapeWidth[j], 0.002f, 0.005f, 0.5f, "%.3f m");
     ImGui::PopID();
-}
-
-// Brings a wall back: drops every removal point that holds it.
-static void TrackRestoreWall(Components::Track& t, const std::vector<TrackGen::Polyline>& walls, uint wall)
-{
-    uint kept = 0;
-    for (uint j = 0; j < std::min(t.removedWallCount, (uint)TRACK_MAX_REMOVED_WALLS); j++)
-    {
-        TrackGen::V2 p = { t.removedWallX[j], t.removedWallZ[j] };
-        if (TrackGen::NearestWall(walls, p, TrackGen::removedWallReach) == (int)wall)
-            continue;
-        t.removedWallX[kept] = p.x;
-        t.removedWallZ[kept] = p.y;
-        kept++;
-    }
-    t.removedWallCount = kept;
 }
 
 // The jump fields live in parallel arrays: removing one shifts them all.
@@ -3986,15 +4049,16 @@ void RCBuggy::TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::T
         break;
     case TrackCanvas::Mode::walls:
         if (t.wallMode != TrackGen::wallCells)
-            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Only shared cell walls can be removed.");
-        ImGui::TextWrapped("LMB on a wall removes it, LMB on a removed (dim) wall brings it back.");
-        ImGui::TextDisabled("%u / %u removed", t.removedWallCount, TRACK_MAX_REMOVED_WALLS);
-        ImGui::BeginDisabled(t.removedWallCount == 0);
-        if (ImGui::Button("Restore all walls"))
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Only shared cell walls can have their own type.");
+        ImGui::TextWrapped("LMB on a wall changes its type: batten, rope, hidden (dashed).");
+        ImGui::TextDisabled("%u / %u with their own type", t.wallMarkCount, TRACK_MAX_WALL_MARKS);
+        ImGui::BeginDisabled(t.wallMarkCount == 0);
+        if (ImGui::Button("Reset all walls"))
         {
             canvas.PushUndo(t);
-            t.removedWallCount = 0;
+            t.wallMarkCount = 0;
         }
+        ImGui::SetItemTooltip("Every wall goes back to the track's border type.");
         ImGui::EndDisabled();
         break;
     case TrackCanvas::Mode::image:
@@ -4178,7 +4242,7 @@ void TrackCanvas::Draw(Components::Track& t)
                 t.jumpDistance[j] = -1.0f;
             }
     TrackLayoutMarks marks;
-    marks.removedWalls = mode == Mode::walls;
+    marks.hiddenWalls = mode == Mode::walls;
     marks.gateNumbers = true;
     marks.wall = hoverWall;
     marks.jumps[0] = selectedJump;
@@ -4448,18 +4512,15 @@ void TrackCanvas::Draw(Components::Track& t)
         break;
 
     case Mode::walls:
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hoverWall >= 0)
+        if (hoverWall >= 0)
         {
-            PushUndo(t);
-            if (b->wallRemoved[hoverWall])
-                TrackRestoreWall(t, b->walls, (uint)hoverWall);
-            else if (t.removedWallCount < TRACK_MAX_REMOVED_WALLS)
+            static const char* names[borderTypeCount] = { "Batten", "Rope", "Hidden" };
+            uint type = b->wallTypes[hoverWall];
+            ImGui::SetTooltip("%s", names[type]);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             {
-                V2 q;
-                TrackGen::PolylineDistance(b->walls[hoverWall], mouse, &q);
-                t.removedWallX[t.removedWallCount] = q.x;
-                t.removedWallZ[t.removedWallCount] = q.y;
-                t.removedWallCount++;
+                PushUndo(t);
+                SetWallType(t, (uint)hoverWall, (type + 1) % borderTypeCount);
             }
         }
         break;

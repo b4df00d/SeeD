@@ -200,7 +200,7 @@ namespace ComponentTextFile
             std::string value = trim(line.substr(eq + 1));
             const MemberInfo* member = nullptr;
             for (const MemberInfo& m : info->members)
-                if (m.name == key.c_str()) member = &m;
+                if (MemberNamed(m, key)) member = &m;
             if (member == nullptr || !Saveable(*member, arrays) || Skipped(*section, key.c_str()))
             {
                 skipped += std::format(" {}", key);

@@ -901,20 +901,16 @@ public:
             // Current member sizes come straight from the metadata (the generator emits sizeof per
             // member), so a field the table happens to be missing can no longer be swallowed by
             // the size of the one before it. VerifyKnownComponents catches such a gap.
-            struct CF { std::string name; uint offset; uint size; };
-            std::vector<CF> cf;
-            for (auto& m : knownComponents[pl.kcIndex].members) cf.push_back({ (std::string)m.name, (uint)m.offset, (uint)m.size });
-
-            bool identical = (sc.stride == pl.curStride) && (sc.fields.size() == cf.size());
-            for (auto& c : cf)
+            auto& members = knownComponents[pl.kcIndex].members;
+            bool identical = (sc.stride == pl.curStride) && (sc.fields.size() == members.size());
+            for (auto& m : members)
             {
                 FField* sf = nullptr;
-                for (auto& f : sc.fields) if (f.name == c.name) { sf = &f; break; }
+                for (auto& f : sc.fields) if (MemberNamed(m, f.name)) { sf = &f; break; }
                 if (sf)
                 {
-                    uint sz = std::min(sf->size, c.size);
-                    pl.copies.push_back({ sf->offset, c.offset, sz });
-                    if (sf->offset != c.offset || sf->size != c.size) identical = false;
+                    pl.copies.push_back({ sf->offset, (uint)m.offset, std::min(sf->size, (uint)m.size) });
+                    if (sf->offset != (uint)m.offset || sf->size != (uint)m.size) identical = false;
                 }
                 else identical = false; // a current field is absent from the file
             }

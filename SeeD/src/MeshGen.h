@@ -330,7 +330,7 @@ namespace TrackGen
         float minRadius = 0.0f;
         // editor preview
         std::vector<Polyline> walls;        // shared cell walls (centerlines of the wall)
-        std::vector<bool> wallRemoved;      // per wall: removed by hand, no mesh
+        std::vector<uint> wallTypes;        // per wall: its BorderType, borderNone = hidden
         std::vector<Polyline> curbLines;    // stripe curbs, along their outer edge
         std::vector<V3> discs;              // marker discs: x, y, radius
         std::vector<V3> relief;             // potholes and bumps: x, y, radius (negative = pothole)

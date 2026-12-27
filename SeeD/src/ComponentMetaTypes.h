@@ -89,6 +89,7 @@ struct MemberInfoParse
 //   @overrides              uint bit mask: every member after it gets a checkbox driving its bit
 //                           (bit i = i-th member after it), and is only editable when set
 //   @tooltip(text)          tooltip, for a comment-only line (a trailing comment is one already)
+//   @was(oldName)           the field's name in files saved before it was renamed (MemberNamed)
 struct MemberUI
 {
     String tooltip;
@@ -121,6 +122,11 @@ struct MemberInfo
     const char* comment = "";   // tooltip + @tags, parsed into ui on first draw (ParseMemberUI)
     MemberUI ui;
 };
+// Whether a saved field called `name` is this member: its name, or the one it had before (@was).
+static bool MemberNamed(const MemberInfo& m, const std::string& name)
+{
+    return m.name == name || strstr(m.comment, ("@was(" + name + ")").c_str()) != nullptr;
+}
 struct ComponentInfo
 {
     String name;       // Component name
@@ -221,6 +227,7 @@ static MemberUI ParseMemberUI(const char* comment)
         else if (name == "text") ui.text = true;
         else if (name == "overrides") ui.overrides = true;
         else if (name == "tooltip") ui.tooltip = args;
+        else if (name == "was") {}  // read by MemberNamed
         else text += String("@" + name + (hasArgs ? String("(" + args + ")") : String("")));  // not a tag: keep it as text
     }
     size_t a = text.find_first_not_of(" \t");

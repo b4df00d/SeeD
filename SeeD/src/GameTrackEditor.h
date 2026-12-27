@@ -110,8 +110,8 @@ private:
         {
         case Mode::draw: return "Click to add points; click the first one, Enter or right-click to close the loop. Backspace removes the last.";
         case Mode::jumps: return "Click the road to add a jump, drag it along the road, right-click deletes it.";
-        case Mode::walls: return t.wallMode == TrackGen::wallCells ? "Click a wall to remove it, click a dim one to bring it back."
-                                                                    : "Only shared cell walls can be removed.";
+        case Mode::walls: return t.wallMode == TrackGen::wallCells ? "Click a wall to change its type: batten, rope, hidden (dashed)."
+                                                                    : "Only shared cell walls can have their own type.";
         case Mode::ruler: return "Drag to measure; the ends snap to points. Right-click clears.";
         default: return "Drag a point to move it, drag the line to add one, right-click deletes. Shift+wheel on a point: road width.";
         }
@@ -121,7 +121,8 @@ private:
     enum class Icon
     {
         Edit, Draw, Jumps, Walls, Ruler, NewDrawing, Centre, Undo, Save, Load,
-        Batten, Rope, None, Stripes, Discs,
+        Batten, Rope, Hidden,     // in the order of TrackGen::BorderType
+        None, Stripes, Discs,
         Carpet, AstroTurf, Clay, Dirt, Dusty,
         Tabletop, Kicker, Double, Bump, Whoops, Steps, Delete,
         SchoolHall, TimberHall, Arena, ClubHall
@@ -252,21 +253,10 @@ private:
             dl->AddLine(P(-1.0f, -0.25f), P(1.0f, -0.25f), ImGui::GetColorU32(IM_COL32(40, 40, 40, 255)), 2.0f);
             break;
         case Icon::Batten:
-            // a low bar along the road, seen in perspective
-            dl->AddQuadFilled(P(-1.25f, 0.1f), P(1.25f, 0.1f), P(1.25f, 0.55f), P(-1.25f, 0.55f), col);
-            dl->AddQuadFilled(P(-1.05f, -0.2f), P(1.25f, -0.2f), P(1.25f, 0.1f), P(-1.25f, 0.1f), ImGui::GetColorU32(IM_COL32(200, 200, 200, 255)));
-            break;
         case Icon::Rope:
-            // a twisted rope: two strands crossing
-            for (int s = 0; s < 2; s++)
-            {
-                for (int i = 0; i <= 24; i++)
-                {
-                    float x = -1.25f + 2.5f * i / 24.0f;
-                    dl->PathLineTo(P(x, 0.3f * sinf(x * 5.0f + s * pi)));
-                }
-                dl->PathStroke(col, ImDrawFlags_None, 2.5f);
-            }
+        case Icon::Hidden:
+            // a piece of wall, as the canvas draws it
+            TrackDrawWall(dl, { P(-1.25f, 0.0f), P(1.25f, 0.0f) }, false, (uint)icon - (uint)Icon::Batten, r * 0.7f);
             break;
         case Icon::None:
             dl->AddCircle(c, r * 0.9f, col, 24, t);
@@ -375,7 +365,7 @@ private:
         mode("edit", Icon::Edit, Mode::edit, "Edit: move, add and delete points");
         mode("draw", Icon::Draw, Mode::draw, "Draw: click the track point by point");
         mode("jumps", Icon::Jumps, Mode::jumps, "Jumps: add, move and shape them");
-        mode("walls", Icon::Walls, Mode::walls, "Walls: remove or bring back the walls between the parts of the track");
+        mode("walls", Icon::Walls, Mode::walls, "Walls: click one to make it a batten, a rope or hidden");
         mode("ruler", Icon::Ruler, Mode::ruler, "Ruler: measure a distance");
         ImGui::Dummy(ImVec2(0.0f, 10.0f));
         if (Button("new", Icon::NewDrawing, "New drawing: clear the points and draw again (Undo brings them back)"))
@@ -450,8 +440,8 @@ private:
 
         Slider("Road width", &t.trackWidth, 0.5f, 5.0f, "%.2f m", "Width of the road. Shift+wheel on a point narrows or widens it there.");
 
-        static const char* borders[] = { "Battens along the road edges", "Ropes along the road edges", "No border" };
-        static const Icon borderIcons[] = { Icon::Batten, Icon::Rope, Icon::None };
+        static const char* borders[] = { "Battens along the road edges", "Ropes along the road edges", "Hidden: no border" };
+        static const Icon borderIcons[] = { Icon::Batten, Icon::Rope, Icon::Hidden };
         uint border = Choice("Borders", std::min(t.borderType, 2u), borderIcons, borders, 3);
         t.borderType = border;
 
