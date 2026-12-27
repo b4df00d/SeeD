@@ -11,8 +11,8 @@ The car is in the setup's frame and design pose: suspension hanging, wheels 5 to
 
 ## In SeeD
 
-`build.py -- --seed` writes `out/seed/`: the glTF, `.bin` and textures go to `Source\RC\RC10B7.1-Measured\`, the
-`.rcsetup` to `RCSetups\`. The Cars window lists `RC10B7.1-Measured`.
+`build.py -- --seed` writes `out/seed/`: the glTF, `.bin` and textures go to `Source\RC\RC10B7.1\`, the
+`.rcsetup` to `RCSetups\`. The Cars window lists `RC10B7.1`.
 
 ## Where the dimensions come from
 

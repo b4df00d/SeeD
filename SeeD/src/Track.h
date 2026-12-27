@@ -2723,6 +2723,7 @@ namespace RCBuggy
 
             if (rec.gym)
             {
+                SaveGymTextures();
                 Components::Gym g = owner.Get<Components::Gym>();     // copy: Make below moves pools around
                 rec.build = TrackGen::GenerateGym(g);
                 uint written = SpawnPieces(owner, rec, "Gym", g.gymId, TrackGen::gymMatCount, TrackGen::gymMaterialNames,

@@ -1259,14 +1259,39 @@ static void DrawGymPattern(const GymPattern& p, const String& albedoPath, const 
     IOs::Log("Gym: drew {} and its normal map", albedoPath.c_str());
 }
 
-static Components::Handle<Components::Texture> GymTexture(const GymPattern& p, bool normal)
+// The file of a pattern's texture, drawn if the project does not have it.
+static String GymTextureFile(const GymPattern& p, bool normal)
 {
     String albedoFile = std::format("Gym_{}_Albedo.png", p.name), normalFile = std::format("Gym_{}_Normal.png", p.name);
 #ifndef SEED_DEPLOY     // a deployed game only has the Cache
     if (assetLibrary.FindInImportPath(albedoFile).empty() || assetLibrary.FindInImportPath(normalFile).empty())
         DrawGymPattern(p, assetLibrary.importPath + albedoFile, assetLibrary.importPath + normalFile);
 #endif
-    const String& file = normal ? normalFile : albedoFile;
+    return normal ? normalFile : albedoFile;
+}
+
+// Lists the textures of every style in a .seed. A world only lists those of its own style, and
+// Tools\CleanCache drops what no .seed lists: a deployed game could not change style.
+static void SaveGymTextures()
+{
+#ifndef SEED_DEPLOY
+    String seed = project.GeneratedDirAbs() + "GymTextures.seed";
+    if (std::filesystem::exists(seed.c_str()))
+        return;
+    std::vector<EntityBase> textures;
+    for (uint i = patternNone + 1; i < patternCount; i++)
+        for (bool normal : { false, true })
+            textures.push_back(assetLibrary.textureLoader.ImportByName(GymTextureFile(gymPatterns[i], normal)));
+    world.SaveEntities(seed, textures);
+    for (World::Entity texture : textures)
+        if (texture.IsValid())
+            texture.Release();
+#endif
+}
+
+static Components::Handle<Components::Texture> GymTexture(const GymPattern& p, bool normal)
+{
+    String file = GymTextureFile(p, normal);
     for (World::Entity e : world.Query(Components::Texture::mask | Components::Name::mask))
         if (file == e.Get<Components::Name>().name)
             return Components::Handle<Components::Texture>{ e };

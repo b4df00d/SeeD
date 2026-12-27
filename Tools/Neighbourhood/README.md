@@ -11,10 +11,10 @@ licences in `CREDITS.md`.
 
 After a build, delete the `Cache` of this folder: `neighbourhood.seedproj` would keep the previous meshes.
 
-To drive: open any project in SeeD, press Play, then the house icon of the game menu. It clears the
+To drive: open any project in SeeD, press Play, then Main menu > Street level. It clears the
 world, loads the scene with its colliders, puts the project's RC10B7.1 (the bare chassis when there is
 none) behind the starting line and plays. `SeeD.exe <project> -cricketHollow` does the same from the command line.
-The import is done once per build: after it the scene comes back from two `.seed` files in the project's cache.
+The import is done once per build: after it the scene comes back from two `.seed` files in the project's `Generated` folder.
 `neighbourhood.seedproj` opens the scene alone.
 
 The reset button puts the car back on its wheels where it stands (`resetInPlace` of the `StartLine`).
@@ -41,7 +41,7 @@ boards mark the corners.
 
 ## Colliders
 
-The house icon makes them, from two scenes:
+Street level makes them, from two scenes:
 
 - `CricketHollow.gltf`: what is under `Solid` is hit as it is seen (lawns, houses, cars). `Foliage` (grass, asphalt, kerbs,
   leaves, trunks, chalk, wires, water) is only seen, and so is `Detail`, whose stand-ins are in the other scene.

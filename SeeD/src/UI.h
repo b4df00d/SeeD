@@ -141,17 +141,18 @@ namespace GameStyle
 
     // A square button; the caller draws its icon with ImDrawList around c, about r in radius, in col.
     // Icons drawn that way (no icon font) scale with the button. Dimmed inside ImGui::BeginDisabled.
+    // labelWidth widens the button to the right of the icon's square, for a text the caller draws.
     struct Icon { bool clicked; ImDrawList* dl; ImVec2 c; float r; ImU32 col; };
-    static Icon IconButton(const char* id, const char* tooltip, bool selected = false, float size = 46.0f)
+    static Icon IconButton(const char* id, const char* tooltip, bool selected = false, float size = 46.0f, float labelWidth = 0.0f)
     {
         ImVec2 p = ImGui::GetCursorScreenPos();
-        bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size));
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(size + labelWidth, size));
         bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled), held = ImGui::IsItemActive();
         ImGui::SetItemTooltip("%s", tooltip);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec4 bg = held ? ImVec4(1.0f, 0.78f, 0.22f, 0.7f) : selected ? ImVec4(1.0f, 0.78f, 0.22f, 0.55f)
                   : hovered ? ImVec4(1.0f, 0.78f, 0.22f, 0.45f) : ImVec4(1.0f, 1.0f, 1.0f, 0.12f);
-        dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(bg), 6.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + size + labelWidth, p.y + size), ImGui::GetColorU32(bg), 6.0f);
         return { clicked, dl, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.3f, ImGui::GetColorU32(text) };
     }
 }

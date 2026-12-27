@@ -72,12 +72,13 @@ void OpenCricketHollow();       // CricketHollow.h
 #endif
 
 // In-game HUD (a GameWindow, UI.h), top left: a row of icon buttons.
-//   Exit        quits the game (to be replaced by a main menu)
+//   Main menu   drops a list of labelled entries:
+//     Options       opens / closes the game options (GameOptionsWindow above)
+//     Street level  loads the RC neighbourhood in place of the world (CricketHollow.h)
+//     Car setup     shows the editor with the RC Setup window (RCBuggy.h) open
+//     Exit          quits the game
 //   Cars        opens / closes the car picker (CarPicker.h)
-//   Cricket Hollow  loads the RC neighbourhood in place of the world (CricketHollow.h)
-//   Car setup   shows the editor with the RC Setup window (RCBuggy.h) open
 //   Track editor opens / closes the game's track editor (GameTrackEditor.h)
-//   Options     opens / closes the game options (GameOptionsWindow above)
 //   Camera      cycles the chase camera (FollowCamera on the player's camera): follow -> targetOnly
 //               (the driver's view; RCBuggy::Player puts the camera back on the driver's spot)
 //               -> onboard (on the car's camera mount) -> follow
@@ -102,33 +103,12 @@ public:
             return;
         }
 
-        if (IconButton("exit", Icon::Exit, "Exit"))
-            engine->Quit();
+        MainMenuButton();
         ImGui::SameLine();
         if (IconButton("cars", Icon::Cars, "Cars"))
         {
             gameOptionsWindow.isOpen = false;
             carPicker.Toggle();
-        }
-        ImGui::SameLine();
-        if (IconButton("options", Icon::Options, "Options"))
-        {
-            if (carPicker.isOpen)
-                carPicker.Toggle();
-            gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
-        }
-#ifndef SEED_DEPLOY
-        ImGui::SameLine();
-        if (IconButton("cricketHollow", Icon::House, "Cricket Hollow: race in the neighbourhood"))
-            OpenCricketHollow();
-#endif
-        ImGui::SameLine();
-        // the two setup windows share the middle of the screen: opening one closes the other
-        if (IconButton("car", Icon::CarSetup, "Car setup"))
-        {
-            gameTrackEditor.Close();
-            editorState.show = true;
-            rcSetupWindow.Open();
         }
         ImGui::SameLine();
         if (IconButton("track", Icon::TrackSetup, "Track editor"))
@@ -149,6 +129,55 @@ public:
     }
 
 private:
+    bool mainMenuOpen = false;
+    bool mainMenuPressedOpen = false;   // the press that closes the popup must not open it again on release
+
+    void MainMenuButton()
+    {
+        bool clicked = IconButton("mainMenu", Icon::MainMenu, "Main menu");
+        if (ImGui::IsItemActivated())
+            mainMenuPressedOpen = mainMenuOpen;
+        if (clicked && !mainMenuPressedOpen)
+            ImGui::OpenPopup("main menu");
+
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 24.0f, viewport->WorkPos.y + 100.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+        mainMenuOpen = ImGui::BeginPopup("main menu", ImGuiWindowFlags_NoMove);
+        ImGui::PopStyleVar(3);
+        if (!mainMenuOpen)
+            return;
+        bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
+        MainMenuEntries();
+        GameStyle::PopFont(font);
+        ImGui::EndPopup();
+    }
+
+    void MainMenuEntries()
+    {
+        if (MenuEntry(Icon::Options, "Options", "Camera zoom, driver view and keyboard"))
+        {
+            if (carPicker.isOpen)
+                carPicker.Toggle();
+            gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
+        }
+#ifndef SEED_DEPLOY
+        if (MenuEntry(Icon::Street, "Street level", "Cricket Hollow: race in the neighbourhood"))
+            OpenCricketHollow();
+#endif
+        // the two setup windows share the middle of the screen: opening one closes the other
+        if (MenuEntry(Icon::CarSetup, "Car setup", "Open the editor on the car's setup"))
+        {
+            gameTrackEditor.Close();
+            editorState.show = true;
+            rcSetupWindow.Open();
+        }
+        if (MenuEntry(Icon::Exit, "Exit", "Quit the game"))
+            engine->Quit();
+    }
+
     // follow -> targetOnly -> onboard -> follow. cameraOnly is left out of the game's cycle (from
     // it, the button goes to follow). No FollowCamera on the camera (deleted in the editor): the
     // button adds one.
@@ -173,12 +202,30 @@ private:
         }
     }
 
-    enum class Icon { Exit, Cars, Options, House, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
+    enum class Icon { MainMenu, Exit, Cars, Options, Street, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
     static constexpr float pi = 3.14159265f;
 
     static bool IconButton(const char* id, Icon icon, const char* tooltip)
     {
         GameStyle::Icon b = GameStyle::IconButton(id, tooltip);
+        DrawIcon(icon, b);
+        return b.clicked;
+    }
+
+    // An icon with its label on the right, one per line. Closes the popup it is in when clicked.
+    static bool MenuEntry(Icon icon, const char* label, const char* tooltip)
+    {
+        const float size = 46.0f, labelWidth = 150.0f;
+        GameStyle::Icon b = GameStyle::IconButton(label, tooltip, false, size, labelWidth);
+        DrawIcon(icon, b);
+        b.dl->AddText(ImVec2(b.c.x + size * 0.5f + 8.0f, b.c.y - ImGui::GetTextLineHeight() * 0.5f), b.col, label);
+        if (b.clicked)
+            ImGui::CloseCurrentPopup();
+        return b.clicked;
+    }
+
+    static void DrawIcon(Icon icon, const GameStyle::Icon& b)
+    {
         ImDrawList* dl = b.dl;
         ImU32 col = b.col;
         ImVec2 c = b.c;
@@ -186,6 +233,13 @@ private:
         float t = 3.0f;     // stroke
         switch (icon)
         {
+        case Icon::MainMenu:
+        {
+            // three bars
+            for (int i = -1; i <= 1; i++)
+                dl->AddLine(ImVec2(c.x - r * 1.1f, c.y + i * r * 0.75f), ImVec2(c.x + r * 1.1f, c.y + i * r * 0.75f), col, t + 1.0f);
+            break;
+        }
         case Icon::Exit:
         {
             // power symbol: a ring open at the top, and a bar through the gap
@@ -212,7 +266,7 @@ private:
             }
             break;
         }
-        case Icon::Options:
+        case Icon::CarSetup:
         {
             // three sliders: a line each, with its knob at a different place
             const float knobs[3] = { 0.35f, -0.45f, 0.1f };
@@ -224,16 +278,25 @@ private:
             }
             break;
         }
-        case Icon::House:
+        case Icon::Street:
         {
-            // roof, walls, chimney, and a door left open in the background's colour
-            dl->AddTriangleFilled(ImVec2(c.x, c.y - r * 1.15f), ImVec2(c.x + r * 1.25f, c.y - r * 0.05f), ImVec2(c.x - r * 1.25f, c.y - r * 0.05f), col);
-            dl->AddRectFilled(ImVec2(c.x + r * 0.5f, c.y - r * 1.05f), ImVec2(c.x + r * 0.8f, c.y - r * 0.3f), col);
-            dl->AddRectFilled(ImVec2(c.x - r * 0.9f, c.y - r * 0.05f), ImVec2(c.x + r * 0.9f, c.y + r), col);
-            dl->AddRectFilled(ImVec2(c.x - r * 0.25f, c.y + r * 0.3f), ImVec2(c.x + r * 0.25f, c.y + r), IM_COL32(40, 40, 40, 255));
+            // a small house, and the track around it: a road with its dashed centre line
+            const ImU32 dark = IM_COL32(40, 40, 40, 255);
+            const float h = r * 0.62f, road = r * 1.25f;
+            dl->AddTriangleFilled(ImVec2(c.x, c.y - h * 1.1f), ImVec2(c.x + h * 1.2f, c.y), ImVec2(c.x - h * 1.2f, c.y), col);
+            dl->AddRectFilled(ImVec2(c.x - h * 0.8f, c.y), ImVec2(c.x + h * 0.8f, c.y + h * 0.9f), col);
+            dl->AddRectFilled(ImVec2(c.x - h * 0.25f, c.y + h * 0.3f), ImVec2(c.x + h * 0.25f, c.y + h * 0.9f), dark);
+            dl->AddCircle(c, road, col, 40, 6.0f);
+            const int dashes = 10;
+            for (int i = 0; i < dashes; i++)
+            {
+                float a = i * 2.0f * pi / dashes;
+                dl->PathArcTo(c, road, a, a + pi / dashes, 6);
+                dl->PathStroke(dark, ImDrawFlags_None, 1.5f);
+            }
             break;
         }
-        case Icon::CarSetup:
+        case Icon::Options:
         {
             // cog: eight teeth around a ring
             for (int i = 0; i < 8; i++)
@@ -297,7 +360,6 @@ private:
             break;
         }
         }
-        return b.clicked;
     }
 };
 GameMenu gameMenu;

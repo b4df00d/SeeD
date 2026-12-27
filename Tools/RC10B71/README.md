@@ -1,10 +1,11 @@
 # RC10B7.1 model
 
 Team Associated RC10B7.1 (kit 90046, carpet setup), modelled from code in Blender 5.3 on the kit in `..\RCModel`.
+The game drives the car of `..\RC10B71Measured`, which wears this one's shell; this one is not in its Cars window.
 
 ```
 blender -b --factory-startup -P build.py -- [--render] [--views front_left,top] [--no-export] [--seed]
-blender -b --factory-startup -P ../RCModel/check.py -- out/RC10B7.1.glb 402.1
+blender -b --factory-startup -P ../RCModel/check.py -- out/RC10B7.1-Kit.glb 402.1
 ```
 
 - `build.py` builds the car and writes `out/`: `.glb`, `.fbx`, `.usdc`, `.usdz`, `.blend`, textures.
@@ -12,17 +13,17 @@ blender -b --factory-startup -P ../RCModel/check.py -- out/RC10B7.1.glb 402.1
 
 Metres, ground at 0, front towards -Y in Blender (+Z in glTF). Each moving assembly is an empty at its real
 pivot: `FrontWheel_L`, `FrontKnuckle_L`, `FrontArm_L`, `RearArm_R`, `FrontShock_L`, ... All of them are direct
-children of `RC10B7_1`.
+children of `RC10B7_1-Kit`.
 
 ## In SeeD
 
 `build.py -- --seed` also writes `out/seed/`: a glTF whose nodes carry SeeD's part names, and
-`RC10B7.1.rcsetup` (`sheet.rcsetup` + the hardpoints the model is built on). In the RC project:
+`RC10B7.1-Kit.rcsetup` (`sheet.rcsetup` + the hardpoints the model is built on). In the RC project:
 
-- glTF, `.bin` and textures go to `Source\RC\RC10B7.1\`;
-- `RC10B7.1.rcsetup` goes to `RCSetups\`.
+- glTF, `.bin` and textures go to `Source\RC\RC10B7.1-Kit\`;
+- `RC10B7.1-Kit.rcsetup` goes to `RCSetups\`.
 
-The Cars window then lists `RC10B7.1`. After an update, picking the car refreshes its prefab by itself; the very
+The Cars window then lists `RC10B7.1-Kit`. After an update, picking the car refreshes its prefab by itself; the very
 first time, use its Refresh button.
 
 ## Where the dimensions come from

@@ -14,7 +14,7 @@ from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, 
                       wheel_axis)
 from wheels import tire, wheel
 
-NAME = "RC10B7.1"
+NAME = "RC10B7.1-Kit"  # RC10B7.1 is ..\RC10B71Measured
 FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
 SHOCK_INVERTED = {"FrontShock": False, "RearShock": True}  # True: cap on the arm, shaft up
 WHEELBASE = 285.0

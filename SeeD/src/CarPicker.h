@@ -4,10 +4,11 @@
 // A car is a prefab (World::SavePrefab) in <project>\RCSetups, <name>.seed. Picking one loads it in
 // place of the driven car (the car this window loaded before goes with everything its load created,
 // World::Unload), dropped from 20 cm, pitched 15-25 and rolled 20-30 degrees to a random side.
+// The cars of a subfolder (RCSetups\Lego) are listed under its name, closed until clicked.
 // Outside Deploy, a .rcsetup whose header comments name its visual, relative to the project,
 //   # visual: Source\Lego\LandRover42110_RC.fbx
 // gets a Refresh button: RC Setup's "Load setup..." then "Load visual..." (RCBuggy.h) on the driven
-// car, which is then saved as <name>.seed. Picking a car whose prefab is older than its setup or visual
+// car, which is then saved as <name>.seed next to it. Picking a car whose prefab is older than its setup or visual
 // refreshes it the same way. Deploy ships no Source, only the prefabs.
 // While it is open the camera orbits the car (RCBuggy::Player::orbit): left drag turns, wheel zooms.
 namespace RCBuggy
@@ -46,8 +47,17 @@ public:
             ImGui::TextDisabled("No car prefab (.seed) in RCSetups.");
         else
         {
+            bool sectionOpen = true;
+            String section;     // the cars out of any subfolder come first
             for (Car& c : cars)
             {
+                if (c.section != section)
+                {
+                    section = c.section;
+                    sectionOpen = ImGui::TreeNodeEx(section.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+                }
+                if (!sectionOpen)
+                    continue;
                 ImGui::PushID(c.name.c_str());
                 bool selected = picked == car && pickedName == c.name;
                 ImGui::BeginDisabled(c.prefab.empty());
@@ -88,7 +98,7 @@ public:
     }
 
 private:
-    struct Car { String name, prefab, setup, visual; };     // project-relative; empty when there is none
+    struct Car { String name, section, prefab, setup, visual; };     // files project-relative; empty when there is none
     std::vector<Car> cars;
     World::Entity picked;
     String pickedName;
@@ -111,30 +121,33 @@ private:
     void Scan()
     {
         namespace fs = std::filesystem;
-        std::map<std::string, Car> byName;
+        fs::path folder = fs::path(project.SceneAbs("RCSetups").c_str());
+        std::map<std::pair<std::string, std::string>, Car> byName;     // by section, then name
         std::error_code ec;
-        for (const fs::directory_entry& entry : fs::directory_iterator(fs::path(project.SceneAbs("RCSetups").c_str()), ec))
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator(folder, ec))
         {
-            std::string name = entry.path().stem().string();
-            String relative = String(("RCSetups\\" + entry.path().filename().string()).c_str());
-            if (entry.path().extension() == ".seed")
-                byName[name].prefab = relative;
+            fs::path file = entry.path().lexically_relative(folder);
+            std::pair key(file.parent_path().string(), file.stem().string());
+            String relative = String(("RCSetups\\" + file.string()).c_str());
+            if (file.extension() == ".seed")
+                byName[key].prefab = relative;
 #ifndef SEED_DEPLOY
-            else if (entry.path().extension() == ".rcsetup")
+            else if (file.extension() == ".rcsetup")
             {
                 String visual = RCSetupFile::VisualOf(String(entry.path().string().c_str()));
                 if (!visual.empty())
                 {
-                    byName[name].setup = relative;
-                    byName[name].visual = visual;
+                    byName[key].setup = relative;
+                    byName[key].visual = visual;
                 }
             }
 #endif
         }
         cars.clear();
-        for (auto& [name, c] : byName)
+        for (auto& [key, c] : byName)
         {
-            c.name = String(name.c_str());
+            c.section = String(key.first.c_str());
+            c.name = String(key.second.c_str());
             cars.push_back(c);
         }
     }
@@ -207,7 +220,7 @@ private:
             IOs::Log("Car picker: {}", report.c_str());
             return;
         }
-        c.prefab = String(("RCSetups\\" + std::string(c.name.c_str()) + ".seed").c_str());
+        c.prefab = String(std::filesystem::path(c.setup.c_str()).replace_extension(".seed").string().c_str());
         world.SavePrefab(car, project.SceneAbs(c.prefab));
         picked = car;
         pickedName = c.name;

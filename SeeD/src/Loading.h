@@ -3272,6 +3272,22 @@ public:
 #endif
     }
 
+    // Whether the cache still holds every mesh of a loaded scene: unlike a texture, a mesh is only
+    // rebuilt by importing its file again.
+    bool HasMeshes(const World::LoadResult& r)
+    {
+        for (const EntityBase& eb : r.created)
+        {
+            World::Entity e = eb;
+            if (!e.Has<Components::Mesh>())
+                continue;
+            assetID id = e.Get<Components::Mesh>().id;
+            if (id != assetID::Invalid && !FindOrProbeCache(id))
+                return false;
+        }
+        return true;
+    }
+
     void Off()
     {
         ZoneScoped;

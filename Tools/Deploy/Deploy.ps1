@@ -4,13 +4,15 @@
 
 .DESCRIPTION
     Output layout:
-        <Output>\<Name>.exe      the only file at the root
+        <Output>\<Name>.exe
+        <Output>\<Name> noRT noDLSS.lnk   the same exe, without raytracing and DLSS
         <Output>\bin\            runtime DLLs, bin\D3D12\ = Agility SDK
         <Output>\shaders\        SeeD\src\Shaders (compiled at startup, phase 1)
         <Output>\project\        the project: .seedproj, .seed scenes, setups, imgui.ini, Cache\
                                  (everything in the project dir except its sourceDir)
     The exe finds bin\, shaders\ and project\ from its own location (Main.cpp, SEED_DEPLOY), so the
     folder can be moved or zipped as is. Settings and layout are saved back into project\ on exit.
+    The unused files of the project's Cache are deleted before it is copied (Tools\CleanCache).
 
 .EXAMPLE
     Tools\Deploy\Deploy.ps1 -Project ..\MyProj\MyProj.seedproj -Name MyGame
@@ -69,7 +71,7 @@ if (Test-Path $Output) {
     if (-not ($isDeploy -or $isEmpty)) { throw "$Output exists and is not a previous deploy; not touching it." }
     Remove-Item $Output -Recurse -Force
 }
-New-Item -ItemType Directory $Output | Out-Null
+$Output = (New-Item -ItemType Directory $Output).FullName
 
 function Copy-Tree($from, $to, [string[]]$excludeDirs = @(), [string[]]$excludeFiles = @()) {
     $roboArgs = @($from, $to, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
@@ -79,9 +81,15 @@ function Copy-Tree($from, $to, [string[]]$excludeDirs = @(), [string[]]$excludeF
     if ($LASTEXITCODE -ge 8) { throw "robocopy $from -> $to failed ($LASTEXITCODE)." }
 }
 
-Copy-Item (Join-Path $buildDir 'SeeD.exe') (Join-Path $Output $exeName)
+$exe = Join-Path $Output $exeName
+Copy-Item (Join-Path $buildDir 'SeeD.exe') $exe
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(($exe -replace '\.exe$', ' noRT noDLSS.lnk'))
+$shortcut.TargetPath = $exe
+$shortcut.Arguments = '-noRT -noDLSS'
+$shortcut.Save()
 Copy-Tree (Join-Path $buildDir 'bin') (Join-Path $Output 'bin') -excludeFiles '*.pdb', '*.ilk'
 Copy-Tree (Join-Path $buildDir 'shaders') (Join-Path $Output 'shaders')
+& (Join-Path $repo 'Tools\CleanCache\CleanCache.ps1') -Project $Project -Delete
 Copy-Tree $projectDir (Join-Path $Output 'project') -excludeDirs $sourceAbs -excludeFiles 'calibration.log', '*.blend1'
 $global:LASTEXITCODE = 0
 

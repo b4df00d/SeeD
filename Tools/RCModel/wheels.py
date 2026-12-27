@@ -10,8 +10,9 @@ import geometry as g
 import materials
 from geometry import DETAILED, at, lathe, move, rot
 
-SEGMENTS = 64
-RIM_SEGMENTS = 256  # SeeD's LODs keep a share of them, and the rim is what shows how round a wheel is
+# SeeD's last LOD keeps 1/64 of the triangles: with fewer, the tire's opening closes over the rim.
+TIRE_SEGMENTS = 384
+RIM_SEGMENTS = 256
 TREAD_PIXELS = 1024
 
 
@@ -62,14 +63,14 @@ def _light_tire(name, crown, hw, rowZ, count, pins, pinHeight, bead):
         materials.add_tread(name, height, around / repeats / TREAD_PIXELS, length[-1] / TREAD_PIXELS)
 
     bm, uv = bmesh.new(), {}
-    spin = [Matrix.Rotation(2 * math.pi * i / SEGMENTS, 4, 'Z') for i in range(SEGMENTS)]
+    spin = [Matrix.Rotation(2 * math.pi * i / TIRE_SEGMENTS, 4, 'Z') for i in range(TIRE_SEGMENTS)]
     rings = [[bm.verts.new(m @ g.Vector((r, 0, z))) for m in spin] for r, z in profile]
     for j in range(len(profile) - 1):
-        for i in range(SEGMENTS):
+        for i in range(TIRE_SEGMENTS):
             corners = ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))
-            face = bm.faces.new([rings[b][a % SEGMENTS] for a, b in corners])
+            face = bm.faces.new([rings[b][a % TIRE_SEGMENTS] for a, b in corners])
             for loop, (a, b) in zip(face.loops, corners):
-                uv[loop] = (a * repeats / SEGMENTS, length[b] / length[-1])
+                uv[loop] = (a * repeats / TIRE_SEGMENTS, length[b] / length[-1])
     g._emit(bm, "Tire", name, uv.get)
 
 

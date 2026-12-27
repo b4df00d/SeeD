@@ -14,7 +14,7 @@ from geometry import at, ball, beam, box, circle, cyl, frame, group, hull, lathe
 from hardware import ball_stud, battery, bearing, fan, lock_nut, motor, shock, sides, socket_screw, turnbuckle
 from wheels import tire, wheel
 
-NAME = "RC10B7.1-Measured"
+NAME = "RC10B7.1"
 FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
 SHOCK_INVERTED = {"FrontShock": False, "RearShock": True}  # True: cap on the arm, shaft up
 

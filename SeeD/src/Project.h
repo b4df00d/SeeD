@@ -113,6 +113,7 @@ public:
 
     String SourceDirAbs() { return projectDir + sourceDir + "\\"; } // trailing sep: loaders do format("{}{}.mesh", path, id)
     String CacheDirAbs() { return projectDir + cacheDir + "\\"; }
+    String GeneratedDirAbs() { return projectDir + "Generated\\"; } // .seed files the engine writes by itself
     String SceneAbs(String rel) { return projectDir + rel; }
     // abs relative to the project dir, "" when outside it
     String Relative(String abs)
@@ -169,6 +170,7 @@ public:
 
 #ifndef SEED_DEPLOY // a deployed game ships only Cache, no import sources
         fs::create_directories((std::string)SourceDirAbs(), ec);
+        fs::create_directories((std::string)GeneratedDirAbs(), ec);
 #endif
         fs::create_directories((std::string)CacheDirAbs(), ec);
         return parsed;

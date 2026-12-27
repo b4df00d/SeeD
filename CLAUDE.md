@@ -45,7 +45,7 @@ Rules carried over from Claude's memory of past sessions, not from the list abov
 - Never `git commit` without approval for that specific commit. One yes is one commit.
 - Build `SeeD.sln` with the VS Insiders MSBuild. Everything it generates goes to `x64\<Cfg>\`
   (intermediates in `obj\<Project>\`). Run `x64\<Cfg>\SeeD.exe` with the working directory `SeeD\`.
-- Every tool lives in `Tools\`: `Deploy`, `Calibration`, `TrackBuilder`, `B71Model` (with `Match\`,
+- Every tool lives in `Tools\`: `Deploy`, `CleanCache`, `Calibration`, `TrackBuilder`, `B71Model` (with `Match\`,
   the alignment web page).
 - Run one SeeD instance at a time. Smoke tests last ~15 s in Release/Deploy, ~35 s in Debug.
 - Before drawing conclusions from changing a setting, confirm the value reaches the shader.

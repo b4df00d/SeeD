@@ -1,8 +1,8 @@
 #pragma once
 
-// The game menu's "Cricket Hollow" button (GameMenu.h): clears the world, loads the scene of
+// The main menu's "Street level" entry (GameMenu.h): clears the world, loads the scene of
 // Tools\Neighbourhood\build.py with its colliders, puts an RC car behind the starting line and plays.
-// Each glTF is imported once, then read back from a .seed in the project's cache until build.py writes a new one.
+// Each glTF is imported once, then read back from a .seed in the project's Generated folder until build.py writes a new one.
 // -cricketHollow on the command line presses it.
 namespace RCBuggy
 {
@@ -65,10 +65,15 @@ private:
     World::Entity LoadPart(const std::string& name, void (*prepare)(World::Entity root))
     {
         std::filesystem::path source = folder / (name + ".gltf");
-        String seed = project.CacheDirAbs() + String((name + ".seed").c_str());
+        String seed = project.GeneratedDirAbs() + String((name + ".seed").c_str());
         std::error_code missing;
         if (std::filesystem::last_write_time(seed.c_str(), missing) > std::filesystem::last_write_time(source) && !missing)
-            return world.Load(seed).root;
+        {
+            World::LoadResult loaded = world.Load(seed);
+            if (assetLibrary.HasMeshes(loaded))
+                return loaded.root;
+            world.Unload(loaded);
+        }
         World::Entity root = assetLibrary.LoadScene(String(source.string())).root;
         prepare(root);
         world.SavePrefab(root, seed);
