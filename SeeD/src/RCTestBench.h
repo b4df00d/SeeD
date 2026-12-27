@@ -513,8 +513,8 @@ private:
         track.jumpHeight[0] = height;
         track.jumpUpLength[0] = length;
         track.jumpSmooth[0] = false;
-        TrackGen::MeshSet mesh;
-        TrackGen::JumpMesh(mesh, TrackGen::JumpProfiles(track, 0), kickerHalfWidth, track.surfaceResolution, TrackGen::Wear(), TrackGen::Relief(), false, 0.0f,
+        TrackGen::MeshSet mesh, inside;
+        TrackGen::JumpMesh(mesh, inside, TrackGen::JumpProfiles(track, 0), kickerHalfWidth, track.surfaceResolution, TrackGen::Wear(), TrackGen::Relief(), false, 0.0f,
                            { 0.0f, 0.5f * length }, { 0.0f, 1.0f }, { 1.0f, 0.0f });
         JPH::TriangleList triangles;
         auto corner = [&](uint k) { const TrackGen::V3& p = mesh.pos[mesh.corners[k]]; return JPH::Float3(p.x, p.y, p.z); };

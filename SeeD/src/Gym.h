@@ -34,14 +34,14 @@ namespace Components
         bool doors = true; // @group(Hall)
         bool handballGoals = true; // @group(Equipment)
         bool wallPads = true;                          // protective pads behind the goals
-        bool wallBars = true;                          // climbing bars along the -Z wall
-        bool radiators = true;                         // along the +Z wall
-        bool storage = true;                           // mats, vaulting box and ball cart along the -Z wall
+        bool wallBars = true;                          // climbing bars along the equipment wall: +Z in the club, -Z in the others
+        bool radiators = true;                         // along the other one
+        bool storage = true;                           // mats, vaulting box and ball cart along the equipment wall
         bool ropes = false;                            // climbing ropes, above the storage
         bool scoreboard = true;                        // on the +X wall
-        bool climbingWall = false;                     // on both end walls, the -X one between two storage doors, and a small one along the -Z wall
-        bool crashMats = false;                        // thick mats stood against the -Z wall
-        bool curtains = false;                         // drawn back against the -Z wall
+        bool climbingWall = false;                     // on both end walls, the -X one between two storage doors, and a small one along the equipment wall
+        bool crashMats = false;                        // thick mats stood against the equipment wall
+        bool curtains = false;                         // drawn back against the equipment wall
         uint standRows = 0;                            // rows of seats along the -Z wall, 0.75 m deep each @range(0, 8)
         bool ceiling = true;                           // ceiling, beams and light fixtures @group(Ceiling and lights)
         float beamSpacing = 4.0f; // @drag(0.05, 1, 50) @format(%.2f m)
@@ -832,6 +832,8 @@ namespace TrackGen
             eave = style == gymTimber ? H - 1.0f : H;
         }
 
+        // The long wall with the bars, mats and scoreboard.
+        uint EquipmentWall() const { return style == gymClub ? wallPlusY : wallMinusY; }
         // The roof: flat, an arch (timber) or a gable (club).
         float Rise() const { return style == gymTimber ? 1.0f + 0.1f * W : style == gymClub ? 0.05f * W : 0.0f; }
         float RoofAt(float y) const
@@ -1058,9 +1060,10 @@ namespace TrackGen
             }
             const float sill = std::min(std::max(0.2f, g.windowBottom), hall.eave - 0.4f);
             const float wt = std::min(std::max(sill + 0.2f, g.windowTop), hall.eave - 0.05f);
-            const float wb = club && s < 0 ? sill + 0.4f * (wt - sill) : sill;      // the club's -Z windows are a lower band
-            // the club's mullions stand proud of the wall, from the rail up on the +Z side
-            const float front = club ? -0.12f : 0.45f, foot = club && s > 0 ? std::min(hall.split, wb) : wb, mullion = club ? 0.045f : 0.03f;
+            const bool equipped = hall.EquipmentWall() == (s > 0 ? wallPlusY : wallMinusY);
+            const float wb = club && equipped ? sill + 0.4f * (wt - sill) : sill;      // a lower band over the club's equipment
+            // the club's mullions stand proud of the wall, from the rail up on the other side
+            const float front = club ? -0.12f : 0.45f, foot = club && !equipped ? std::min(hall.split, wb) : wb, mullion = club ? 0.045f : 0.03f;
             WallSlab(k, hall, { -L / 2, in }, { L / 2, depth(1) }, 0, wb);
             WallSlab(k, hall, { -L / 2, in }, { L / 2, depth(1) }, wt, H);
             const int panes = std::max(1, (int)roundf(L / std::max(g.paneWidth, 0.5f)));
@@ -1364,11 +1367,12 @@ namespace TrackGen
         if (g.doors)
             DoubleDoor(on(wallPlusX, hall.DoorY()));
         if (g.scoreboard && W > 8.5f && H > 5.0f)
-            Scoreboard(climbing ? on(wallMinusY, hall.NearestBay(0)) : on(wallPlusX, -W / 4 - 0.6f), std::min(3.6f, H - 2.4f));
+            Scoreboard(climbing ? on(hall.EquipmentWall(), hall.NearestBay(0)) : on(wallPlusX, -W / 4 - 0.6f), std::min(3.6f, H - 2.4f));
 
         // long walls: the big equipment first, then hoops and benches where there is room
         WallSpans spans[2];     // -y, +y
         auto along = [&](uint wall) -> WallSpans& { return spans[wall - wallMinusY]; };
+        const uint equipmentWall = hall.EquipmentWall();
         const float furniture = hall.panel + hall.post;
         if (g.standRows > 0)
         {
@@ -1379,16 +1383,16 @@ namespace TrackGen
         const float store = L / 2 - 1.4f;      // the corner where things are put away
         if (g.storage && L > 16.0f)
         {
-            Mats(on(wallMinusY, store, furniture));
-            VaultingBox(on(wallMinusY, store - 2.2f, furniture));
-            BallCart(on(wallMinusY, store - 3.9f, furniture));
-            along(wallMinusY).Take(store - 1.7f, 6.2f);
+            Mats(on(equipmentWall, store, furniture));
+            VaultingBox(on(equipmentWall, store - 2.2f, furniture));
+            BallCart(on(equipmentWall, store - 3.9f, furniture));
+            along(equipmentWall).Take(store - 1.7f, 6.2f);
         }
         if (g.ropes)
             for (int i = 0; i < 4; i++)
             {
                 GymKit k = { equipment, solid };
-                float x = store + (i - 1.5f) * 0.6f, y = -W / 2 + 1.0f, bottom = 0.5f;
+                float x = store + (i - 1.5f) * 0.6f, y = (equipmentWall == wallPlusY ? 1.0f : -1.0f) * (W / 2 - 1.0f), bottom = 0.5f;
                 k.Tube({ { x, y, bottom }, { x, y, hall.RoofAt(y) } }, 0.017f, gymWood);
                 k.Tube({ { x, y, bottom - 0.08f }, { x, y, bottom + 0.06f } }, 0.027f, gymRubber);
             }
@@ -1396,30 +1400,30 @@ namespace TrackGen
         const bool halfMoon = hall.style == gymClub;
         if (g.crashMats)
             for (float x : { hall.NearestBay(-L / 4), hall.NearestBay(0) })
-                if (along(wallMinusY).Free(x, crashMatWidth) && hall.bay > crashMatWidth + 0.4f)
+                if (along(equipmentWall).Free(x, crashMatWidth) && hall.bay > crashMatWidth + 0.4f)
                 {
-                    CrashMat(on(wallMinusY, x, hall.panel));
-                    along(wallMinusY).Take(x, crashMatWidth);
+                    CrashMat(on(equipmentWall, x, hall.panel));
+                    along(equipmentWall).Take(x, crashMatWidth);
                 }
         if (climbing)
         {
             const float x = hall.NearestBay(L / 4 + hall.bay), width = std::min(2.6f, hall.bay - 0.5f);
-            if (along(wallMinusY).Free(x, width))
+            if (along(equipmentWall).Free(x, width))
             {
-                const GymKit k = on(wallMinusY, x, hall.panel);
+                const GymKit k = on(equipmentWall, x, hall.panel);
                 ClimbingColumn(k, -width / 2, -0.005f, 0, 2.7f, { 0.1f, 0.2f, 0.35f }, 0.09f, 90);
                 ClimbingColumn(k, 0.005f, width / 2, 0, 2.7f, { 0.15f, 0.15f, 0.45f }, 0.09f, 91);
-                along(wallMinusY).Take(x, width);
+                along(equipmentWall).Take(x, width);
             }
         }
         if (g.curtains)
             for (int i : { hall.bays / 3, hall.bays - hall.bays / 3 })
             {
                 const float x = -L / 2 + i * hall.bay;
-                if (!along(wallMinusY).Free(x, 0.5f))
+                if (!along(equipmentWall).Free(x, 0.5f))
                     continue;
-                Curtain(on(wallMinusY, x, furniture), hall.eave - 0.3f);
-                along(wallMinusY).Take(x, 0.5f);
+                Curtain(on(equipmentWall, x, furniture), hall.eave - 0.3f);
+                along(equipmentWall).Take(x, 0.5f);
             }
         if (g.sideHoops && hoopsFit)
             for (float x : hoopAt)
@@ -1431,10 +1435,10 @@ namespace TrackGen
             for (int i = 0; i < hall.bays; i++)
             {
                 float x = hall.BayCentre(i), width = barModules * wallBarWidth;
-                if (fabsf(x) >= L / 4 || !along(wallMinusY).Free(x, width))
+                if (fabsf(x) >= L / 4 || !along(equipmentWall).Free(x, width))
                     continue;
-                WallBars(on(wallMinusY, x, hall.panel), barModules);
-                along(wallMinusY).Take(x, width);
+                WallBars(on(equipmentWall, x, hall.panel), barModules);
+                along(equipmentWall).Take(x, width);
             }
         const uint benches = std::min(g.benchesPerWall, 20u);
         const float slot = L / std::max(benches, 1u), benchLength = std::min(3.5f, slot - 0.5f);
@@ -1454,12 +1458,13 @@ namespace TrackGen
                 }
         if (g.radiators)
         {
+            const uint otherWall = equipmentWall == wallPlusY ? wallMinusY : wallPlusY;
             const int n = benches > 1 ? (int)benches : (int)roundf(L / 7.0f);      // between the benches
             for (int i = 1; i < n; i++)
             {
                 float x = -L / 2 + i * L / n;
-                if (along(wallPlusY).Free(x, radiatorWidth + 0.3f))
-                    Radiator(on(wallPlusY, x, hall.panel));
+                if (along(otherWall).Free(x, radiatorWidth + 0.3f))
+                    Radiator(on(otherWall, x, hall.panel));
             }
         }
 
@@ -1523,9 +1528,14 @@ struct GymPattern
     float chips = 0.0f;                 // knocked off paint
     float scuffs = 0.0f;                // black marks per square metre
     int size = 1024;                    // pixels
+    // cloth
+    float lint = 0.0f;                  // white specks per square metre
+    float creases = 0.0f;               // their height, metres
+    int holes = 0;                      // around the rim of a disc that fills the tile
 };
 enum GymPatternId : uint { patternNone = 0, patternBoards, patternBricks, patternBlocks, patternPanels, patternWood, patternRock,
-                            patternPlaster, patternStains, patternPaint, patternScuffs, patternWornWood, patternCount };
+                            patternPlaster, patternStains, patternPaint, patternScuffs, patternWornWood,
+                            patternCarpet, patternFelt, patternRope, patternDisc, patternCount };
 static const GymPattern gymPatterns[patternCount] =
 {
     {},
@@ -1540,23 +1550,27 @@ static const GymPattern gymPatterns[patternCount] =
     { "Paint", 3.0f, 3.0f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.95f), float3(0.95f), float3(0.95f), 48, 48, 0.08f, 0.0f, true, 0.0f, 0.55f, 0.0f, 0.2f, 0.35f, 14.0f },
     { "Scuffs", 8.0f, 8.0f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.95f), float3(0.95f), float3(0.95f), 80, 80, 0.06f, 0.0f, true, 0.0f, 0.45f, 0.0f, 0.0f, 0.0f, 9.0f, 2048 },
     { "WornWood", 4.0f, 0.5f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.95f), float3(0.95f), float3(0.95f), 16, 48, 0.35f, 0.0f, true, 0.0f, 0.6f, 0.0f, 0.0f, 0.3f, 14.0f },
+    { "Carpet", 2.0f, 2.0f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.025f, 0.0245f, 0.024f), float3(0.025f, 0.0245f, 0.024f), float3(0.0f), 512, 512, 0.5f, 0.0004f, false, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 1.0f, 2048, 2.0f },
+    { "Felt", 1.5f, 1.5f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.98f), float3(0.98f), float3(0.98f), 384, 384, 0.65f, 0.0003f, true, 0.0f, 0.35f, 0.0f, 0.0f, 0.0f, 5.0f, 1024, 3.0f, 0.006f },
+    { "Rope", 1.0f, 0.25f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.98f), float3(0.98f), float3(0.98f), 16, 64, 0.45f, 0.0012f, true, 0.0f, 0.7f, 0.0f, 0.0f, 0.0f, 0.0f, 512 },
+    { "Disc", 1.0f, 1.0f, 1, 1, 0.0f, 0.0f, 0.0f, float3(0.98f), float3(0.98f), float3(0.98f), 24, 24, 0.08f, 0.0f, true, 0.0f, 0.55f, 0.0f, 0.0f, 0.0f, 16.0f, 512, 0.0f, 0.0f, 12 },
 };
 
-// Rubber marks of shoes and balls: short bent strokes, fading at both ends. 0..1 per pixel, wrapping around the tile.
-static std::vector<float> DrawGymScuffs(const GymPattern& p)
+// Short bent strokes, fading at both ends. 0..1 per pixel, wrapping around the tile. Lengths and widths in metres.
+static std::vector<float> DrawGymStrokes(const GymPattern& p, float perSquareMetre, uint seed, float minLength, float maxLength, float minWidth, float maxWidth)
 {
     using namespace TrackGen;
     const int size = p.size;
     const float width = p.columns * p.cellWidth, height = p.rows * p.cellHeight, pixel = std::max(width, height) / size;
     std::vector<float> marks((size_t)size * size, 0.0f);
-    const int count = (int)(p.scuffs * width * height);
+    const int count = (int)(perSquareMetre * width * height);
     for (int i = 0; i < count; i++)
     {
-        auto random = [&](uint n) { return Random01(i * 8 + n, 77); };
+        auto random = [&](uint n) { return Random01(i * 8 + n, seed); };
         V2 at = { width * random(0), height * random(1) };
         if (p.foot > 0.0f)
             at.y = 0.75f * height * random(1) * random(2);     // mostly low on a wall
-        const float length = 0.04f + 0.4f * random(3) * random(3), thick = std::max(0.002f + 0.007f * random(4), 0.7f * pixel);
+        const float length = std::lerp(minLength, maxLength, random(3) * random(3)), thick = std::max(std::lerp(minWidth, maxWidth, random(4)), 0.7f * pixel);
         const float strength = 0.2f + 0.6f * random(5), bend = 3.0f * (random(6) - 0.5f);
         float angle = 2 * pi * random(7);
         const int steps = std::max(2, (int)(length / (0.5f * pixel)));
@@ -1621,7 +1635,8 @@ static void DrawGymPattern(const GymPattern& p, const String& albedoPath, const 
     using namespace TrackGen;
     const int size = p.size;
     const float width = p.columns * p.cellWidth, height = p.rows * p.cellHeight;
-    const std::vector<float> scuffs = DrawGymScuffs(p);
+    const std::vector<float> scuffs = DrawGymStrokes(p, p.scuffs, 77, 0.04f, 0.44f, 0.002f, 0.009f);      // rubber marks of shoes, balls and tyres
+    const std::vector<float> lint = DrawGymStrokes(p, p.lint, 78, 0.003f, 0.02f, 0.0008f, 0.002f);
     std::vector<float> albedo(4 * size * size), normal(4 * size * size), relief(size * size);
     ParallelFor(size, [&](uint y)
     {
@@ -1651,11 +1666,19 @@ static void DrawGymPattern(const GymPattern& p, const String& albedoPath, const 
             size_t i = (size_t)y * size + x;
             if (p.dirt > 0.0f)
                 c = lerp(c * GymWear(p, u, v), float3(0.03f), scuffs[i]);
+            c = lerp(c, float3(0.6f), lint[i]);
+            if (p.holes > 0)
+            {
+                const float step = 2 * pi / p.holes, a = atan2f(v - 0.5f, u - 0.5f);
+                const float nearest = roundf(a / step) * step;
+                if (Length(V2{ u - 0.5f - 0.43f * cosf(nearest), v - 0.5f - 0.43f * sinf(nearest) }) < 0.018f)
+                    c = float3(0.03f);
+            }
             float rgb[3] = { (float)c.x, (float)c.y, (float)c.z };
             for (int k = 0; k < 3; k++)
                 albedo[4 * i + k] = rgb[k] <= 0.0031308f ? 12.92f * rgb[k] : 1.055f * powf(rgb[k], 1.0f / 2.4f) - 0.055f;
             albedo[4 * i + 3] = 1.0f;
-            relief[i] = p.depth * inside - p.bump * noise * inside;
+            relief[i] = p.depth * inside - p.bump * noise * inside + p.creases * powf(1.0f - fabsf(Noise({ u * 4, v * 3 }, 90, 4, 3)), 12.0f);
         }
     });
     for (int y = 0; y < size; y++)
@@ -1722,6 +1745,32 @@ struct GymLook
     float metalness = 0.0f;
     float luminance = 0.0f;     // nits
 };
+
+static Components::Material LookMaterial(const GymLook& look, Components::Handle<Components::Shader> shader)
+{
+    Components::Material m;
+    m.shader = shader;
+    m.baseColor = look.color;
+    m.specularRoughness = look.roughness;
+    m.baseMetalness = look.metalness;
+    m.coatWeight = look.coat;
+    m.coatRoughness = 0.12f;
+    if (look.pattern != patternNone)
+    {
+        const GymPattern& pattern = gymPatterns[look.pattern];
+        m.baseColorTexture = GymTexture(pattern, false);
+        m.normalTexture = GymTexture(pattern, true);
+        m.textureScale = float2(1.0f / (pattern.columns * pattern.cellWidth), 1.0f / (pattern.rows * pattern.cellHeight));
+        if (m.baseColorTexture.IsValid() && !pattern.tinted)
+            m.baseColor = float3(1.0f);
+    }
+    if (look.luminance > 0.0f)
+    {
+        m.emissionLuminance = look.luminance;
+        m.emissionColor = look.color;
+    }
+    return m;
+}
 
 // Linear colours, in TrackGen::GymMaterial order: the school's, then what the other styles change.
 static std::array<GymLook, TrackGen::gymCollision> GymLooks(uint style)
@@ -1848,32 +1897,10 @@ static void MakeGymMaterials(World::Entity gymEnt)
         if (!restyle && slots[i].IsValid())
             continue;
         const GymLook& look = looks[i];
-        Components::Handle<Components::Texture> albedo{ entityInvalid }, normal{ entityInvalid };
-        const GymPattern& pattern = gymPatterns[look.pattern];
-        if (look.pattern != patternNone)
-        {
-            albedo = GymTexture(pattern, false);
-            normal = GymTexture(pattern, true);
-        }
         if (!slots[i].IsValid())
             slots[i] = MakeTrackMaterial(std::format("Gym {}", TrackGen::gymMaterialNames[i]).c_str(), shader, look.color, look.roughness, look.metalness);
 
-        Components::Material m;
-        m.shader = shader;
-        m.baseColor = albedo.IsValid() && !pattern.tinted ? float3(1.0f) : look.color;
-        m.specularRoughness = look.roughness;
-        m.baseMetalness = look.metalness;
-        m.coatWeight = look.coat;
-        m.coatRoughness = 0.12f;
-        m.baseColorTexture = albedo;
-        m.normalTexture = normal;
-        if (look.pattern != patternNone)
-            m.textureScale = float2(1.0f / (pattern.columns * pattern.cellWidth), 1.0f / (pattern.rows * pattern.cellHeight));
-        if (look.luminance > 0.0f)
-        {
-            m.emissionLuminance = look.luminance;
-            m.emissionColor = look.color;
-        }
+        Components::Material m = LookMaterial(look, shader);
         if (i == TrackGen::gymGlass)
         {
             m.geometryOpacity = 0.3f;

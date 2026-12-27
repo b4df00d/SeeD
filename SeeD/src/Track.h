@@ -42,9 +42,12 @@ namespace Components
         float uvTile = 1.0f;                           // metres per UV tile @drag(0.01, 0.01, 20) @format(%.2f m)
         float sectionLength = 10.0f;                    // road / border meshes are cut every sectionLength metres @drag(0.1, 1, 100) @format(%.1f m)
         // ---- borders and walls @group(Borders and walls)
-        uint borderType = 0;                        // @enum(Batten, Rope, None)
-        float borderWidth = 0.05f; // @drag(0.001, 0.005, 1) @format(%.3f m)
-        float borderHeight = 0.05f; // @drag(0.001, 0.005, 1) @format(%.3f m)
+        uint borderType = 0;                        // @enum(Batten, Rope, None, Fire hose)
+        float battenWidth = 0.04f; // @drag(0.001, 0.005, 1) @format(%.3f m)
+        float battenHeight = 0.03f; // @drag(0.001, 0.005, 1) @format(%.3f m)
+        float battenLength = 2.5f;                      // they are straight, and cut shorter where that would put them on the road. @drag(0.01, 0.5, 10) @format(%.2f m)
+        float ropeRadius = 0.04f; // @drag(0.0005, 0.005, 0.2) @format(%.4f m)
+        float hoseHeight = 0.07f; // @drag(0.001, 0.01, 0.3) @format(%.3f m)
         uint wallMode = 1;                          // Follow road: a border on both road edges. Shared cells: flood fill around the track, walls on the outer limit and shared walls where different parts of the track meet @enum(Follow road, Shared cells)
         float wallDistance = 0.5f;                     // shared cells: max free space between road edge and wall @drag(0.01, 0, 10) @format(%.2f m) @showIf(wallMode==1)
         float wallAngle = 120.0f;                        // shared cells: degrees, bends turning more get a divider wall @drag(0.5, 60, 179) @format(%.1f deg) @showIf(wallMode==1)
@@ -65,13 +68,15 @@ namespace Components
         float discTopDiameter = 0.025f; // @drag(0.001, 0.002, 0.5) @format(%.3f m) @showIf(curbStyle==1)
         float discGap = 0.0f; // edge-to-edge gap between neighbouring discs (0 = touching, negative = overlapping) @drag(0.005, -0.5, 1) @format(%.3f m) @showIf(curbStyle==1)
         float discOffset = 0.0f; // outer disc edge relative to the road edge (0 = flush, positive = sticks out) @drag(0.005, -1, 1) @format(%.3f m) @showIf(curbStyle==1)
-        uint discSegments = 16; // @range(6, 64) @showIf(curbStyle==1)
+        uint discSegments = 32; // @range(24, 64) @showIf(curbStyle==1)
+        bool endDiscs = true; // three marker discs at every loose end of a shared cell wall
         // ---- carpet area: strips of carpet laid side by side along local X, centred on the track's origin.
         //      They are the only ground (road material): the track is drawn inside them. @group(Carpet area)
         uint stripCount = 9; // @range(1, 64)
         float stripWidth = 2.0f; // @drag(0.01, 0.2, 10) @format(%.2f m)
         float stripLength = 30.0f; // @drag(0.1, 1, 200) @format(%.1f m)
         float seamTape = 0.05f;                         // width of the tape over each seam between two strips, 0 = none @drag(0.001, 0, 0.5) @format(%.3f m)
+        float seamTaped = 0.5f;                         // share of the seams that is taped, in patches @range(0, 1)
         // ---- start line, physics @group(Start line and physics, closed)
         bool startLine = true; // a white line at the first point, and the lap timer's gate
         bool colliders = true;
@@ -128,6 +133,11 @@ namespace Components
         Handle<Material> curbWhiteMaterial;
         Handle<Material> discMaterial;
         Handle<Material> tapeMaterial;
+        Handle<Material> rollMaterial;                  // every other strip of carpet. None: the road's
+        Handle<Material> jumpMaterial;                  // the felt over the jumps. None: the road's
+        Handle<Material> woodMaterial;                  // the sides of the jumps. None: the road's
+        Handle<Material> hoseMaterial;                  // None: the rope's
+        Handle<Material> blackMaterial;                 // the tape around the ropes, the dark squares of the start line. None: the rope's
         // ---- names the generated mesh assets (Track<id>_<piece>), made unique per track by the builder
         uint trackId = 0; // @hidden
         // ---- lap checkpoints (Components::Checkpoint gates, LapTimer.h), every checkpointSpacing metres
@@ -211,16 +221,20 @@ namespace Components
 // =================================================================================================
 namespace TrackGen
 {
-    enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2, borderTypeCount };
+    enum BorderType : uint { borderBatten = 0, borderRope = 1, borderNone = 2, borderHose = 3, borderTypeCount };
     enum WallMode : uint { wallFollow = 0, wallCells = 1 };
     enum CurbStyle : uint { curbStripes = 0, curbDiscs = 1 };
     enum JumpType : uint { jumpTabletop = 0, jumpKicker = 1, jumpDouble = 2, jumpBump = 3, jumpWhoops = 4, jumpSteps = 5, jumpTypeCount };
     static const char* jumpTypeNames[jumpTypeCount] = { "Tabletop", "Kicker", "Double", "Bump", "Whoops", "Steps" };
-    enum Material : uint { matRoad = 0, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matCount };
-    static const char* materialNames[matCount] = { "Road", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape" };
+    enum Material : uint { matRoad = 0, matBorder, matRope, matCurbRed, matCurbWhite, matDisc, matTape, matRoll, matJump, matWood, matHose, matBlack, matCollision, matCount };    // the handles of Components::Track in order, then what is never drawn
+    static const char* materialNames[matCount] = { "Road", "Border", "Rope", "CurbRed", "CurbWhite", "Disc", "Tape", "Roll", "Jump", "Wood", "Hose", "Black", "Collision" };
     enum IssueKind : uint { issueTight = 0, issueOverlap, issueCorner, issueOutside };
 
-    static float BorderWidth(const Components::Track& s) { return s.borderType != borderNone ? s.borderWidth : 0.0f; }
+    static float BorderWidth(const Components::Track& s, uint type)
+    {
+        return type == borderBatten ? s.battenWidth : type == borderRope ? 2.0f * s.ropeRadius : type == borderHose ? 0.8f * s.hoseHeight : 0.0f;
+    }
+    static float BorderWidth(const Components::Track& s) { return BorderWidth(s, s.borderType); }
 
     // The carpet strips' rectangle, track local: strips run along X and stack along Z, centred on the origin.
     inline void CarpetArea(const Components::Track& s, V2& mn, V2& mx)
@@ -1411,8 +1425,8 @@ namespace TrackGen
     //  Small shapes
     // ---------------------------------------------------------------------------------------------
 
-    // Marker disc: thin vertical rim, then a shallow cone up to a small flat top at the centre.
-    static void DiscMesh(MeshSet& ms, float cx, float cy, float z0, float r, float h, int segs, float rTop, uint mat)
+    // Marker disc: thin vertical rim, then a shallow cone up to a small flat top at the centre. turn: radians.
+    static void DiscMesh(MeshSet& ms, float cx, float cy, float z0, float r, float h, int segs, float rTop, uint mat, float turn = 0.0f)
     {
         float rim = std::min(0.003f, 0.3f * h);
         rTop = std::min(std::max(rTop, 0.001f), 0.9f * r);
@@ -1420,7 +1434,11 @@ namespace TrackGen
         float ringZ[3] = { z0, z0 + rim, z0 + h };
         uint base = (uint)ms.pos.size();
         float d = 2.0f * r;
-        auto uvOf = [&](V3 p) { return V2{ 0.5f + (p.x - cx) / d, 0.5f + (p.z - cy) / d }; };
+        auto uvOf = [&](V3 p)
+        {
+            const float x = (p.x - cx) / d, y = (p.z - cy) / d;
+            return V2{ 0.5f + x * cosf(turn) + y * sinf(turn), 0.5f - x * sinf(turn) + y * cosf(turn) };
+        };
         for (int ring = 0; ring < 3; ring++)
             for (int k = 0; k < segs; k++)
             {
@@ -1449,7 +1467,7 @@ namespace TrackGen
     {
         if (type == borderRope)
         {
-            float r = s.borderWidth * 0.5f;
+            float r = s.ropeRadius;
             std::vector<V2> p;
             for (int k = 0; k < 8; k++)
             {
@@ -1458,13 +1476,103 @@ namespace TrackGen
             }
             return p;
         }
-        float bw = s.borderWidth, bh = s.borderHeight;
+        const float bw = BorderWidth(s, type), bh = s.battenHeight;
+        if (type == borderHose)     // empty, standing on its edge and leaning a little
+        {
+            const float t = 0.3f * bw, h = s.hoseHeight, x = 0.25f * bw, lean = 0.2f * bw;
+            return { { x + 0.3f * t, 0.0f }, { x + 0.7f * t, 0.0f }, { x + t, 0.15f * h }, { x + t + lean, 0.85f * h },
+                     { x + 0.7f * t + lean, h }, { x + 0.3f * t + lean, h }, { x + lean, 0.85f * h }, { x, 0.15f * h } };
+        }
         return { { 0.0f, 0.0f }, { bw, 0.0f }, { bw, bh }, { 0.0f, bh } };
+    }
+
+    // The line cut in equal parts of about step, its corners rounded, its ends where they were.
+    static std::vector<V2> SmoothLine(const std::vector<V2>& line, float step)
+    {
+        const uint parts = std::max(2u, (uint)roundf(PolylineLength(line, false) / step));
+        const float part = PolylineLength(line, false) / parts;
+        std::vector<V2> out = { line.front() };
+        float along = 0.0f;
+        for (uint i = 0; i + 1 < (uint)line.size(); i++)
+        {
+            const float length = Length(line[i + 1] - line[i]);
+            for (; out.size() < parts && out.size() * part <= along + length; )
+                out.push_back(Lerp(line[i], line[i + 1], (out.size() * part - along) / std::max(length, 1e-9f)));
+            along += length;
+        }
+        out.push_back(line.back());
+        for (int pass = 0; pass < 4; pass++)
+        {
+            const std::vector<V2> from = out;
+            for (uint i = 1; i + 1 < (uint)out.size(); i++)
+                out[i] = from[i] * 0.5f + (from[i - 1] + from[i + 1]) * 0.25f;
+        }
+        return out;
+    }
+
+    // A tube along a smooth line lying on the ground. radiusAt(k): of the k-th point around, in radii. twist: turns
+    // between two points of the line.
+    template<typename RadiusAt>
+    static void TubeMesh(MeshSet& ms, const V2* line, uint count, float height, float radius, uint around, float twist, RadiusAt radiusAt, float tile, uint mat)
+    {
+        const uint base = (uint)ms.pos.size();
+        std::vector<V2> normals(count);
+        auto angle = [&](uint i, float k) { return 2 * pi * (k / around + twist * i); };
+        for (uint i = 0; i < count; i++)
+        {
+            normals[i] = Left(Normalize(line[std::min(i + 1, count - 1)] - line[i > 0 ? i - 1 : 0]));
+            for (uint k = 0; k < around; k++)
+            {
+                const float a = angle(i, (float)k), r = radius * radiusAt(k);
+                ms.Add(Ground(line[i] + normals[i] * (r * cosf(a)), height + r * sinf(a)));
+            }
+        }
+        const float step = Length(line[1] - line[0]) / tile, side = 2 * pi * radius / around / tile;
+        for (uint i = 0; i + 1 < count; i++)
+            for (uint k = 0; k < around; k++)
+            {
+                const uint k2 = (k + 1) % around;
+                const float a = angle(i, k + 0.5f), u = i * step, v = k * side;
+                ms.AddQuad(base + i * around + k, base + (i + 1) * around + k, base + (i + 1) * around + k2, base + i * around + k2,
+                           { u, v }, { u + step, v }, { u + step, v + side }, { u, v + side }, mat, 1, Flat(normals[i]) * cosf(a) + up * sinf(a));
+            }
+        std::vector<uint> ring(around);
+        std::vector<V2> uv(around);
+        for (uint i : { 0u, count - 1 })
+        {
+            for (uint k = 0; k < around; k++) ring[k] = base + i * around + k;
+            const V2 d = line[i > 0 ? i : 1] - line[i > 0 ? i - 1 : 0];
+            ms.AddFace(ring.data(), uv.data(), around, mat, 0, Flat(i > 0 ? d : -d));
+        }
+    }
+
+    // Three twisted strands, and tape around them here and there. A whole number of strands goes by from end to
+    // end: the next piece of the same rope carries on.
+    static void RopeMesh(MeshSet& ms, const std::vector<V2>& line, float radius, uint seed, float tile)
+    {
+        const std::vector<V2> pts = SmoothLine(line, 0.02f);
+        const uint count = (uint)pts.size();
+        const float length = PolylineLength(pts, false);
+        const float strands = std::max(1.0f, roundf(length / (2.0f * radius)));
+        auto strand = [](uint k)
+        {
+            const float a = ((int)(k % 5) - 2) * 2 * pi / 15, d = 0.536f, r = 0.464f;     // three circles that touch, in a circle of radius 1
+            return std::max(d * cosf(a) + sqrtf(std::max(r * r - d * d * sinf(a) * sinf(a), 0.0f)), 0.68f);
+        };
+        TubeMesh(ms, pts.data(), count, radius, radius, 15, strands / 3.0f / (count - 1), strand, tile, matRope);
+        uint wrap = 0;
+        for (float at = 0.4f * Random01(seed, 61); at < length; at += 0.35f + 0.9f * Random01(seed + 97 * ++wrap, 62))
+        {
+            const uint first = (uint)(at / length * (count - 1)), rings = 3 + (uint)(5 * Random01(seed + 97 * wrap, 63));
+            if (first + rings <= count)
+                TubeMesh(ms, &pts[first], rings, radius, 1.03f * radius, 12, 0.0f, [](uint) { return 1.0f; }, tile, matBlack);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
     //  Jumps
     // ---------------------------------------------------------------------------------------------
+    static constexpr float jumpBoard = 0.025f;      // the plywood
     enum Ease { easeLinear, easeSmooth, easeIn };
     static std::vector<V2> Ramp(float x0, float z0, float x1, float z1, int segs, Ease ease)
     {
@@ -1601,11 +1709,63 @@ namespace TrackGen
         return out;
     }
 
+    // A ramp that ends at its highest point, as a kicker does: an empty box seen from behind.
+    static bool OpenBack(const std::vector<V2>& prof)
+    {
+        const V2 lip = prof[prof.size() - 2], foot = prof.back();
+        float top = 0.0f;
+        for (V2 p : prof)
+            top = std::max(top, p.y);
+        return lip.x == foot.x && lip.y == top && top > 3.0f * jumpBoard;
+    }
+
+    // The inside of a jump with an open back, in boards: what the eye sees behind the flat face the cars hit.
+    // place: jump space (along, up, across) to track space. lip: the riding surface's last row.
+    template<typename Place>
+    static void JumpBox(MeshSet& ms, const std::vector<V2>& prof, float w, const std::vector<V3>& lip, Place place, V3 T3, V3 N3)
+    {
+        const float b = jumpBoard, in = w - b, end = prof.back().x, top = prof[prof.size() - 2].y;
+        auto quad = [&](V3 p0, V3 p1, V3 p2, V3 p3, V3 facing)
+        {
+            const uint v0 = ms.Add(place(p0)), v1 = ms.Add(place(p1)), v2 = ms.Add(place(p2)), v3 = ms.Add(place(p3));
+            ms.AddQuad(v0, v1, v2, v3, {}, {}, {}, {}, matWood, 0, T3 * facing.x + up * facing.y + N3 * facing.z);
+        };
+        std::vector<float> walls = { -in, in };        // the inner faces of the sides, then both faces of the board in the middle
+        if (w > 0.5f)
+            walls.insert(walls.end(), { 0.5f * b, -0.5f * b });
+        for (uint k = 0; k + 2 < (uint)prof.size(); k++)
+        {
+            V2 p0 = prof[k], p1 = prof[k + 1];
+            if (p1.y <= b)
+                continue;
+            if (p0.y < b)
+                p0 = Lerp(p0, p1, (b - p0.y) / (p1.y - p0.y));
+            const float h0 = p0.y - b, h1 = p1.y - b;
+            quad({ p0.x, h0, -in }, { p1.x, h1, -in }, { p1.x, h1, in }, { p0.x, h0, in }, -up);
+            for (uint i = 0; i < (uint)walls.size(); i++)
+                quad({ p0.x, 0, walls[i] }, { p1.x, 0, walls[i] }, { p1.x, h1, walls[i] }, { p0.x, h0, walls[i] }, { 0, 0, i % 2 ? -1.0f : 1.0f });
+        }
+        // the edges of the boards
+        auto edge = [&](float z0, float z1, float y0, float y1) { quad({ end, y0, z0 }, { end, y0, z1 }, { end, y1, z1 }, { end, y1, z0 }, { 1, 0, 0 }); };
+        edge(-w, -in, b, top - b);
+        edge(in, w, b, top - b);
+        if (walls.size() > 2)
+            edge(-0.5f * b, 0.5f * b, b, top - b);
+        edge(-w, w, 0.0f, b);
+        quad({ end - b, b, -in }, { end, b, -in }, { end, b, in }, { end - b, b, in }, up);
+        for (uint col = 0; col + 1 < (uint)lip.size(); col++)
+        {
+            const float z0 = -w + 2.0f * w * col / (lip.size() - 1), z1 = -w + 2.0f * w * (col + 1) / (lip.size() - 1);
+            const uint v0 = ms.Add(place({ end, top - b, z0 })), v1 = ms.Add(place({ end, top - b, z1 })), v2 = ms.Add(lip[col + 1]), v3 = ms.Add(lip[col]);
+            ms.AddQuad(v0, v1, v2, v3, {}, {}, {}, {}, matWood, 0, T3);
+        }
+    }
+
     // One jump, in track local space: profile x along Tj, y across along Nj, centred on c. The riding
     // surface is a grid of about res: worn along the profile normal (never deeper than half the
     // height above the ground), then draped over the ground. Each profile segment is its own
-    // smoothing group. The tape is laid on that final surface.
-    static void JumpMesh(MeshSet& ms, const std::vector<std::vector<V2>>& profiles, float w, float res, Wear wear, const Relief& relief,
+    // smoothing group. The tape is laid on that final surface. inside: what shows through an open back, not to collide with.
+    static void JumpMesh(MeshSet& ms, MeshSet& inside, const std::vector<std::vector<V2>>& profiles, float w, float res, Wear wear, const Relief& relief,
                          bool tape, float tapeWidth, V2 c, V2 Tj, V2 Nj)
     {
         auto P = [&](float x, float y, float z) { return Ground(c + Tj * x + Nj * y, z); };
@@ -1673,20 +1833,31 @@ namespace TrackGen
             }
             auto V = [&](uint r, uint col) { return grid[r * (cols + 1) + col]; };
             V2 z = {};
+            const bool open = OpenBack(prof);
             for (uint r = 0; r + 1 < R; r++)
             {
                 V2 sn = segNormal(rows[r].seg);
                 V3 outward = T3 * sn.x + up * sn.y;
+                const uint mat = sn.y > 0.1f ? matJump : open && rows[r].seg == m - 2 ? matCollision : matWood;
                 for (uint col = 0; col < cols; col++)
-                    ms.AddQuad(V(r, col), V(r + 1, col), V(r + 1, col + 1), V(r, col + 1), z, z, z, z, matRoad, group + (int)rows[r].seg, outward);   // riding surface
+                    ms.AddQuad(V(r, col), V(r + 1, col), V(r + 1, col + 1), V(r, col + 1), z, z, z, z, mat, group + (int)rows[r].seg, outward);   // riding surface
                 if (rows[r].p.y > 1e-6f || rows[r + 1].p.y > 1e-6f)
                 {
                     // sides, as strips down to the ground: the area under a profile is not always star shaped
-                    ms.AddQuad(GL[r], V(r, 0), V(r + 1, 0), GL[r + 1], z, z, z, z, matRoad, 0, -N3);
-                    ms.AddQuad(GR[r], V(r, cols), V(r + 1, cols), GR[r + 1], z, z, z, z, matRoad, 0, N3);
+                    ms.AddQuad(GL[r], V(r, 0), V(r + 1, 0), GL[r + 1], z, z, z, z, matWood, 0, -N3);
+                    ms.AddQuad(GR[r], V(r, cols), V(r + 1, cols), GR[r + 1], z, z, z, z, matWood, 0, N3);
                 }
             }
-            ms.AddQuad(GL[0], GR[0], GR[R - 1], GL[R - 1], z, z, z, z, matRoad, 0, -up);       // bottom
+            ms.AddQuad(GL[0], GR[0], GR[R - 1], GL[R - 1], z, z, z, z, matWood, 0, -up);       // bottom
+            if (open)
+            {
+                std::vector<V3> lip;
+                uint r = 0;
+                for (; rows[r].seg < m - 2; r++) {}
+                for (uint col = 0; col <= cols; col++)
+                    lip.push_back(ms.pos[V(r, col)]);
+                JumpBox(inside, prof, w, lip, [&](V3 p) { return P(p.x, p.z, p.y + groundAt(p.x, p.z)); }, T3, N3);
+            }
             group += (int)m;
 
             if (!tape)
@@ -1880,6 +2051,7 @@ namespace TrackGen
 
     // Cuts every wall into equal open chunks of at most maxLength, so each can have its own type.
     // Cuts fall inside a segment: both sides end square to the same direction and meet exactly.
+    static const float wallChunkLength = 4.0f;    // walls are cut into chunks of at most this, each with its own type
     static std::vector<Polyline> SplitWalls(const std::vector<Polyline>& walls, float maxLength)
     {
         std::vector<Polyline> out;
@@ -1924,6 +2096,84 @@ namespace TrackGen
         return out;
     }
 
+    // The line cut where the end of another wall touches it, so that straight battens still meet there.
+    static std::vector<Polyline> CutAtJunctions(const std::vector<V2>& line, const std::vector<Polyline>& walls)
+    {
+        const float reach = 0.1f;
+        std::vector<Polyline> out(1);
+        out.back().pts.push_back(line.front());
+        for (uint i = 0; i + 1 < (uint)line.size(); i++)
+        {
+            const V2 a = line[i], d = line[i + 1] - a;
+            std::vector<float> cuts;
+            for (const Polyline& w : walls)
+                for (V2 end : { w.pts.front(), w.pts.back() })
+                {
+                    const float t = Dot(end - a, d) / std::max(Dot(d, d), 1e-12f);
+                    if (!w.closed && t >= 0.0f && t < 1.0f && Length(a + d * t - end) < reach)
+                        cuts.push_back(t);
+                }
+            std::sort(cuts.begin(), cuts.end());
+            for (float t : cuts)
+            {
+                const V2 cut = a + d * t;
+                if (Length(cut - out.back().pts.front()) < reach || Length(cut - line.back()) < reach)
+                    continue;
+                out.back().pts.push_back(cut);
+                out.push_back({ { cut }, false });
+            }
+            out.back().pts.push_back(line[i + 1]);
+        }
+        return out;
+    }
+
+    // Straight battens along a line: whole, or halved until none strays from the line by more than 20 cm or onto the road.
+    static void StraightLine(const Build& b, const std::vector<V2>& line, float width, std::vector<V2>& out)
+    {
+        const V2 from = line.front(), to = line.back();
+        const float length = PolylineLength(line, false);
+        bool straight = true;
+        for (int i = 1; i < 10 && straight && length > 0.3f; i++)
+        {
+            const V2 p = Lerp(from, to, i / 10.0f);
+            const float stray = PolylineDistance({ line, false }, p);
+            float gap = big;        // to the road
+            for (uint k = 0; k < (uint)b.pts.size() && stray > 0.02f; k++)
+                gap = std::min(gap, Length(p - b.pts[k]) - b.hws[k]);
+            straight = stray < 0.2f && gap > 0.5f * width;
+        }
+        if (straight)
+        {
+            if (out.empty())
+                out.push_back(from);
+            out.push_back(to);
+            return;
+        }
+        for (const Polyline& half : SplitWalls({ { line, false } }, 0.501f * length))
+            StraightLine(b, half.pts, width, out);
+    }
+
+    // Tape over the joints of the battens, down to the carpet on both sides.
+    static void JointTapes(MeshSet& ms, const std::vector<V2>& line, float width, float height, float tile)
+    {
+        const float half = 0.5f * width + 0.001f, reach = half + 0.06f, lift = 0.002f;
+        const V2 across[6] = { { -reach, lift }, { -half, lift }, { -half, height + lift }, { half, height + lift }, { half, lift }, { reach, lift } };
+        for (uint i = 0; i + 1 < (uint)line.size(); i++)
+        {
+            const V2 t = Normalize(line[i + 1] - line[i]), n = Left(t), p = line[i];
+            float v = 0.0f;
+            for (uint k = 0; k < 5; k++)
+            {
+                const V2 a = across[k], b = across[k + 1], side = Normalize(b - a);
+                const uint v0 = ms.Add(Ground(p + n * a.x, a.y)), v1 = ms.Add(Ground(p + n * b.x, b.y));
+                const uint v2 = ms.Add(Ground(p + n * b.x + t * 0.05f, b.y)), v3 = ms.Add(Ground(p + n * a.x + t * 0.05f, a.y));
+                const float v4 = v + Length(b - a) / tile;
+                ms.AddQuad(v0, v1, v2, v3, { p.x, v }, { p.x, v4 }, { p.x + 0.05f / tile, v4 }, { p.x + 0.05f / tile, v }, matTape, 0, Flat(n) * -side.y + up * side.x);
+                v = v4;
+            }
+        }
+    }
+
     // Halfway along the wall: the point furthest from the walls it meets at its ends.
     static V2 WallMiddle(const Polyline& w)
     {
@@ -1957,18 +2207,38 @@ namespace TrackGen
 
     // A mark keeps hold of its wall while the track is edited, within this distance.
     static const float wallMarkReach = 0.5f;
-    static const float wallChunkLength = 4.0f;    // walls are cut into chunks of at most this, each with its own type
 
     static std::vector<uint> WallTypes(const Components::Track& s, const std::vector<Polyline>& walls)
     {
-        std::vector<uint> types(walls.size(), std::min(s.borderType, (uint)borderNone));
+        std::vector<uint> types(walls.size(), std::min(s.borderType, borderTypeCount - 1u));
         for (uint j = 0; j < std::min(s.wallMarkCount, (uint)TRACK_MAX_WALL_MARKS); j++)
         {
             int k = NearestWall(walls, { s.wallMarkX[j], s.wallMarkZ[j] }, wallMarkReach);
             if (k >= 0)
-                types[k] = std::min(s.wallMarkType[j], (uint)borderNone);
+                types[k] = std::min(s.wallMarkType[j], borderTypeCount - 1u);
         }
         return types;
+    }
+
+    // The ends of the visible walls that no other visible wall reaches.
+    struct WallEnd { V2 pos, dir; };
+    static std::vector<WallEnd> LooseEnds(const std::vector<Polyline>& walls, const std::vector<uint>& types, float reach)
+    {
+        std::vector<WallEnd> out;
+        for (uint k = 0; k < (uint)walls.size(); k++)
+        {
+            if (types[k] == borderNone || walls[k].closed)
+                continue;
+            std::vector<Polyline> others;
+            for (uint o = 0; o < (uint)walls.size(); o++)
+                if (o != k && types[o] != borderNone)
+                    others.push_back(walls[o]);
+            const std::vector<V2>& p = walls[k].pts;
+            for (const WallEnd& end : { WallEnd{ p.front(), Normalize(p.front() - p[1]) }, WallEnd{ p.back(), Normalize(p.back() - p[p.size() - 2]) } })
+                if (NearestWall(others, end.pos, reach) < 0)
+                    out.push_back(end);
+        }
+        return out;
     }
 
     static std::shared_ptr<Build> Generate(const Components::Track& s, Options opt)
@@ -2074,9 +2344,44 @@ namespace TrackGen
                     p.y += relief.At({ p.x, p.z });
         };
 
-        // ---- borders: shared cell walls, or battens / rope following both road edges
-        auto borderMat = [](uint type) -> uint { return type == borderRope ? matRope : matBorder; };
-        auto borderGroup = [](uint type) { return type == borderRope ? 1 : 0; };    // ropes are smooth
+        // ---- borders: shared cell walls, or battens, ropes or hoses following both road edges. The cars hit a plain
+        //      tube where the rope is.
+        auto borderMat = [&](uint type) -> uint { return type == borderBatten ? matBorder : type == borderHose ? matHose : opt.preview ? matRope : matCollision; };
+        auto borderGroup = [](uint type) { return type == borderBatten ? 0 : 1; };    // ropes and hoses are smooth
+        auto straighten = [&](const std::vector<V2>& line)
+        {
+            std::vector<V2> out;
+            for (const Polyline& batten : SplitWalls(CutAtJunctions(line, b.walls), std::max(s.battenLength, 0.5f)))
+                StraightLine(b, batten.pts, s.battenWidth, out);
+            return out;
+        };
+        // A batten is a box from joint to joint, a rope or a hose follows the line.
+        auto sweepBorder = [&](MeshSet& ms, const std::vector<V2>& line, bool closed, uint type)
+        {
+            const std::vector<V2> prof = BorderProfile(s, type);
+            const float middle = 0.5f * BorderWidth(s, type);
+            if (type != borderBatten || closed)
+                SweepPolyline(ms, line, closed, prof, middle, tile, true, true, 0.0f, borderMat(type), borderGroup(type));
+            else
+                for (uint i = 0; i + 1 < (uint)line.size(); i++)
+                    SweepPolyline(ms, { line[i], line[i + 1] }, false, prof, middle, tile, true, true, 0.0f, borderMat(type), borderGroup(type));
+        };
+        auto dressBorder = [&](const std::string& name, std::vector<V2> line, bool closed, uint type, uint seed)
+        {
+            if (opt.preview || type == borderHose)
+                return;
+            if (closed)
+                line.push_back(line.front());
+            Piece piece;
+            piece.name = name + "_Dress";
+            piece.collider = false;
+            if (type == borderRope)
+                RopeMesh(piece.mesh, line, s.ropeRadius, seed, tile);
+            else
+                JointTapes(piece.mesh, line, s.battenWidth, s.battenHeight, tile);
+            drape(piece.mesh);
+            b.pieces.push_back(std::move(piece));
+        };
         if (cells)
         {
             std::vector<Issue> found;
@@ -2084,6 +2389,9 @@ namespace TrackGen
             cells->Extract((int)s.wallSmooth, s.clearance, b.walls, wallIssues);
             b.walls = SplitWalls(b.walls, wallChunkLength);
             b.wallTypes = WallTypes(s, b.walls);
+            for (uint k = 0; k < (uint)b.walls.size(); k++)
+                if (b.wallTypes[k] == borderBatten && !b.walls[k].closed)
+                    b.walls[k].pts = straighten(b.walls[k].pts);
             for (const Issue& i : found)
             {
                 int k = NearestWall(b.walls, i.pos, big);
@@ -2097,15 +2405,14 @@ namespace TrackGen
                     continue;
                 Piece piece;
                 piece.name = std::format("Wall_{:03}", k);
-                SweepPolyline(piece.mesh, b.walls[k].pts, b.walls[k].closed, BorderProfile(s, type), 0.5f * s.borderWidth, tile, true, true, 0.0f, borderMat(type), borderGroup(type));
+                sweepBorder(piece.mesh, b.walls[k].pts, b.walls[k].closed, type);
                 drape(piece.mesh);
+                dressBorder(piece.name, b.walls[k].pts, b.walls[k].closed, type, k);
                 b.pieces.push_back(std::move(piece));
             }
         }
         else if (s.borderType != borderNone && opt.meshes)
         {
-            std::vector<V2> prof = BorderProfile(s, s.borderType);
-            uint mats[2] = { borderMat(s.borderType), borderMat(s.borderType) };
             for (uint sec = 0; sec + 1 < (uint)bounds.size(); sec++)
             {
                 std::vector<int> idxs = ringIdx(bounds[sec], bounds[sec + 1]);
@@ -2113,12 +2420,47 @@ namespace TrackGen
                 {
                     Piece piece;
                     piece.name = std::format("Border{}_S{:02}", side > 0 ? "L" : "R", sec);
-                    Sweep(piece.mesh, b, side, prof, idxs, false, tile, mats, [](uint) { return 0; }, false, bounds[sec] * ds, borderGroup(s.borderType));
+                    std::vector<V2> line;
+                    for (int i : idxs)
+                        line.push_back(b.pts[i] + b.nors[i] * (side * (b.hws[i] + 0.5f * border)));
+                    if (s.borderType == borderBatten)
+                        line = straighten(line);
+                    sweepBorder(piece.mesh, line, false, s.borderType);
                     drape(piece.mesh);
+                    dressBorder(piece.name, line, false, s.borderType, 2 * sec + (side > 0));
                     b.pieces.push_back(std::move(piece));
                 }
             }
         }
+
+        // ---- marker discs: each piece is one row or group of them, colliding as copies of one hull
+        const float dr = 0.5f * s.discDiameter;
+        std::vector<V2> allDiscs;
+        auto discPiece = [&](std::string name)
+        {
+            Piece piece;
+            piece.name = std::move(name);
+            DiscMesh(piece.hull, 0.0f, 0.0f, 0.0f, dr, s.discHeight, 8, 0.5f * s.discTopDiameter, 0);
+            return piece;
+        };
+        // z0: neighbours that overlap need different ones
+        auto addDisc = [&](Piece& piece, V2 q, float z0)
+        {
+            const float turn = 2 * pi * Random01((uint)allDiscs.size(), 71);
+            allDiscs.push_back(q);
+            b.discs.push_back({ q.x, q.y, dr });
+            if (!opt.meshes)
+                return;
+            DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, opt.preview ? 6 : (int)std::clamp(s.discSegments, 24u, 64u), 0.5f * s.discTopDiameter, matDisc, turn);
+            piece.hullAt.push_back({ q.x, z0 + (relief.Flat() ? 0.0f : relief.At(q)), q.y });
+        };
+        auto pushDiscs = [&](Piece& piece)
+        {
+            if (piece.hullAt.empty())
+                return;
+            drape(piece.mesh);
+            b.pieces.push_back(std::move(piece));
+        };
 
         // ---- curbs (vibreurs): red/white stripes or marker discs on the inside of tight corners
         if (s.curbs)
@@ -2137,10 +2479,8 @@ namespace TrackGen
             int ext = (int)roundf(s.curbExtend / ds);
             float stripeLen = std::max(s.curbStripe, 0.01f);
             bool discs = s.curbStyle == curbDiscs;
-            float dr = 0.5f * s.discDiameter;
             // only direct neighbours may overlap, so two alternating heights avoid z-fighting
             float dsp = std::max(s.discDiameter + s.discGap, 0.5f * s.discDiameter + 0.005f);
-            std::vector<V2> allDiscs;
             uint k = 0;
             auto runs = FindRuns(flags, signs, cyclic);
             for (auto& [runIdx, sg] : runs)
@@ -2211,10 +2551,7 @@ namespace TrackGen
                 };
                 std::vector<float> us = place(0.0f);
                 us = place(0.5f * (cum.back() - us.back()));     // centre the row on the run
-                Piece piece;
-                piece.name = std::format("Discs_{:03}", k++);
-                const uint hullSegments = 8;
-                DiscMesh(piece.hull, 0.0f, 0.0f, 0.0f, dr, s.discHeight, hullSegments, 0.5f * s.discTopDiameter, 0);
+                Piece piece = discPiece(std::format("Discs_{:03}", k++));
                 uint placed = 0;
                 for (float u : us)
                 {
@@ -2224,23 +2561,32 @@ namespace TrackGen
                         if (Dot(q - o, q - o) < (dsp - 0.005f) * (dsp - 0.005f)) { duplicate = true; break; }
                     if (duplicate)
                         continue;
-                    float z0 = 0.001f * (placed % 2);
-                    placed++;
-                    allDiscs.push_back(q);
-                    b.discs.push_back({ q.x, q.y, dr });
-                    if (opt.meshes)
-                    {
-                        DiscMesh(piece.mesh, q.x, q.y, z0, dr, s.discHeight, opt.preview ? 6 : std::max(6, std::min((int)s.discSegments, 64)), 0.5f * s.discTopDiameter, matDisc);
-                        piece.hullAt.push_back({ q.x, z0 + (relief.Flat() ? 0.0f : relief.At(q)), q.y });
-                    }
+                    addDisc(piece, q, 0.001f * (placed++ % 2));
                 }
-                if (opt.meshes && placed > 0)
-                {
-                    drape(piece.mesh);
-                    b.pieces.push_back(std::move(piece));
-                }
+                pushDiscs(piece);
             }
         }
+
+        // ---- three discs at every loose end of a wall, but where they would lie on the road
+        if (cells && s.endDiscs)
+            for (const WallEnd& end : LooseEnds(b.walls, b.wallTypes, 0.1f))
+            {
+                const V2 centres[3] = { end.pos + end.dir * dr + Left(end.dir) * (0.94f * dr), end.pos + end.dir * dr - Left(end.dir) * (0.94f * dr), end.pos + end.dir * (2.6f * dr) };
+                bool free = true;
+                for (V2 q : centres)
+                {
+                    for (V2 o : allDiscs)
+                        free &= Length(q - o) > 1.9f * dr;
+                    for (uint i = 0; i < n; i++)
+                        free &= Length(q - b.pts[i]) > b.hws[i] - dr;
+                }
+                if (!free)
+                    continue;
+                Piece piece = discPiece(std::format("EndDiscs_{:03}", (uint)allDiscs.size()));
+                for (uint i = 0; i < 3; i++)
+                    addDisc(piece, centres[i], 0.001f * i);
+                pushDiscs(piece);
+            }
 
         // A gate across the road at sample i: with cell walls it spans the whole cell, wall to wall.
         auto gateAt = [&](uint i)
@@ -2289,7 +2635,7 @@ namespace TrackGen
                 piece.collider = false;
                 MeshSet& ms = piece.mesh;
                 // A checkered strip across the road, two rows of ~10 cm squares (white: the CurbWhite
-                // material, black: Rope), raised 3 mm above the carpet so it never z-fights with it.
+                // material, black: Black), raised 3 mm above the carpet so it never z-fights with it.
                 int cols = std::max(2, (int)roundf(2.0f * hw / 0.1f));
                 float sq = 2.0f * hw / cols;
                 for (int row = 0; row < 2; row++)
@@ -2297,7 +2643,7 @@ namespace TrackGen
                     {
                         float a0 = (row - 1) * sq, a1 = row * sq;           // along the track
                         float b0 = -hw + col * sq, b1 = b0 + sq;            // across (left = +N)
-                        uint mat = (row + col) % 2 ? matCurbWhite : matRope;
+                        uint mat = (row + col) % 2 ? matCurbWhite : matBlack;
                         V2 c[4] = { p + T * a0 + N * b0, p + T * a1 + N * b0, p + T * a1 + N * b1, p + T * a0 + N * b1 };
                         uint lo[4], hi[4];
                         for (int k = 0; k < 4; k++)
@@ -2318,15 +2664,17 @@ namespace TrackGen
             }
         }
 
-        // ---- carpet: one mesh per strip, and a strip of tape over each seam. They share their edges and never
-        //      overlap. A grid of about surfaceResolution when the ground has relief.
+        // ---- carpet: one mesh per strip, and a band over each seam, taped in patches. They share their edges and
+        //      never overlap. A grid of about surfaceResolution when the ground has relief.
         if (opt.meshes)
         {
             uint strips = std::max(s.stripCount, 1u);
             float width = (groundMax.y - groundMin.y) / strips;
             float tape = Clamp(s.seamTape, 0.0f, 0.5f * width);
             uint gx = std::max(1u, std::min((uint)ceilf((groundMax.x - groundMin.x) / res), 4096u));
-            auto band = [&](std::string name, float y0, float y1, uint mat)
+            // strip k's material and its own part of the texture, so that no two strips look the same
+            auto carpet = [](uint k) -> uint { return k % 2 ? matRoll : matRoad; };
+            auto band = [&](std::string name, uint k, float y0, float y1, uint gx, auto matAt)
             {
                 Piece piece;
                 piece.name = std::move(name);
@@ -2337,10 +2685,12 @@ namespace TrackGen
                     for (uint x = 0; x <= gx; x++)
                         ms.Add(Ground({ groundMin.x + (groundMax.x - groundMin.x) * x / gx, y0 + (y1 - y0) * y / gy }, 0.0f));
                 drape(ms);
-                auto uvOf = [&](uint k) { return V2{ ms.pos[k].x / tile, ms.pos[k].z / tile }; };
+                const V2 shift = { 8.0f * Random01(k, 31), 8.0f * Random01(k, 32) };
+                auto uvOf = [&](uint v) { return V2{ (ms.pos[v].x + shift.x) / tile, (ms.pos[v].z + shift.y) / tile }; };
                 for (uint y = 0; y < gy; y++)
                     for (uint x = 0; x < gx; x++)
                     {
+                        const uint mat = matAt(groundMin.x + (groundMax.x - groundMin.x) * (x + 0.5f) / gx);
                         uint a = y * (gx + 1) + x, c = a + gx + 1;
                         ms.AddQuad(a, a + 1, c + 1, c, uvOf(a), uvOf(a + 1), uvOf(c + 1), uvOf(c), mat, relief.Flat() ? 0 : 1, up);
                     }
@@ -2352,10 +2702,14 @@ namespace TrackGen
                 bool last = k + 1 == strips;
                 float seam = groundMin.y + width * (k + 1);
                 float y1 = last ? groundMax.y : seam - 0.5f * tape;
-                band(std::format("Strip_{:02}", k), y0, y1, matRoad);
+                band(std::format("Strip_{:02}", k), k, y0, y1, gx, [&](float) { return carpet(k); });
                 y0 = last ? y1 : seam + 0.5f * tape;
                 if (!last && tape > 0.0f)
-                    band(std::format("Tape_{:02}", k), y1, y0, matTape);
+                    band(std::format("Tape_{:02}", k), k, y1, y0, std::max(gx, (uint)ceilf((groundMax.x - groundMin.x) / 0.25f)), [&](float x)
+                    {
+                        const uint patch = (uint)((x - groundMin.x) / 5.0f + Random01(k, 33));
+                        return Random01(patch + 1000 * k, 34) < s.seamTaped ? (uint)matTape : carpet(k);
+                    });
             }
 
             V2 size = groundMax - groundMin;
@@ -2403,8 +2757,14 @@ namespace TrackGen
                 wear.erode = IsDirt(s);
                 wear.seed = Hash(relief.seed + 0x9E3779B9u * (j + 1));
                 float jumpRes = wear.depth > 0.0f || !relief.Flat() ? fine : big;
-                JumpMesh(piece.mesh, profiles, w, jumpRes, wear, relief, s.jumpTape[j], std::max(s.jumpTapeWidth[j], 0.005f), c, Tj, Nj);
+                Piece inside;
+                inside.name = piece.name + "_Inside";
+                inside.collider = false;
+                inside.mesh.worldUV = true;
+                inside.mesh.tile = tile;
+                JumpMesh(piece.mesh, inside.mesh, profiles, w, jumpRes, wear, relief, s.jumpTape[j], std::max(s.jumpTapeWidth[j], 0.005f), c, Tj, Nj);
                 b.pieces.push_back(std::move(piece));
+                b.pieces.push_back(std::move(inside));
             }
         }
 
@@ -2443,19 +2803,16 @@ static uint64_t ComponentHash(const T& t)
 }
 static uint64_t TrackHash(const Components::Track& t) { return ComponentHash(t); }
 
-static Components::Handle<Components::Material> TrackMaterial(const Components::Track& t, uint material)
+static_assert(offsetof(Components::Track, blackMaterial) - offsetof(Components::Track, roadMaterial) == (TrackGen::matCollision - 1) * sizeof(Components::Handle<Components::Material>));
+static Components::Handle<Components::Material>* TrackMaterials(Components::Track& t) { return &t.roadMaterial; }
+static Components::Handle<Components::Material> TrackMaterial(Components::Track& t, uint material)
 {
-    switch (material)
-    {
-    case TrackGen::matRoad: return t.roadMaterial;
-    case TrackGen::matBorder: return t.borderMaterial;
-    case TrackGen::matRope: return t.ropeMaterial;
-    case TrackGen::matCurbRed: return t.curbRedMaterial;
-    case TrackGen::matCurbWhite: return t.curbWhiteMaterial;
-    case TrackGen::matDisc: return t.discMaterial;
-    case TrackGen::matTape: return t.tapeMaterial;
-    }
-    return Components::Handle<Components::Material>{ entityInvalid };
+    if (material >= TrackGen::matCollision)
+        return Components::Handle<Components::Material>{ entityInvalid };
+    Components::Handle<Components::Material> m = TrackMaterials(t)[material];
+    if (material < TrackGen::matRoll || m.IsValid())
+        return m;
+    return material < TrackGen::matHose ? t.roadMaterial : t.ropeMaterial;     // a track from before they existed
 }
 
 // Local +Z along the 2D direction d (= local (d.x, 0, d.y)): a rotation about Y.
@@ -2960,17 +3317,62 @@ void RCBuggy::TrackBuilder::Off()
 // =================================================================================================
 //  New track: entity + its materials
 // =================================================================================================
-// The carpet textures the add-on wrote (Tools/TrackBuilder/RC_*_Albedo.png / _Normal.png), when they are
-// somewhere in the project's import path. Otherwise the materials keep their flat colour.
-static Components::Handle<Components::Texture> TrackTexture(const char* file)
+// The looks of a club's track: black felt laid in rolls, grey felt over plywood jumps, grey duct tape.
+static Components::Material TrackLook(uint material, Components::Handle<Components::Shader> shader)
 {
-    if (assetLibrary.FindInImportPath(file).empty())
-        return Components::Handle<Components::Texture>{ entityInvalid };
-    return assetLibrary.textureLoader.ImportByName(file);
+    using namespace TrackGen;
+    static const GymLook looks[matCollision] =
+    {
+        { float3(0.02f), 0.95f, 0.0f, patternCarpet },                          // road
+        { float3(0.90f, 0.90f, 0.88f), 0.15f },                                 // border
+        { float3(0.74f, 0.64f, 0.44f), 0.9f, 0.0f, patternRope },               // rope
+        { float3(0.85f, 0.08f, 0.06f), 0.9f },                                  // red curb
+        { float3(0.92f), 0.9f },                                                // white curb
+        { float3(0.95f, 0.13f, 0.03f), 0.5f, 0.0f, patternDisc },               // disc
+        { float3(0.22f, 0.22f, 0.225f), 0.5f, 0.0f, patternPaint },              // tape
+        { float3(0.02f), 0.95f, 0.0f, patternCarpet },                          // roll
+        { float3(0.36f, 0.36f, 0.37f), 0.95f, 0.0f, patternFelt },              // jump
+        { float3(0.62f, 0.44f, 0.26f), 0.6f, 0.0f, patternWornWood },           // wood
+        { float3(0.24f, 0.21f, 0.15f), 0.85f, 0.0f, patternPaint },             // hose
+        { float3(0.018f), 0.45f },                                              // black
+    };
+    Components::Material m = LookMaterial(looks[material], shader);
+    if (material == matRoad)
+        m.baseColor = m.baseColor * 0.55f;      // the nap of every other roll lies the other way
+    if (material == matRoad || material == matRoll || material == matJump)
+    {
+        m.baseDiffuseRoughness = 1.0f;
+        m.fuzzWeight = 0.3f;
+        m.fuzzColor = material == matJump ? float3(0.3f) : float3(0.03f);
+        m.fuzzRoughness = 0.5f;
+    }
+    if (material == matDisc)
+    {
+        m.baseDiffuseRoughness = 1.0f;
+        m.subsurfaceWeight = 0.112f;
+        m.subsurfaceColor = float3(1.0f, 0.25f, 0.08f);
+    }
+    return m;
 }
 
-// A new track on stripCount strips of carpet, stripWidth x stripLength each. Its materials are the ones
-// tuned on the RC project's track (2026-12-18).
+// Gives the track the club's looks, written over the materials it has.
+static void MakeTrackMaterials(World::Entity trackEnt)
+{
+    using Handle = Components::Handle<Components::Material>;
+    Handle slots[TrackGen::matCollision];
+    std::copy_n(TrackMaterials(trackEnt.Get<Components::Track>()), TrackGen::matCollision, slots);
+    Components::Handle<Components::Shader> shader = slots[TrackGen::matRoad].IsValid() ? slots[TrackGen::matRoad].Get().shader : MakeDefaultMeshShader();
+    for (uint i = 0; i < TrackGen::matCollision; i++)
+    {
+        const Components::Material look = TrackLook(i, shader);
+        if (!slots[i].IsValid())
+            slots[i] = MakeTrackMaterial(std::format("Track {}", TrackGen::materialNames[i]).c_str(), shader, look.baseColor, look.specularRoughness, look.baseMetalness);
+        slots[i].Get() = look;
+    }
+    std::copy_n(slots, TrackGen::matCollision, TrackMaterials(trackEnt.Get<Components::Track>()));
+}
+
+// A new track on stripCount strips of carpet, stripWidth x stripLength each.
 static World::Entity MakeTrack(uint stripCount, float stripWidth, float stripLength)
 {
     World::Entity ent;
@@ -2981,67 +3383,12 @@ static World::Entity MakeTrack(uint stripCount, float stripWidth, float stripLen
     tr.scale = float3(1.0f, 1.0f, 1.0f);
     tr.version = 0;
 
-    Components::Handle<Components::Shader> shader;
-    {
-        World::Entity shaderEnt;
-        shaderEnt.Make(Components::Shader::mask);
-        auto& sh = shaderEnt.Get<Components::Shader>();
-        sh.id = assetLibrary.Add("src\\Shaders\\mesh.hlsl|DefaultG", "src\\Shaders\\mesh.hlsl|DefaultG");
-        strcpy_s(sh.path, ECS_SHADER_PATH, "src\\Shaders\\mesh.hlsl|DefaultG");
-        shader = Components::Handle<Components::Shader>{ shaderEnt };
-    }
-
-    // linear colours
-    Components::Handle<Components::Material> road = MakeTrackMaterial("Track Road", shader, float3(0.665f, 0.665f, 0.665f), 0.959f, 0.0f);
-    Components::Handle<Components::Material> border = MakeTrackMaterial("Track Border", shader, float3(0.90f, 0.90f, 0.88f), 0.15f, 0.0f);
-    Components::Handle<Components::Material> rope = MakeTrackMaterial("Track Rope", shader, float3(0.106f, 0.085f, 0.0445f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> curbRed = MakeTrackMaterial("Track Curb Red", shader, float3(0.85f, 0.08f, 0.06f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> curbWhite = MakeTrackMaterial("Track Curb White", shader, float3(0.92f, 0.92f, 0.92f), 0.9f, 0.0f);
-    Components::Handle<Components::Material> disc = MakeTrackMaterial("Track Disc", shader, float3(1.0f, 0.36f, 0.02f), 0.548f, 0.0f);
-    Components::Handle<Components::Material> tape = MakeTrackMaterial("Track Tape", shader, float3(0.134f, 0.134f, 0.134f), 0.568f, 0.6f);
-
-    // the carpet: the add-on's texture (Tools/TrackBuilder, when in the import path) darkened by the base
-    // colour, rough fibres and a dark blue fuzz. Without the texture, its average colour instead.
-    {
-        auto& m = road.Get();
-        Components::Handle<Components::Texture> albedo = TrackTexture("RC_Road_Albedo.png");
-        Components::Handle<Components::Texture> normal = TrackTexture("RC_Road_Normal.png");
-        if (albedo.IsValid())
-            m.baseColorTexture = albedo;
-        else
-            m.baseColor = m.baseColor * float3(0.075f, 0.094f, 0.131f);
-        if (normal.IsValid())
-            m.normalTexture = normal;
-        m.baseDiffuseRoughness = 1.0f;
-        m.fuzzWeight = 0.88f;
-        m.fuzzColor = float3(0.0f, 0.0342f, 0.0961f);
-        m.fuzzRoughness = 0.368f;
-    }
-    {
-        auto& m = disc.Get();
-        m.baseDiffuseRoughness = 1.0f;
-        m.subsurfaceWeight = 0.112f;
-        m.subsurfaceColor = float3(1.0f, 0.743f, 0.498f);
-    }
-    {
-        auto& m = tape.Get();
-        m.specularColor = float3(0.115f, 0.115f, 0.115f);
-        m.fuzzColor = float3(0.197f, 0.197f, 0.197f);
-        m.fuzzRoughness = 0.656f;
-    }
-
     auto& t = ent.Get<Components::Track>();
     t = Components::Track{};
     t.stripCount = stripCount;
     t.stripWidth = stripWidth;
     t.stripLength = stripLength;
-    t.roadMaterial = road;
-    t.borderMaterial = border;
-    t.ropeMaterial = rope;
-    t.curbRedMaterial = curbRed;
-    t.curbWhiteMaterial = curbWhite;
-    t.discMaterial = disc;
-    t.tapeMaterial = tape;
+    MakeTrackMaterials(ent);
     return ent;
 }
 
@@ -3199,13 +3546,13 @@ struct TrackLayoutMarks
 };
 
 // A wall as the 2D view and the game editor's icons show it: a batten is a plain white bar, a rope a brown cord
-// with its strands, a hidden wall a thin dashed line.
+// with its strands, a hose a wide grey-green band, a hidden wall a thin dashed line.
 static void TrackDrawWall(ImDrawList* dl, const std::vector<ImVec2>& pts, bool closed, uint type, float width)
 {
     bool rope = type == TrackGen::borderRope;
     if (type != TrackGen::borderNone)
-        dl->AddPolyline(pts.data(), (int)pts.size(), rope ? IM_COL32(130, 75, 35, 255) : IM_COL32(235, 235, 225, 255), closed ? ImDrawFlags_Closed : 0, width);
-    if (type == TrackGen::borderBatten)
+        dl->AddPolyline(pts.data(), (int)pts.size(), rope ? IM_COL32(130, 75, 35, 255) : type == TrackGen::borderHose ? IM_COL32(135, 130, 95, 255) : IM_COL32(235, 235, 225, 255), closed ? ImDrawFlags_Closed : 0, width);
+    if (type == TrackGen::borderBatten || type == TrackGen::borderHose)
         return;
     float step = rope ? std::max(width, 4.0f) : 10.0f, along = 0.5f * step;    // to the next strand or dash
     size_t segments = closed ? pts.size() : pts.size() - 1;
@@ -3264,7 +3611,7 @@ static void TrackDrawLayout(ImDrawList* dl, const TrackView& v, const Components
     for (uint i = 0; i < segs; i++)
         dl->AddLine(v.ToScreen(b->pts[i]), v.ToScreen(b->pts[(i + 1) % n]), IM_COL32(255, 255, 255, 70));
 
-    float wallPx = std::max(Clamp(v.scale * 0.2f, 1.0f, 5.0f), t.borderWidth * v.scale);    // wide enough to tell the types apart
+    float wallPx = std::max(Clamp(v.scale * 0.2f, 1.0f, 5.0f), TrackGen::BorderWidth(t) * v.scale);    // wide enough to tell the types apart
     std::vector<ImVec2> sp;
     for (uint k = 0; k < (uint)b->walls.size(); k++)
     {
@@ -4050,7 +4397,7 @@ void RCBuggy::TrackEditorWindow::DrawPanel(World::Entity trackEnt, Components::T
     case TrackCanvas::Mode::walls:
         if (t.wallMode != TrackGen::wallCells)
             ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "Only shared cell walls can have their own type.");
-        ImGui::TextWrapped("LMB on a wall changes its type: batten, rope, hidden (dashed).");
+        ImGui::TextWrapped("LMB on a wall changes its type: batten, rope, hidden (dashed), fire hose.");
         ImGui::TextDisabled("%u / %u with their own type", t.wallMarkCount, TRACK_MAX_WALL_MARKS);
         ImGui::BeginDisabled(t.wallMarkCount == 0);
         if (ImGui::Button("Reset all walls"))
@@ -4514,7 +4861,7 @@ void TrackCanvas::Draw(Components::Track& t)
     case Mode::walls:
         if (hoverWall >= 0)
         {
-            static const char* names[borderTypeCount] = { "Batten", "Rope", "Hidden" };
+            static const char* names[borderTypeCount] = { "Batten", "Rope", "Hidden", "Fire hose" };
             uint type = b->wallTypes[hoverWall];
             ImGui::SetTooltip("%s", names[type]);
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))

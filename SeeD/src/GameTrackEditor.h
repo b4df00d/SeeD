@@ -110,7 +110,7 @@ private:
         {
         case Mode::draw: return "Click to add points; click the first one, Enter or right-click to close the loop. Backspace removes the last.";
         case Mode::jumps: return "Click the road to add a jump, drag it along the road, right-click deletes it.";
-        case Mode::walls: return t.wallMode == TrackGen::wallCells ? "Click a wall to change its type: batten, rope, hidden (dashed)."
+        case Mode::walls: return t.wallMode == TrackGen::wallCells ? "Click a wall to change its type: batten, rope, hidden (dashed), fire hose."
                                                                     : "Only shared cell walls can have their own type.";
         case Mode::ruler: return "Drag to measure; the ends snap to points. Right-click clears.";
         default: return "Drag a point to move it, drag the line to add one, right-click deletes. Shift+wheel on a point: road width.";
@@ -121,7 +121,7 @@ private:
     enum class Icon
     {
         Edit, Draw, Jumps, Walls, Ruler, NewDrawing, Centre, Undo, Save, Load,
-        Batten, Rope, Hidden,     // in the order of TrackGen::BorderType
+        Batten, Rope, Hidden, Hose,     // in the order of TrackGen::BorderType
         None, Stripes, Discs,
         Carpet, AstroTurf, Clay, Dirt, Dusty,
         Tabletop, Kicker, Double, Bump, Whoops, Steps, Delete,
@@ -255,6 +255,7 @@ private:
         case Icon::Batten:
         case Icon::Rope:
         case Icon::Hidden:
+        case Icon::Hose:
             // a piece of wall, as the canvas draws it
             TrackDrawWall(dl, { P(-1.25f, 0.0f), P(1.25f, 0.0f) }, false, (uint)icon - (uint)Icon::Batten, r * 0.7f);
             break;
@@ -365,7 +366,7 @@ private:
         mode("edit", Icon::Edit, Mode::edit, "Edit: move, add and delete points");
         mode("draw", Icon::Draw, Mode::draw, "Draw: click the track point by point");
         mode("jumps", Icon::Jumps, Mode::jumps, "Jumps: add, move and shape them");
-        mode("walls", Icon::Walls, Mode::walls, "Walls: click one to make it a batten, a rope or hidden");
+        mode("walls", Icon::Walls, Mode::walls, "Walls: click one to make it a batten, a rope, hidden or a fire hose");
         mode("ruler", Icon::Ruler, Mode::ruler, "Ruler: measure a distance");
         ImGui::Dummy(ImVec2(0.0f, 10.0f));
         if (Button("new", Icon::NewDrawing, "New drawing: clear the points and draw again (Undo brings them back)"))
@@ -440,10 +441,12 @@ private:
 
         Slider("Road width", &t.trackWidth, 0.5f, 5.0f, "%.2f m", "Width of the road. Shift+wheel on a point narrows or widens it there.");
 
-        static const char* borders[] = { "Battens along the road edges", "Ropes along the road edges", "Hidden: no border" };
-        static const Icon borderIcons[] = { Icon::Batten, Icon::Rope, Icon::Hidden };
-        uint border = Choice("Borders", std::min(t.borderType, 2u), borderIcons, borders, 3);
+        static const char* borders[] = { "Battens along the road edges", "Ropes along the road edges", "Hidden: no border", "Fire hoses along the road edges" };
+        static const Icon borderIcons[] = { Icon::Batten, Icon::Rope, Icon::Hidden, Icon::Hose };
+        uint border = Choice("Borders", std::min(t.borderType, TrackGen::borderTypeCount - 1u), borderIcons, borders, 4);
         t.borderType = border;
+        if (t.borderType == TrackGen::borderRope)
+            Slider("Rope radius", &t.ropeRadius, 0.01f, 0.08f, "%.3f m", "How thick the ropes are.");
 
         if (t.wallMode == TrackGen::wallCells)
             Slider("Wall distance", &t.wallDistance, 0.0f, 3.0f, "%.2f m", "Most free space between the road edge and a wall.");

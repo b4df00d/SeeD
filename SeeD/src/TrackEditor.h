@@ -34,6 +34,10 @@ namespace Components
             ImGui::SameLine();
             if (ImGui::Button("Rebuild"))
                 world.GetSystem<::RCBuggy::TrackBuilder>().RequestRebuild(ent);
+            ImGui::SameLine();
+            if (ImGui::Button("Club materials"))
+                MakeTrackMaterials(ent);
+            ImGui::SetItemTooltip("Give this track the look of a new one: black carpet, grey felt jumps, grey tape. Replaces the settings of all its materials.");
             if (auto* rec = world.GetSystem<::RCBuggy::TrackBuilder>().Find(ent); rec && rec->build)
                 ImGui::TextDisabled("%s", rec->build->message.c_str());
             TrackFile::DrawButtons(ent, false);
