@@ -2863,7 +2863,7 @@ namespace RCBuggy
             for (EntityBase base : gyms)
             {
                 World::Entity owner = base;
-                if (owner.Get<Components::Gym>().materialStyle != owner.Get<Components::Gym>().style)
+                if (NeedsGymMaterials(owner.Get<Components::Gym>()))
                     MakeGymMaterials(owner);
                 Components::Gym& g = owner.Get<Components::Gym>();
                 g.gymId = UniqueId(g.gymId, ids);

@@ -3453,7 +3453,7 @@ public:
                     ImGui::SetItemTooltip("RC track generator: choose the carpet strips, then draw the centerline on them in the Track Editor;\nwalls, curbs, jumps, colliders and lap timer gate are generated around it (Track.h).");
                     if (ImGui::BeginMenu("Gym"))
                     {
-                        const char* styles[TrackGen::gymStyleCount] = { "School hall", "Timber hall", "Modern arena" };
+                        const char* styles[TrackGen::gymStyleCount] = { "School hall", "Timber hall", "Modern arena", "Club hall" };
                         for (uint style = 0; style < TrackGen::gymStyleCount; style++)
                             if (ImGui::MenuItem(styles[style]))
                             {

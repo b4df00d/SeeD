@@ -124,7 +124,7 @@ private:
         Batten, Rope, None, Stripes, Discs,
         Carpet, AstroTurf, Clay, Dirt, Dusty,
         Tabletop, Kicker, Double, Bump, Whoops, Steps, Delete,
-        SchoolHall, TimberHall, Arena
+        SchoolHall, TimberHall, Arena, ClubHall
     };
     static constexpr float pi = 3.14159265f;
 
@@ -349,6 +349,16 @@ private:
             for (int i = 0; i < 3; i++)
                 dl->AddRectFilled(P(-0.1f + i * 0.43f, 0.55f - i * 0.35f), P(0.33f + i * 0.43f, 0.9f), col);
             break;
+        case Icon::ClubHall:
+        {
+            // a low gable over climbing holds
+            const ImVec2 outline[] = { P(-1.2f, 0.9f), P(-1.2f, -0.5f), P(0.0f, -0.95f), P(1.2f, -0.5f), P(1.2f, 0.9f) };
+            dl->AddPolyline(outline, 5, col, ImDrawFlags_Closed, 2.0f);
+            static const float holds[6][2] = { { -0.7f, 0.5f }, { -0.3f, 0.05f }, { -0.65f, -0.3f }, { 0.25f, 0.55f }, { 0.35f, -0.25f }, { 0.8f, 0.15f } };
+            for (auto& h : holds)
+                dl->AddCircleFilled(P(h[0], h[1]), r * 0.16f, col, 8);
+            break;
+        }
         }
     }
 
@@ -478,8 +488,9 @@ private:
         if (!gym.IsValid())
             return;
         static const char* halls[] = { "School hall: painted blocks, sports floor", "Timber hall: brick walls under wooden arches",
-                                       "Modern arena: wood slats, blue floor and a stand" };
-        static const Icon hallIcons[] = { Icon::SchoolHall, Icon::TimberHall, Icon::Arena };
+                                       "Modern arena: wood slats, blue floor and a stand",
+                                       "Club hall: blue steel frames, tall windows and a climbing wall" };
+        static const Icon hallIcons[] = { Icon::SchoolHall, Icon::TimberHall, Icon::Arena, Icon::ClubHall };
         const uint style = gym.Get<Components::Gym>().style;
         const uint picked = Choice("Gym", style, hallIcons, halls, TrackGen::gymStyleCount);
         if (picked != style)
