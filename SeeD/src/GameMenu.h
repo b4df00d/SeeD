@@ -1,5 +1,150 @@
 #pragma once
 
+namespace RCBuggy
+{
+// The game's icons, drawn with ImDrawList (no icon font) in a GameStyle::Icon: they scale with its r.
+enum class GameIcon { MainMenu, Exit, Cars, Options, Street, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
+
+static void DrawGameIcon(GameIcon icon, const GameStyle::Icon& b)
+{
+    const float pi = 3.14159265f;
+    ImDrawList* dl = b.dl;
+    ImU32 col = b.col;
+    ImVec2 c = b.c;
+    float r = b.r;
+    float t = r * 0.22f;     // stroke
+    switch (icon)
+    {
+    case GameIcon::MainMenu:
+    {
+        // three bars
+        for (int i = -1; i <= 1; i++)
+            dl->AddLine(ImVec2(c.x - r * 1.1f, c.y + i * r * 0.75f), ImVec2(c.x + r * 1.1f, c.y + i * r * 0.75f), col, t + 1.0f);
+        break;
+    }
+    case GameIcon::Exit:
+    {
+        // power symbol: a ring open at the top, and a bar through the gap
+        const float gap = 0.75f;    // rad either side of straight up
+        const float up = -pi * 0.5f;
+        dl->PathArcTo(c, r, up + gap, up + 2.0f * pi - gap, 24);
+        dl->PathStroke(col, ImDrawFlags_None, t);
+        dl->AddLine(ImVec2(c.x, c.y - r * 1.25f), ImVec2(c.x, c.y - r * 0.15f), col, t);
+        break;
+    }
+    case GameIcon::Cars:
+    {
+        // side view: body, cabin, two wheels
+        const float bodyTop = c.y - r * 0.2f, bodyBottom = c.y + r * 0.45f;
+        dl->AddRectFilled(ImVec2(c.x - r * 1.2f, bodyTop), ImVec2(c.x + r * 1.2f, bodyBottom), col, 3.0f);
+        dl->AddQuadFilled(ImVec2(c.x - r * 0.55f, bodyTop), ImVec2(c.x - r * 0.3f, c.y - r * 0.75f),
+            ImVec2(c.x + r * 0.45f, c.y - r * 0.75f), ImVec2(c.x + r * 0.75f, bodyTop), col);
+        ImU32 bgOpaque = IM_COL32(40, 40, 40, 255);
+        for (float side : { -0.65f, 0.65f })
+        {
+            ImVec2 w(c.x + side * r, bodyBottom);
+            dl->AddCircleFilled(w, r * 0.38f, bgOpaque, 16);
+            dl->AddCircle(w, r * 0.38f, col, 16, t);
+        }
+        break;
+    }
+    case GameIcon::CarSetup:
+    {
+        // three sliders: a line each, with its knob at a different place
+        const float knobs[3] = { 0.35f, -0.45f, 0.1f };
+        for (int i = 0; i < 3; i++)
+        {
+            float y = c.y + (i - 1) * r * 0.8f;
+            dl->AddLine(ImVec2(c.x - r * 1.1f, y), ImVec2(c.x + r * 1.1f, y), col, t * 0.7f);
+            dl->AddCircleFilled(ImVec2(c.x + knobs[i] * r * 1.1f, y), r * 0.26f, col, 12);
+        }
+        break;
+    }
+    case GameIcon::Street:
+    {
+        // a small house, and the track around it: a road with its dashed centre line
+        const ImU32 dark = IM_COL32(40, 40, 40, 255);
+        const float h = r * 0.62f, road = r * 1.25f;
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - h * 1.1f), ImVec2(c.x + h * 1.2f, c.y), ImVec2(c.x - h * 1.2f, c.y), col);
+        dl->AddRectFilled(ImVec2(c.x - h * 0.8f, c.y), ImVec2(c.x + h * 0.8f, c.y + h * 0.9f), col);
+        dl->AddRectFilled(ImVec2(c.x - h * 0.25f, c.y + h * 0.3f), ImVec2(c.x + h * 0.25f, c.y + h * 0.9f), dark);
+        dl->AddCircle(c, road, col, 40, 6.0f);
+        const int dashes = 10;
+        for (int i = 0; i < dashes; i++)
+        {
+            float a = i * 2.0f * pi / dashes;
+            dl->PathArcTo(c, road, a, a + pi / dashes, 6);
+            dl->PathStroke(dark, ImDrawFlags_None, 1.5f);
+        }
+        break;
+    }
+    case GameIcon::Options:
+    {
+        // cog: eight teeth around a ring
+        for (int i = 0; i < 8; i++)
+        {
+            float a = i * pi / 4.0f;
+            ImVec2 d(cosf(a), sinf(a));
+            dl->AddLine(ImVec2(c.x + d.x * r * 0.7f, c.y + d.y * r * 0.7f), ImVec2(c.x + d.x * r * 1.2f, c.y + d.y * r * 1.2f), col, 5.0f);
+        }
+        dl->AddCircle(c, r * 0.8f, col, 24, t + 1.0f);
+        dl->AddCircleFilled(c, r * 0.28f, col, 16);
+        break;
+    }
+    case GameIcon::TrackSetup:
+    {
+        // chequered flag on a pole
+        const float poleX = c.x - r * 0.95f, top = c.y - r * 1.15f, bottom = c.y + r * 1.25f;
+        dl->AddLine(ImVec2(poleX, top), ImVec2(poleX, bottom), col, t);
+        const int cols = 4, rows = 3;
+        const float w = r * 1.9f, h = r * 1.35f;
+        const float cw = w / cols, ch = h / rows;
+        const float x0 = poleX + t * 0.5f;
+        dl->AddRect(ImVec2(x0, top), ImVec2(x0 + w, top + h), col, 0.0f, 0, 1.5f);
+        for (int y = 0; y < rows; y++)
+            for (int x = 0; x < cols; x++)
+                if ((x + y) % 2 == 0)
+                    dl->AddRectFilled(ImVec2(x0 + x * cw, top + y * ch), ImVec2(x0 + (x + 1) * cw, top + (y + 1) * ch), col);
+        break;
+    }
+    case GameIcon::ChaseView:
+    {
+        // a movie camera: body, lens cone on the right, two reels on top
+        const float bw = r * 1.3f, bh = r * 0.95f;
+        ImVec2 b0(c.x - r * 1.05f, c.y - bh * 0.25f);
+        dl->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh), col, 3.0f);
+        float lx = b0.x + bw + 1.0f, ly = b0.y + bh * 0.5f;
+        dl->AddTriangleFilled(ImVec2(lx, ly), ImVec2(lx + r * 0.75f, ly - bh * 0.45f), ImVec2(lx + r * 0.75f, ly + bh * 0.45f), col);
+        dl->AddCircle(ImVec2(b0.x + bw * 0.27f, b0.y - r * 0.38f), r * 0.33f, col, 16, t * 0.8f);
+        dl->AddCircle(ImVec2(b0.x + bw * 0.73f, b0.y - r * 0.38f), r * 0.33f, col, 16, t * 0.8f);
+        break;
+    }
+    case GameIcon::DriverView:
+    {
+        // an eye: two arcs meeting at the corners, and the iris
+        const float w = r * 1.25f, h = r * 0.75f;
+        // circle through the two corners (+-w, 0) and the lid's peak (0, -+h)
+        const float R = (w * w + h * h) / (2.0f * h), half = asinf(w / R);
+        dl->PathArcTo(ImVec2(c.x, c.y + (R - h)), R, -pi * 0.5f - half, -pi * 0.5f + half, 24);
+        dl->PathStroke(col, ImDrawFlags_None, t);
+        dl->PathArcTo(ImVec2(c.x, c.y - (R - h)), R, pi * 0.5f - half, pi * 0.5f + half, 24);
+        dl->PathStroke(col, ImDrawFlags_None, t);
+        dl->AddCircleFilled(c, h * 0.62f, col, 20);
+        break;
+    }
+    case GameIcon::OnboardView:
+    {
+        // a steering wheel: the rim, the hub and three spokes
+        dl->AddCircle(c, r * 1.1f, col, 32, t + 1.0f);
+        dl->AddCircleFilled(c, r * 0.3f, col, 16);
+        for (float a : { pi, 0.0f, pi * 0.5f })
+            dl->AddLine(c, ImVec2(c.x + cosf(a) * r * 1.1f, c.y + sinf(a) * r * 1.1f), col, t);
+        break;
+    }
+    }
+}
+}
+
 // In-game window (a GameWindow, UI.h), opened from the game menu: the player's options (GameOptions.h),
 // saved as soon as one is changed. Open or not, it applies them every frame.
 namespace RCBuggy
@@ -23,47 +168,86 @@ public:
         }
         bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
-        ImGui::TextColored(GameStyle::dim, "Chase camera zoom");
-        DistanceFov("Car near", &gameOptions.chaseDistanceNear, &gameOptions.chaseFovNear,
-                    "Field of view when the car is at this distance from the camera, or closer.");
-        DistanceFov("Car far", &gameOptions.chaseDistanceFar, &gameOptions.chaseFovFar,
-                    "Field of view when the car is at this distance from the camera, or further: lower zooms in.");
-
-        ImGui::TextColored(GameStyle::dim, "Driver view");
-        Slider("Lead", &gameOptions.chaseLeadTime, 0.0f, 1.0f, "%.2f s", "How far ahead of the car the camera aims, in seconds of its speed. 0 aims at the car.");
-        Slider("Lead zoom", &gameOptions.chaseLeadZoom, 0.0f, 2.0f, "%.2f", "How much the view widens with the lead: 0 not at all, 1 keeps the car as far from the edge of the screen as without it.");
-        Slider("Lead smoothing", &gameOptions.chaseLeadSmooth, 0.0f, 1.0f, "%.2f s", "How long the car's speed is averaged before it moves the lead and the zoom: higher is calmer, lower reacts faster.");
+        ImGui::TextColored(GameStyle::dim, "Chase camera");
+        GameOptions::ChaseSet& n = gameOptions.chaseNear;
+        GameOptions::ChaseSet& f = gameOptions.chaseFar;
+        Distances(&n.distance, &f.distance);
+        NearFar("Field of view", &n.fov, &f.fov, 5.0f, 120.0f, "%.0f deg", "Lower zooms in.", ImGuiSliderFlags_Logarithmic);
+        NearFar("Lead", &n.leadTime, &f.leadTime, 0.0f, 1.0f, "%.2f s", "Driver view: how far ahead of the car the camera aims, in seconds of its speed. 0 aims at the car.");
+        NearFar("Lead zoom", &n.leadZoom, &f.leadZoom, 0.0f, 0.5f, "%.2f", "Driver view: how much the view widens with the lead: 0 not at all, 1 keeps the car as far from the edge of the screen as without it.");
+        NearFar("Lead smoothing", &n.leadSmooth, &f.leadSmooth, 0.0f, 1.0f, "%.2f s", "Driver view: how long the car's speed is averaged before it moves the lead and the zoom: higher is calmer, lower reacts faster.");
 
         ImGui::TextColored(GameStyle::dim, "Keyboard");
-        Slider("Throttle ramp", &gameOptions.keyThrottleRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full throttle, and to let it go. 0 is instant.");
-        Slider("Steering ramp", &gameOptions.keySteeringRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full lock, and to come back to centre. 0 is instant.");
+        if (ImGui::Checkbox("Drive with the arrow keys", &gameOptions.keyboardDrive))
+            gameOptions.Save();
+        ImGui::SetItemTooltip("Off: only the controller drives the car. R still resets it.");
+        if (gameOptions.keyboardDrive)
+        {
+            Slider("Throttle ramp", &gameOptions.keyThrottleRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full throttle, and to let it go. 0 is instant.");
+            Slider("Steering ramp", &gameOptions.keySteeringRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full lock, and to come back to centre. 0 is instant.");
+        }
 
         GameStyle::PopFont(font);
         ImGui::End();
     }
 
 private:
-    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = 260.0f)
+    static constexpr float columnWidth = 230.0f;    // the near column, then the far one
+    static constexpr float columnGap = 14.0f;
+    static constexpr float iconWidth = 104.0f;
+    static constexpr float iconHeight = 40.0f;
+
+    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = columnWidth * 2.0f + columnGap, ImGuiSliderFlags flags = 0)
     {
         ImGui::SetNextItemWidth(width);
-        ImGui::SliderFloat(label, value, min, max, format);
+        ImGui::SliderFloat(label, value, min, max, format, flags);
         ImGui::SetItemTooltip("%s", tooltip);
         if (ImGui::IsItemDeactivatedAfterEdit())
             gameOptions.Save();
     }
 
-    // One line: the distance, then the fov at that distance, then the label.
-    static void DistanceFov(const char* label, float* distance, float* fov, const char* tooltip)
+    // One line: the value when the car is near, the one when it is far, then the label.
+    static void NearFar(const char* label, float* nearValue, float* farValue, float min, float max, const char* format, const char* tooltip, ImGuiSliderFlags flags = 0)
     {
-        float width = (260.0f - ImGui::GetStyle().ItemInnerSpacing.x) * 0.5f;
         ImGui::PushID(label);
-        Slider("##distance", distance, 0.0f, 50.0f, "%.1f m", tooltip, width);
-        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-        Slider("##fov", fov, 10.0f, 120.0f, "%.0f deg", tooltip, width);
+        Slider("##near", nearValue, min, max, format, tooltip, columnWidth, flags);
+        ImGui::SameLine(0.0f, columnGap);
+        Slider("##far", farValue, min, max, format, tooltip, columnWidth, flags);
         ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
         ImGui::TextUnformatted(label);
         ImGui::PopID();
     }
+
+    // The head of the two columns: an icon of the car near or far from the camera, and that distance.
+    static void Distances(float* nearDistance, float* farDistance)
+    {
+        Distance("##distance near", nearDistance, 46.0f, 14.0f, "The left column applies when the car is at this distance from the camera, or closer. Between the two distances the columns blend.");
+        ImGui::SameLine(0.0f, columnGap);
+        Distance("##distance far", farDistance, 92.0f, 7.0f, "The right column applies when the car is at this distance from the camera, or further. Between the two distances the columns blend.");
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+        CentreOnIcon();
+        ImGui::TextUnformatted("Distance");
+    }
+
+    static void Distance(const char* id, float* distance, float carX, float carRadius, const char* tooltip)
+    {
+        const float cameraX = 12.0f, cameraRadius = 10.0f;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImU32 col = ImGui::GetColorU32(GameStyle::text);
+        float y = p.y + iconHeight * 0.5f;
+        DrawGameIcon(GameIcon::ChaseView, { false, dl, ImVec2(p.x + cameraX, y), cameraRadius, col });
+        DrawGameIcon(GameIcon::Cars, { false, dl, ImVec2(p.x + carX, y), carRadius, col });
+        for (float x = cameraX + cameraRadius * 1.6f; x < carX - carRadius * 1.5f; x += 8.0f)
+            dl->AddCircleFilled(ImVec2(p.x + x, y), 1.5f, ImGui::GetColorU32(GameStyle::dim), 8);
+
+        ImGui::Dummy(ImVec2(iconWidth, iconHeight));
+        ImGui::SameLine(0.0f, 0.0f);
+        CentreOnIcon();
+        Slider(id, distance, 0.0f, 50.0f, "%.1f m", tooltip, columnWidth - iconWidth);
+    }
+
+    static void CentreOnIcon() { ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (iconHeight - ImGui::GetFrameHeight()) * 0.5f); }
 };
 GameOptionsWindow gameOptionsWindow;
 
@@ -84,7 +268,6 @@ void OpenCricketHollow();       // CricketHollow.h
 //               -> onboard (on the car's camera mount) -> follow
 // Only one of the car setup and track editor windows is open at a time: each button closes the other. Cars and Options
 // share their spot under the menu the same way.
-// The icons are drawn with ImDrawList (no icon font), so they scale with the button size.
 class GameMenu : public GameWindow
 {
 public:
@@ -105,13 +288,13 @@ public:
 
         MainMenuButton();
         ImGui::SameLine();
-        if (IconButton("cars", Icon::Cars, "Cars"))
+        if (IconButton("cars", GameIcon::Cars, "Cars"))
         {
             gameOptionsWindow.isOpen = false;
             carPicker.Toggle();
         }
         ImGui::SameLine();
-        if (IconButton("track", Icon::TrackSetup, "Track editor"))
+        if (IconButton("track", GameIcon::TrackSetup, "Track editor"))
         {
             if (gameTrackEditor.isOpen)
                 gameTrackEditor.Close();
@@ -134,7 +317,7 @@ private:
 
     void MainMenuButton()
     {
-        bool clicked = IconButton("mainMenu", Icon::MainMenu, "Main menu");
+        bool clicked = IconButton("mainMenu", GameIcon::MainMenu, "Main menu");
         if (ImGui::IsItemActivated())
             mainMenuPressedOpen = mainMenuOpen;
         if (clicked && !mainMenuPressedOpen)
@@ -157,24 +340,24 @@ private:
 
     void MainMenuEntries()
     {
-        if (MenuEntry(Icon::Options, "Options", "Camera zoom, driver view and keyboard"))
+        if (MenuEntry(GameIcon::Options, "Options", "Chase camera and keyboard"))
         {
             if (carPicker.isOpen)
                 carPicker.Toggle();
             gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
         }
 #ifndef SEED_DEPLOY
-        if (MenuEntry(Icon::Street, "Street level", "Cricket Hollow: race in the neighbourhood"))
+        if (MenuEntry(GameIcon::Street, "Street level", "Cricket Hollow: race in the neighbourhood"))
             OpenCricketHollow();
 #endif
         // the two setup windows share the middle of the screen: opening one closes the other
-        if (MenuEntry(Icon::CarSetup, "Car setup", "Open the editor on the car's setup"))
+        if (MenuEntry(GameIcon::CarSetup, "Car setup", "Open the editor on the car's setup"))
         {
             gameTrackEditor.Close();
             editorState.show = true;
             rcSetupWindow.Open();
         }
-        if (MenuEntry(Icon::Exit, "Exit", "Quit the game"))
+        if (MenuEntry(GameIcon::Exit, "Exit", "Quit the game"))
             engine->Quit();
     }
 
@@ -189,7 +372,7 @@ private:
             return;
         bool has = cam.Has<Components::FollowCamera>();
         Mode mode = has ? cam.Get<Components::FollowCamera>().mode : Mode::count;
-        Icon icon = mode == Mode::targetOnly ? Icon::DriverView : mode == Mode::onboard ? Icon::OnboardView : Icon::ChaseView;
+        GameIcon icon = mode == Mode::targetOnly ? GameIcon::DriverView : mode == Mode::onboard ? GameIcon::OnboardView : GameIcon::ChaseView;
         const char* tooltip = mode == Mode::targetOnly ? "Camera: driver view (click: on board)"
                             : mode == Mode::onboard ? "Camera: on board, WASD and left drag move it on the car (click: chase)"
                             : "Camera: chase (click: driver view)";
@@ -202,164 +385,23 @@ private:
         }
     }
 
-    enum class Icon { MainMenu, Exit, Cars, Options, Street, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
-    static constexpr float pi = 3.14159265f;
-
-    static bool IconButton(const char* id, Icon icon, const char* tooltip)
+    static bool IconButton(const char* id, GameIcon icon, const char* tooltip)
     {
         GameStyle::Icon b = GameStyle::IconButton(id, tooltip);
-        DrawIcon(icon, b);
+        DrawGameIcon(icon, b);
         return b.clicked;
     }
 
     // An icon with its label on the right, one per line. Closes the popup it is in when clicked.
-    static bool MenuEntry(Icon icon, const char* label, const char* tooltip)
+    static bool MenuEntry(GameIcon icon, const char* label, const char* tooltip)
     {
         const float size = 46.0f, labelWidth = 150.0f;
         GameStyle::Icon b = GameStyle::IconButton(label, tooltip, false, size, labelWidth);
-        DrawIcon(icon, b);
+        DrawGameIcon(icon, b);
         b.dl->AddText(ImVec2(b.c.x + size * 0.5f + 8.0f, b.c.y - ImGui::GetTextLineHeight() * 0.5f), b.col, label);
         if (b.clicked)
             ImGui::CloseCurrentPopup();
         return b.clicked;
-    }
-
-    static void DrawIcon(Icon icon, const GameStyle::Icon& b)
-    {
-        ImDrawList* dl = b.dl;
-        ImU32 col = b.col;
-        ImVec2 c = b.c;
-        float r = b.r;
-        float t = 3.0f;     // stroke
-        switch (icon)
-        {
-        case Icon::MainMenu:
-        {
-            // three bars
-            for (int i = -1; i <= 1; i++)
-                dl->AddLine(ImVec2(c.x - r * 1.1f, c.y + i * r * 0.75f), ImVec2(c.x + r * 1.1f, c.y + i * r * 0.75f), col, t + 1.0f);
-            break;
-        }
-        case Icon::Exit:
-        {
-            // power symbol: a ring open at the top, and a bar through the gap
-            const float gap = 0.75f;    // rad either side of straight up
-            const float up = -pi * 0.5f;
-            dl->PathArcTo(c, r, up + gap, up + 2.0f * pi - gap, 24);
-            dl->PathStroke(col, ImDrawFlags_None, t);
-            dl->AddLine(ImVec2(c.x, c.y - r * 1.25f), ImVec2(c.x, c.y - r * 0.15f), col, t);
-            break;
-        }
-        case Icon::Cars:
-        {
-            // side view: body, cabin, two wheels
-            const float bodyTop = c.y - r * 0.2f, bodyBottom = c.y + r * 0.45f;
-            dl->AddRectFilled(ImVec2(c.x - r * 1.2f, bodyTop), ImVec2(c.x + r * 1.2f, bodyBottom), col, 3.0f);
-            dl->AddQuadFilled(ImVec2(c.x - r * 0.55f, bodyTop), ImVec2(c.x - r * 0.3f, c.y - r * 0.75f),
-                ImVec2(c.x + r * 0.45f, c.y - r * 0.75f), ImVec2(c.x + r * 0.75f, bodyTop), col);
-            ImU32 bgOpaque = IM_COL32(40, 40, 40, 255);
-            for (float side : { -0.65f, 0.65f })
-            {
-                ImVec2 w(c.x + side * r, bodyBottom);
-                dl->AddCircleFilled(w, r * 0.38f, bgOpaque, 16);
-                dl->AddCircle(w, r * 0.38f, col, 16, t);
-            }
-            break;
-        }
-        case Icon::CarSetup:
-        {
-            // three sliders: a line each, with its knob at a different place
-            const float knobs[3] = { 0.35f, -0.45f, 0.1f };
-            for (int i = 0; i < 3; i++)
-            {
-                float y = c.y + (i - 1) * r * 0.8f;
-                dl->AddLine(ImVec2(c.x - r * 1.1f, y), ImVec2(c.x + r * 1.1f, y), col, t * 0.7f);
-                dl->AddCircleFilled(ImVec2(c.x + knobs[i] * r * 1.1f, y), r * 0.26f, col, 12);
-            }
-            break;
-        }
-        case Icon::Street:
-        {
-            // a small house, and the track around it: a road with its dashed centre line
-            const ImU32 dark = IM_COL32(40, 40, 40, 255);
-            const float h = r * 0.62f, road = r * 1.25f;
-            dl->AddTriangleFilled(ImVec2(c.x, c.y - h * 1.1f), ImVec2(c.x + h * 1.2f, c.y), ImVec2(c.x - h * 1.2f, c.y), col);
-            dl->AddRectFilled(ImVec2(c.x - h * 0.8f, c.y), ImVec2(c.x + h * 0.8f, c.y + h * 0.9f), col);
-            dl->AddRectFilled(ImVec2(c.x - h * 0.25f, c.y + h * 0.3f), ImVec2(c.x + h * 0.25f, c.y + h * 0.9f), dark);
-            dl->AddCircle(c, road, col, 40, 6.0f);
-            const int dashes = 10;
-            for (int i = 0; i < dashes; i++)
-            {
-                float a = i * 2.0f * pi / dashes;
-                dl->PathArcTo(c, road, a, a + pi / dashes, 6);
-                dl->PathStroke(dark, ImDrawFlags_None, 1.5f);
-            }
-            break;
-        }
-        case Icon::Options:
-        {
-            // cog: eight teeth around a ring
-            for (int i = 0; i < 8; i++)
-            {
-                float a = i * pi / 4.0f;
-                ImVec2 d(cosf(a), sinf(a));
-                dl->AddLine(ImVec2(c.x + d.x * r * 0.7f, c.y + d.y * r * 0.7f), ImVec2(c.x + d.x * r * 1.2f, c.y + d.y * r * 1.2f), col, 5.0f);
-            }
-            dl->AddCircle(c, r * 0.8f, col, 24, t + 1.0f);
-            dl->AddCircleFilled(c, r * 0.28f, col, 16);
-            break;
-        }
-        case Icon::TrackSetup:
-        {
-            // chequered flag on a pole
-            const float poleX = c.x - r * 0.95f, top = c.y - r * 1.15f, bottom = c.y + r * 1.25f;
-            dl->AddLine(ImVec2(poleX, top), ImVec2(poleX, bottom), col, t);
-            const int cols = 4, rows = 3;
-            const float w = r * 1.9f, h = r * 1.35f;
-            const float cw = w / cols, ch = h / rows;
-            const float x0 = poleX + t * 0.5f;
-            dl->AddRect(ImVec2(x0, top), ImVec2(x0 + w, top + h), col, 0.0f, 0, 1.5f);
-            for (int y = 0; y < rows; y++)
-                for (int x = 0; x < cols; x++)
-                    if ((x + y) % 2 == 0)
-                        dl->AddRectFilled(ImVec2(x0 + x * cw, top + y * ch), ImVec2(x0 + (x + 1) * cw, top + (y + 1) * ch), col);
-            break;
-        }
-        case Icon::ChaseView:
-        {
-            // a movie camera: body, lens cone on the right, two reels on top
-            const float bw = r * 1.3f, bh = r * 0.95f;
-            ImVec2 b0(c.x - r * 1.05f, c.y - bh * 0.25f);
-            dl->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh), col, 3.0f);
-            float lx = b0.x + bw + 1.0f, ly = b0.y + bh * 0.5f;
-            dl->AddTriangleFilled(ImVec2(lx, ly), ImVec2(lx + r * 0.75f, ly - bh * 0.45f), ImVec2(lx + r * 0.75f, ly + bh * 0.45f), col);
-            dl->AddCircle(ImVec2(b0.x + bw * 0.27f, b0.y - r * 0.38f), r * 0.33f, col, 16, t * 0.8f);
-            dl->AddCircle(ImVec2(b0.x + bw * 0.73f, b0.y - r * 0.38f), r * 0.33f, col, 16, t * 0.8f);
-            break;
-        }
-        case Icon::DriverView:
-        {
-            // an eye: two arcs meeting at the corners, and the iris
-            const float w = r * 1.25f, h = r * 0.75f;
-            // circle through the two corners (+-w, 0) and the lid's peak (0, -+h)
-            const float R = (w * w + h * h) / (2.0f * h), half = asinf(w / R);
-            dl->PathArcTo(ImVec2(c.x, c.y + (R - h)), R, -pi * 0.5f - half, -pi * 0.5f + half, 24);
-            dl->PathStroke(col, ImDrawFlags_None, t);
-            dl->PathArcTo(ImVec2(c.x, c.y - (R - h)), R, pi * 0.5f - half, pi * 0.5f + half, 24);
-            dl->PathStroke(col, ImDrawFlags_None, t);
-            dl->AddCircleFilled(c, h * 0.62f, col, 20);
-            break;
-        }
-        case Icon::OnboardView:
-        {
-            // a steering wheel: the rim, the hub and three spokes
-            dl->AddCircle(c, r * 1.1f, col, 32, t + 1.0f);
-            dl->AddCircleFilled(c, r * 0.3f, col, 16);
-            for (float a : { pi, 0.0f, pi * 0.5f })
-                dl->AddLine(c, ImVec2(c.x + cosf(a) * r * 1.1f, c.y + sinf(a) * r * 1.1f), col, t);
-            break;
-        }
-        }
     }
 };
 GameMenu gameMenu;

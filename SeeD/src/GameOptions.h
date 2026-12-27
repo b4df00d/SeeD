@@ -10,17 +10,20 @@ namespace RCBuggy
 class GameOptions
 {
 public:
-    // Chase camera zoom: FollowCamera::distanceMin / fovMin and distanceMax / fovMax of the
-    // player's camera, in metres and degrees.
-    float chaseDistanceNear = 0.0f;
-    float chaseFovNear = 90.0f;
-    float chaseDistanceFar = 15.0f;
-    float chaseFovFar = 30.0f;
-    // Driver view: FollowCamera::leadTime (seconds), leadZoom and leadSmoothTime (seconds).
-    float chaseLeadTime = 0.3f;
-    float chaseLeadZoom = 1.0f;
-    float chaseLeadSmooth = 0.15f;
+    // Chase camera: the near and far sets of the player's camera (FollowCamera), blended by the
+    // distance to the car. Metres, degrees and seconds.
+    struct ChaseSet
+    {
+        float distance;
+        float fov;
+        float leadTime = 0.3f;
+        float leadZoom = 0.5f;
+        float leadSmooth = 0.15f;
+    };
+    ChaseSet chaseNear = { 0.0f, 90.0f };
+    ChaseSet chaseFar = { 15.0f, 30.0f };
 
+    bool keyboardDrive = true;      // the arrow keys drive the car (RCBuggy::Driver)
     // Arrow keys: seconds for throttle / steering to ramp from 0 to full (RCBuggy::Driver). 0 is instant.
     float keyThrottleRamp = 0.25f;
     float keySteeringRamp = 0.15f;
@@ -35,17 +38,21 @@ public:
         float value;
         while (f >> key >> value)
         {
-            if (key == "chaseDistanceNear") chaseDistanceNear = value;
-            else if (key == "chaseFovNear") chaseFovNear = value;
-            else if (key == "chaseDistanceFar") chaseDistanceFar = value;
-            else if (key == "chaseFovFar") chaseFovFar = value;
-            else if (key == "chaseLeadTime") chaseLeadTime = value;
-            else if (key == "chaseLeadZoom") chaseLeadZoom = value;
-            else if (key == "chaseLeadSmooth") chaseLeadSmooth = value;
-            else if (key == "keyThrottleRamp") keyThrottleRamp = value;
-            else if (key == "keySteeringRamp") keySteeringRamp = value;
+            bool known = key == "keyboardDrive";
+            if (known)
+                keyboardDrive = value != 0.0f;
+            for (const Option& option : options)
+            {
+                // a key saved before the near and far sets were split sets both
+                if (key == option.key || key + "Near" == option.key || key + "Far" == option.key)
+                {
+                    *option.value = value;
+                    known = true;
+                }
+            }
 #ifdef _DEBUG
-            else IOs::Log("Game options: unknown key {} in {}", key.c_str(), path.c_str());
+            if (!known)
+                IOs::Log("Game options: unknown key {} in {}", key.c_str(), path.c_str());
 #endif
         }
     }
@@ -55,6 +62,7 @@ public:
         if (world.HasSystem<RCBuggy::Driver>())
         {
             RCBuggy::Driver& driver = world.GetSystem<RCBuggy::Driver>();
+            driver.keyboardDrive = keyboardDrive;
             driver.keyThrottleRampTime = keyThrottleRamp;
             driver.keySteeringRampTime = keySteeringRamp;
         }
@@ -62,13 +70,16 @@ public:
         if (!cam.IsValid() || !cam.Has<Components::FollowCamera>())
             return;
         Components::FollowCamera& follow = cam.Get<Components::FollowCamera>();
-        follow.distanceMin = chaseDistanceNear;
-        follow.fovMin = chaseFovNear;
-        follow.distanceMax = chaseDistanceFar;
-        follow.fovMax = chaseFovFar;
-        follow.leadTime = chaseLeadTime;
-        follow.leadZoom = chaseLeadZoom;
-        follow.leadSmoothTime = chaseLeadSmooth;
+        follow.distanceNear = chaseNear.distance;
+        follow.fovNear = chaseNear.fov;
+        follow.leadTimeNear = chaseNear.leadTime;
+        follow.leadZoomNear = chaseNear.leadZoom;
+        follow.leadSmoothTimeNear = chaseNear.leadSmooth;
+        follow.distanceFar = chaseFar.distance;
+        follow.fovFar = chaseFar.fov;
+        follow.leadTimeFar = chaseFar.leadTime;
+        follow.leadZoomFar = chaseFar.leadZoom;
+        follow.leadSmoothTimeFar = chaseFar.leadSmooth;
     }
 
     void Save()
@@ -79,18 +90,28 @@ public:
             IOs::Log("Game options: cannot write {}", filePath.c_str());
             return;
         }
-        f << "chaseDistanceNear " << chaseDistanceNear << "\n";
-        f << "chaseFovNear " << chaseFovNear << "\n";
-        f << "chaseDistanceFar " << chaseDistanceFar << "\n";
-        f << "chaseFovFar " << chaseFovFar << "\n";
-        f << "chaseLeadTime " << chaseLeadTime << "\n";
-        f << "chaseLeadZoom " << chaseLeadZoom << "\n";
-        f << "chaseLeadSmooth " << chaseLeadSmooth << "\n";
-        f << "keyThrottleRamp " << keyThrottleRamp << "\n";
-        f << "keySteeringRamp " << keySteeringRamp << "\n";
+        for (const Option& option : options)
+            f << option.key << " " << *option.value << "\n";
+        f << "keyboardDrive " << (keyboardDrive ? 1 : 0) << "\n";
     }
 
 private:
+    struct Option { const char* key; float* value; };
+    const Option options[12] =
+    {
+        { "chaseDistanceNear", &chaseNear.distance },
+        { "chaseFovNear", &chaseNear.fov },
+        { "chaseLeadTimeNear", &chaseNear.leadTime },
+        { "chaseLeadZoomNear", &chaseNear.leadZoom },
+        { "chaseLeadSmoothNear", &chaseNear.leadSmooth },
+        { "chaseDistanceFar", &chaseFar.distance },
+        { "chaseFovFar", &chaseFar.fov },
+        { "chaseLeadTimeFar", &chaseFar.leadTime },
+        { "chaseLeadZoomFar", &chaseFar.leadZoom },
+        { "chaseLeadSmoothFar", &chaseFar.leadSmooth },
+        { "keyThrottleRamp", &keyThrottleRamp },
+        { "keySteeringRamp", &keySteeringRamp },
+    };
     String filePath;
 };
 GameOptions gameOptions;

@@ -27,25 +27,29 @@ namespace Components
         float height = 2.5f;        // above it, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=1)
         float lookAtHeight = 1.25f; // where on the car the rig aims, above its origin, in chassis half lengths @drag(0.05, -2, 20) @enableIf(mode!=2)
         float smoothTime = 0.1f;   // seconds for the spring to close the gap: 0 welds the camera to the car, 0.25 is a normal chase lag @drag(0.01, 0, 2)
-        // Zoom: while following, the Camera's fovY is driven from the camera-to-car distance, in
-        // METRES (not chassis multiples -- this is mostly for targetOnly, where that distance is
-        // the camera's placement in the level). fovMin at distanceMin and closer, fovMax at
-        // distanceMax and beyond, linear between: the car keeps roughly its size on screen as it
-        // drives away. The Camera's own fovY comes back when following stops.
+        // Two sets of parameters, near and far: the near ones at distanceNear and closer, the far ones
+        // at distanceFar and beyond, linear between. The distance is camera to car, in METRES (not
+        // chassis multiples -- this is mostly for targetOnly, where that distance is the camera's
+        // placement in the level).
+        float distanceNear = 0.0f;  // camera-to-car distance where the near parameters apply @drag(0.1, 0, 10000) @format(%.1f m)
+        float distanceFar = 15.0f;  // camera-to-car distance where the far parameters apply @drag(0.1, 0, 10000) @format(%.1f m)
+        // Zoom: the Camera's fovY follows the distance, so the car keeps roughly its size on screen as
+        // it drives away. The Camera's own fovY comes back when following stops.
         bool fovByDistance = true;  // drive the Camera's fovY from the camera-to-car distance while following
-        float distanceMin = 0.0f;   // camera-to-car distance where the fov reaches fovMin @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)
-        float distanceMax = 15.0f;  // camera-to-car distance where the fov reaches fovMax @drag(0.1, 0, 10000) @format(%.1f m) @enableIf(fovByDistance)
-        float fovMin = 90.0f;       // vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
-        float fovMax = 30.0f;       // vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
+        float fovNear = 90.0f;      // vertical fov when the car is near @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
+        float fovFar = 30.0f;       // vertical fov when the car is far @drag(0.25, 1, 170) @format(%.1f deg) @enableIf(fovByDistance)
         // On board: the camera's position is welded to the car; its orientation follows the car's
         // through a spring, like a gimbal on the mount, and can keep the horizon level.
         float onboardSmoothTime = 0.08f; // seconds for the camera's orientation to catch up with the car's: 0 welds it @drag(0.005, 0, 1) @showIf(mode==3)
         float onboardLevel = 0.5f;       // how much of the car's roll the camera ignores: 0 rolls with the car, 1 keeps the horizon level @drag(0.01, 0, 1) @showIf(mode==3)
         // targetOnly: the aim leads the car by its velocity, and the fov opens by the angle that
         // lead takes from the camera, so a fast car still has room ahead of it on screen.
-        float leadTime = 0.3f;  // seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
-        float leadZoom = 1.0f;  // how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)
-        float leadSmoothTime = 0.15f; // seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
+        float leadTimeNear = 0.3f;  // car near: seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
+        float leadZoomNear = 1.0f;  // car near: how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)
+        float leadSmoothTimeNear = 0.15f; // car near: seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
+        float leadTimeFar = 0.3f;  // car far: seconds of the car's velocity the aim is put ahead of it @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
+        float leadZoomFar = 1.0f;  // car far: how much of the lead's angle opens the fov: 0 keeps it, 1 keeps the car about where it was on screen @drag(0.01, 0, 3) @showIf(mode==1)
+        float leadSmoothTimeFar = 0.15f; // car far: seconds the car's speed is smoothed over before it moves the lead and the zoom @drag(0.01, 0, 2) @format(%.2f s) @showIf(mode==1)
     };
 }
 
@@ -58,8 +62,10 @@ namespace RCBuggy
         // The camera's chase rig, as the project saved it: the camera entity is transient, so the .seed
         // never holds it -- the project's followCamera line does (Project::Value). Line:
         //   followCamera <present> <mode> <distance> <height> <lookAtHeight> <smoothTime>
-        //                <fovByDistance> <distanceMin> <distanceMax> <fovMin> <fovMax>
-        //                <onboardSmoothTime> <onboardLevel> <leadTime> <leadZoom> <leadSmoothTime>
+        //                <fovByDistance> <distanceNear> <distanceFar> <fovNear> <fovFar>
+        //                <onboardSmoothTime> <onboardLevel>
+        //                <leadTimeNear> <leadZoomNear> <leadSmoothTimeNear>
+        //                <leadTimeFar> <leadZoomFar> <leadSmoothTimeFar>
         // A project without the line gets the component with its defaults; present = 0 is a camera
         // whose FollowCamera was deleted in the editor.
         bool hasRig = true;
@@ -92,10 +98,11 @@ namespace RCBuggy
             line << (hasRig ? 1 : 0) << " " << (uint)rig.mode
                  << " " << rig.distance << " " << rig.height
                  << " " << rig.lookAtHeight << " " << rig.smoothTime
-                 << " " << (rig.fovByDistance ? 1 : 0) << " " << rig.distanceMin << " " << rig.distanceMax
-                 << " " << rig.fovMin << " " << rig.fovMax
+                 << " " << (rig.fovByDistance ? 1 : 0) << " " << rig.distanceNear << " " << rig.distanceFar
+                 << " " << rig.fovNear << " " << rig.fovFar
                  << " " << rig.onboardSmoothTime << " " << rig.onboardLevel
-                 << " " << rig.leadTime << " " << rig.leadZoom << " " << rig.leadSmoothTime;
+                 << " " << rig.leadTimeNear << " " << rig.leadZoomNear << " " << rig.leadSmoothTimeNear
+                 << " " << rig.leadTimeFar << " " << rig.leadZoomFar << " " << rig.leadSmoothTimeFar;
             project.SetValue("followCamera", line.str());
         }
 
@@ -109,14 +116,14 @@ namespace RCBuggy
             // Zoom fields came later: a line without them keeps the defaults (read into
             // temporaries -- a failed >> would write 0 straight into the component).
             int fovByDistance = 0;
-            float distanceMin, distanceMax, fovMin, fovMax;
-            if (ss >> fovByDistance >> distanceMin >> distanceMax >> fovMin >> fovMax)
+            float distanceNear, distanceFar, fovNear, fovFar;
+            if (ss >> fovByDistance >> distanceNear >> distanceFar >> fovNear >> fovFar)
             {
                 fc.fovByDistance = fovByDistance != 0;
-                fc.distanceMin = distanceMin;
-                fc.distanceMax = distanceMax;
-                fc.fovMin = fovMin;
-                fc.fovMax = fovMax;
+                fc.distanceNear = distanceNear;
+                fc.distanceFar = distanceFar;
+                fc.fovNear = fovNear;
+                fc.fovFar = fovFar;
             }
             float onboardSmoothTime, onboardLevel;     // later still
             if (ss >> onboardSmoothTime >> onboardLevel)
@@ -127,12 +134,18 @@ namespace RCBuggy
             float leadTime, leadZoom;                  // and later
             if (ss >> leadTime >> leadZoom)
             {
-                fc.leadTime = leadTime;
-                fc.leadZoom = leadZoom;
+                fc.leadTimeNear = fc.leadTimeFar = leadTime;
+                fc.leadZoomNear = fc.leadZoomFar = leadZoom;
             }
             float leadSmoothTime;
             if (ss >> leadSmoothTime)
-                fc.leadSmoothTime = leadSmoothTime;
+                fc.leadSmoothTimeNear = fc.leadSmoothTimeFar = leadSmoothTime;
+            if (ss >> leadTime >> leadZoom >> leadSmoothTime)      // a line without a far set uses the near one
+            {
+                fc.leadTimeFar = leadTime;
+                fc.leadZoomFar = leadZoom;
+                fc.leadSmoothTimeFar = leadSmoothTime;
+            }
             fc.mode = mode < (uint)Components::FollowCamera::Mode::count
                 ? (Components::FollowCamera::Mode)mode : Components::FollowCamera::Mode::follow;
             hasRig = present != 0;
@@ -154,8 +167,8 @@ namespace RCBuggy
         bool hasDriverSpot = false;
         float3 chaseCarPosition = float3(0);      // the followed car's origin this frame, for the zoom
         // The car's velocity, from its position frame to frame through a spring
-        // (FollowCamera::leadSmoothTime): the physics step and the frame do not line up, so the raw
-        // difference jitters. Feeds FollowCamera::leadTime.
+        // (FollowCamera::leadSmoothTimeNear / Far): the physics step and the frame do not line up, so the raw
+        // difference jitters. Feeds the lead.
         float3 chaseCarVelocity = float3(0);
         float3 chaseCarVelocityRate = float3(0);
         float3 chaseCarLastPosition = float3(0);
@@ -284,6 +297,17 @@ namespace RCBuggy
             chaseLookAtVelocity = float3(0);
         }
 
+        // Where the camera-to-car distance stands between FollowCamera's near (0) and far (1) sets.
+        static float FarAmount(const Components::FollowCamera& follow, float3 cameraToCar)
+        {
+            float distance = (float)length(cameraToCar);
+            float range = follow.distanceFar - follow.distanceNear;
+            float t = range > 1.0e-4f ? (distance - follow.distanceNear) / range : (distance >= follow.distanceFar ? 1.0f : 0.0f);
+            return t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        }
+
+        static float Blend(float nearValue, float farValue, float t) { return nearValue + (farValue - nearValue) * t; }
+
         // Drives the camera from its FollowCamera toward the car RCBuggy::Driver published, on the
         // springs above. Returns false when there is nothing to follow (no component, not playing, no
         // car), which leaves the camera to the fly camera.
@@ -311,7 +335,8 @@ namespace RCBuggy
             float4x4 carMatrix = ComputeWorldMatrix(target);
             float3 carPosition = carMatrix[3].xyz;
             chaseCarPosition = carPosition;
-            UpdateCarVelocity(carPosition, chaseEntity != packed, follow.leadSmoothTime);
+            float farAmount = FarAmount(follow, carPosition - trans.position);
+            UpdateCarVelocity(carPosition, chaseEntity != packed, Blend(follow.leadSmoothTimeNear, follow.leadSmoothTimeFar, farAmount));
             chaseLeadAngle = 0.0f;
 
             // Yaw only. Letting the rig inherit the car's pitch and roll is what turns a chase
@@ -325,7 +350,7 @@ namespace RCBuggy
                                                  + float3(0, follow.height * scale, 0);
             float3 carLookAt = carPosition + float3(0, follow.lookAtHeight * scale, 0);
             float3 desiredLookAt = mode == Components::FollowCamera::Mode::targetOnly
-                ? carLookAt + chaseCarVelocity * follow.leadTime : carLookAt;
+                ? carLookAt + chaseCarVelocity * Blend(follow.leadTimeNear, follow.leadTimeFar, farAmount) : carLookAt;
 
             if (mode == Components::FollowCamera::Mode::onboard)
             {
@@ -521,7 +546,7 @@ namespace RCBuggy
             return true;
         }
 
-        // FollowCamera::fovByDistance: fovMax at distanceMin, fovMin at distanceMax, linear and
+        // FollowCamera::fovByDistance: fovNear at distanceNear, fovFar at distanceFar, linear and
         // clamped, from the camera's final position this frame (after the springs) to the car.
         // targetOnly then opens it by leadZoom times the lead's angle on each side, so the car
         // keeps its distance to the trailing edge of the screen.
@@ -548,12 +573,10 @@ namespace RCBuggy
             }
 
             const Components::FollowCamera& follow = fly.camera.Get<Components::FollowCamera>();
-            float distance = (float)length(chaseCarPosition - fly.camera.Get<Components::Transform>().position);
-            float range = follow.distanceMax - follow.distanceMin;
-            float t = range > 1.0e-4f ? (distance - follow.distanceMin) / range : (distance >= follow.distanceMax ? 1.0f : 0.0f);
-            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            float farAmount = FarAmount(follow, chaseCarPosition - fly.camera.Get<Components::Transform>().position);
             const float toDegrees = 180.0f / 3.14159265f;
-            float fov = follow.fovMin + (follow.fovMax - follow.fovMin) * t + 2.0f * follow.leadZoom * chaseLeadAngle * toDegrees;
+            float leadZoom = Blend(follow.leadZoomNear, follow.leadZoomFar, farAmount);
+            float fov = Blend(follow.fovNear, follow.fovFar, farAmount) + 2.0f * leadZoom * chaseLeadAngle * toDegrees;
             cam.fovY = fov < 1.0f ? 1.0f : (fov > 170.0f ? 170.0f : fov);   // a 0 or 180 fov is a degenerate projection
         }
 

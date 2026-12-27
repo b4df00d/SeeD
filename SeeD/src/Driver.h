@@ -31,6 +31,7 @@ namespace RCBuggy
 
         bool wasPlaying = false;
 
+        bool keyboardDrive = true;      // off: the arrow keys do nothing, only the controller drives (R still resets)
         // The arrow keys ramp each axis toward -1, 0 or 1 instead of jumping: seconds from 0 to full,
         // the same back to 0. 0 is instant. Set by the player's options (GameOptions.h).
         float keyThrottleRampTime = 0.25f;
@@ -206,8 +207,8 @@ namespace RCBuggy
                 ResetVehicle(vehicle);
 
             float dt = engineTime.deltaSeconds;
-            keyThrottle = Ramp(keyThrottle, KeyAxis(keys, VK_DOWN, VK_UP), keyThrottleRampTime, dt);
-            keySteering = Ramp(keySteering, KeyAxis(keys, VK_LEFT, VK_RIGHT), keySteeringRampTime, dt);
+            keyThrottle = Ramp(keyThrottle, keyboardDrive ? KeyAxis(keys, VK_DOWN, VK_UP) : 0.0f, keyThrottleRampTime, dt);
+            keySteering = Ramp(keySteering, keyboardDrive ? KeyAxis(keys, VK_LEFT, VK_RIGHT) : 0.0f, keySteeringRampTime, dt);
             float throttle = keyThrottle;
             float steering = keySteering;
 
