@@ -388,12 +388,12 @@ private:
     }
 
     // ---- right: the settings
-    static bool Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip)
+    static bool Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, ImGuiSliderFlags flags = 0)
     {
         ImGui::TextColored(GameStyle::dim, "%s", label);
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::PushID(label);
-        bool changed = ImGui::SliderFloat("##value", value, min, max, format);
+        bool changed = ImGui::SliderFloat("##value", value, min, max, format, flags);
         ImGui::PopID();
         ImGui::SetItemTooltip("%s", tooltip);
         return changed;
@@ -548,7 +548,7 @@ private:
             Slider("Take-off length", &t.jumpUpLength[j], 0.05f, 5.0f, "%.2f m", "Length of the ramp up.");
             if (type != TrackGen::jumpKicker)
             {
-                Slider("Top length", &t.jumpTopLength[j], 0.0f, 5.0f, "%.2f m", type == TrackGen::jumpDouble ? "Length of the flat top of each ramp." : "Length of the flat top.");
+                Slider("Top length", &t.jumpTopLength[j], 0.1f, 10.0f, "%.2f m", type == TrackGen::jumpDouble ? "Length of the flat top of each ramp." : "Length of the flat top.", ImGuiSliderFlags_Logarithmic);
                 Slider(type == TrackGen::jumpSteps ? "Stairs length" : "Landing length", &t.jumpDownLength[j], 0.05f, 5.0f, "%.2f m",
                        type == TrackGen::jumpSteps ? "Length of the stairs down." : "Length of the ramp down.");
             }
