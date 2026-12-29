@@ -354,6 +354,14 @@ private:
         if (!WriteResource(view, name, "postProcessed", String(display.string().c_str())))
             return false;
 
+        // The path tracer's own output, before DLSS: compare.py reads the sampling noise from it.
+        if (upscaling)
+        {
+            std::filesystem::path raw((std::string)outPath);
+            raw.replace_filename(raw.stem().string() + "_lighted" + raw.extension().string());
+            WriteResource(view, name, "lighted", String(raw.string().c_str()), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        }
+
         // DLSS-RR's inputs, at render resolution, for debugging the denoiser / temporal side
         // (out\<name>_<resource>.exr). They rest in COMMON, not UAV, and are never scored.
         for (const char* guide : { "motion", "albedo", "specularAlbedo", "normal", "specularHitDistance" })

@@ -36,7 +36,7 @@ That runs SeeD (the project's `[calibration]` section makes it render each entry
 and exit by itself), then `compare.py`. Add `-SkipCapture` to re-score images
 already in `out\` without re-rendering.
 
-The project holds five scenes, each with a `direct` and a `full` entry per
+The project holds six scenes, each with a `direct` and a `full` entry per
 format (`<scene>_direct` from the glTF, `<scene>_usd_direct` from the USD):
 
 - `falloff`: spheres on a ground plane under Blender's default sky and sun,
@@ -76,6 +76,10 @@ format (`<scene>_direct` from the glTF, `<scene>_usd_direct` from the USD):
   are per material (an object counts under its first). Source, not in git: the
   demo unpacked to `Tools\Calibration\Source\classroom\` (`classroom.blend`,
   `assets\`, `textures\`).
+- `many_lights`: a hall with twelve alcoves, each lit by its own 8 emissive quads
+  and 8 point lights, and behind the back wall a sealed room with 800 more lamps
+  and 90% of the power. Nothing in the image is lit by them, so the noise tells how
+  well the light sampler finds the few lamps that matter.
 
 Each `full` entry also writes `out\<name>_display.exr` (SeeD's tonemapped
 frame), compared against `reference\<scene>\full_agx.exr` (Blender's AgX view).
@@ -92,6 +96,7 @@ workflow (there is no freshness tracking):
 blender -b Tools\Calibration\falloff.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 blender -b Tools\Calibration\cornell.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 blender -b Tools\Calibration\cornell_panel.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
+blender -b Tools\Calibration\many_lights.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 <blender 5.4> -b Tools\Calibration\materials.blend -P Tools\Calibration\render_reference.py -- Tools\Calibration
 ```
 
@@ -106,6 +111,7 @@ To rebuild a scene from scratch (overwrites its `.blend`):
 blender -b -P Tools\Calibration\make_falloff_scene.py
 blender -b -P Tools\Calibration\make_cornell_scene.py
 blender -b -P Tools\Calibration\make_cornell_scene.py -- --panel
+blender -b -P Tools\Calibration\make_many_lights_scene.py
 <blender 5.4> -b -P Tools\Calibration\make_materials_scene.py
 <blender 5.4> -b -P Tools\Calibration\make_classroom_scene.py
 ```
@@ -124,6 +130,13 @@ A large absolute with a small shape score means *one global factor* is wrong
 the disagreement varies per object, which is a BRDF or falloff problem. The
 false-colour panel tells them apart at a glance: a flat tint is a gain error,
 structure is not.
+
+## Noise
+
+`out\<name>_lighted.exr` is the path tracer's frame before DLSS, at render resolution.
+The last lines of the report give its relMSE against the reference: it halves when the
+samples double, so the ratio of two runs is how many times more samples one sampler is
+worth. The mean next to it should not move between two samplers: if it does, one is biased.
 
 ## GPU cost
 

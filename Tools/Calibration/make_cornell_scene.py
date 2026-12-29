@@ -14,6 +14,7 @@
 import bpy, sys, math, os
 
 RES_X, RES_Y = 1280, 720
+CAMERA_FOV = 45.0                         # degrees, vertical
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT = os.path.join(HERE, "cornell.blend")
@@ -82,12 +83,7 @@ def block(name, size, location, yaw_deg, rgb, index):
     return obj
 
 
-def main():
-    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    panel = "--panel" in argv
-    argv = [a for a in argv if not a.startswith("--")]
-    out = os.path.abspath(argv[0]) if argv else (DEFAULT_PANEL_OUT if panel else DEFAULT_OUT)
-
+def start_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
     sc.unit_settings.system = 'METRIC'
@@ -96,6 +92,42 @@ def main():
     sc.render.resolution_x = RES_X
     sc.render.resolution_y = RES_Y
     sc.render.resolution_percentage = 100
+    return sc
+
+
+def add_camera(sc, location, pitch_deg):
+    """A 45 degree camera facing +Y, pitched up from the horizontal."""
+    data = bpy.data.cameras.new("CalibCam")
+    data.sensor_fit = 'VERTICAL'
+    data.angle_y = math.radians(CAMERA_FOV)
+    data.clip_start = 0.02
+    data.clip_end = 100.0
+    cam = bpy.data.objects.new("CalibCam", data)
+    sc.collection.objects.link(cam)
+    cam.location = location
+    cam.rotation_euler = (math.radians(90.0 + pitch_deg), 0.0, 0.0)
+    sc.camera = cam
+
+
+def save_scene(sc, out):
+    """In a black world, whose light all comes from the scene."""
+    world = bpy.data.worlds.new("CalibWorld")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[0].default_value = (0, 0, 0, 1)
+    world.node_tree.nodes["Background"].inputs[1].default_value = 0.0
+    sc.world = world
+
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=out)
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    panel = "--panel" in argv
+    argv = [a for a in argv if not a.startswith("--")]
+    out = os.path.abspath(argv[0]) if argv else (DEFAULT_PANEL_OUT if panel else DEFAULT_OUT)
+
+    sc = start_scene()
 
     x0, x1, y1, z1 = -WIDTH / 2, WIDTH / 2, DEPTH, HEIGHT
     quad("Floor",     [(x0, 0, 0), (x1, 0, 0), (x1, y1, 0), (x0, y1, 0)], WHITE, 1)
@@ -121,29 +153,10 @@ def main():
         sc.collection.objects.link(bulb)
         bulb.location = (0.0, DEPTH * 0.5, HEIGHT - BULB_DROP)
 
-    cam_data = bpy.data.cameras.new("CalibCam")
-    cam_data.sensor_fit = 'VERTICAL'
-    cam_data.angle_y = math.radians(45.0)
-    cam_data.clip_start = 0.02
-    cam_data.clip_end = 100.0
-    cam = bpy.data.objects.new("CalibCam", cam_data)
-    sc.collection.objects.link(cam)
     # Outside the opening, far enough back that the opening just fills the frame (classic Cornell view)
-    distance = (HEIGHT * 0.5) / math.tan(cam_data.angle_y * 0.5) * 1.04
-    cam.location = (0.0, -distance, HEIGHT * 0.5)
-    cam.rotation_euler = (math.radians(90.0), 0.0, 0.0)   # looking down +Y into the room
-    sc.camera = cam
-
-    world = bpy.data.worlds.new("CalibWorld")
-    world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs[0].default_value = (0, 0, 0, 1)
-    world.node_tree.nodes["Background"].inputs[1].default_value = 0.0
-    sc.world = world
-
-    d = os.path.dirname(out)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=out)
+    distance = (HEIGHT * 0.5) / math.tan(math.radians(CAMERA_FOV) * 0.5) * 1.04
+    add_camera(sc, (0.0, -distance, HEIGHT * 0.5), 0.0)
+    save_scene(sc, out)
 
 
 if __name__ == "__main__":

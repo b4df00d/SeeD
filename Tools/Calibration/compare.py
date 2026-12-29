@@ -28,6 +28,9 @@ out/<name>_display.exr (SeeD's tonemapped frame) both exist, the display images
 are compared too, in 8-bit sRGB code values. That section is report-only: it
 never fails the run.
 
+When out/<name>_lighted.exr (the path tracer's output, before DLSS) exists, the
+noise of that single frame is reported as well, never failing the run either.
+
 Needs numpy: images are compared as whole arrays, in float64.
 """
 import math
@@ -54,6 +57,7 @@ SCORE_TOLERANCE = 0.15      # overall, in stops
 ERODE = 3                   # px, to drop silhouettes and DLSS edge bleed
 RATIO_RANGE = 0.5           # stops, full scale of the false-colour panel
 AGX_RANGE = 32.0            # 8-bit codes, full scale of the display false-colour panel
+NOISE_TRIM = 0.001          # worst pixels left out of the noise: a few fireflies would be all it measures
 
 
 def log(*a):
@@ -307,6 +311,31 @@ def compare_display(project_dir, entry, objects, ids, width, height, masks):
     return {"rows": rows, "mean_abs": mean_abs, "p99": p99}
 
 
+def measure_noise(project_dir, entry, blender, width, height, pixels):
+    """Report-only: the path tracer's frame against the reference seen at its render
+    resolution, over the masked pixels. relMSE is the squared error over the squared
+    reference luminance: it halves when the samples double, so two samplers compare
+    by its ratio. Its mean ratio stays 1.0 as long as a sampler is unbiased."""
+    stem, ext = os.path.splitext(os.path.join(project_dir, entry["output"]))
+    path = stem + "_lighted" + ext
+    if not os.path.exists(path):
+        return None
+    w, h, r, g, b = read_rgb(path)
+    column = ((np.arange(w) + 0.5) * width / w).astype(np.int64)
+    row = ((np.arange(h) + 0.5) * height / h).astype(np.int64)
+    nearest = (row[:, None] * width + column[None, :]).ravel()
+    kept = np.zeros(width * height, dtype=bool)
+    kept[pixels] = True
+    kept &= luminance(*blender) > 1e-6
+    here = np.flatnonzero(kept[nearest])
+    seed = np.stack([c[here] for c in (r, g, b)])
+    ref = np.stack([c[nearest[here]] for c in blender])
+    ref_lum = luminance(*ref)
+    error = np.sort(((seed - ref) ** 2).mean(axis=0) / ref_lum ** 2)
+    return {"relmse": float(error[:int(len(error) * (1.0 - NOISE_TRIM))].mean()),
+            "mean_ratio": float(luminance(*seed).sum() / ref_lum.sum())}
+
+
 # --------------------------------------------------------------------------
 
 def compare_entry(project_dir, entry):
@@ -383,7 +412,8 @@ def compare_entry(project_dir, entry):
     display = compare_display(project_dir, entry, objects, ids, width, height, display_masks)
 
     return {"name": name, "rows": rows, "scale": scale,
-            "absolute": absolute, "shape": shape, "worst": worst, "display": display}
+            "absolute": absolute, "shape": shape, "worst": worst, "display": display,
+            "noise": measure_noise(project_dir, entry, ref_img, width, height, all_pixels)}
 
 
 def report(result):
@@ -451,6 +481,11 @@ def main():
     for r in results:
         if r.get("display"):
             log("INFO %-20s display mean |delta| %.1f codes (AgX, not scored)" % (r["name"], r["display"]["mean_abs"]))
+
+    for r in results:
+        if r.get("noise"):
+            log("INFO %-20s noise before DLSS: relMSE %.3f, mean SeeD / reference %.3f (not scored)" % (
+                r["name"], r["noise"]["relmse"], r["noise"]["mean_ratio"]))
 
     return 1 if failed else 0
 
