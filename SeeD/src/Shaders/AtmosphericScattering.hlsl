@@ -329,7 +329,7 @@ void RayGen()
 #if FOG_DEBUG_LIGHTS != 2
     // One RIS-selected light (next event estimation)
     LightSample light;
-    if (SampleLight(rngState, worldPos, light))
+    if (SampleLight(rngState, worldPos, HLSL::invalidUINT, light))
     {
         float3 lightVisibility = light.castShadow ? CastShadowRay(AccelerationStructure, worldPos, 0, light.direction, light.distance) : float3(1, 1, 1);
         inScattered += light.radiance * lightVisibility * HenyeyGreensteinPhase(g, dot(light.direction, viewDir));

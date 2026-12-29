@@ -5,7 +5,7 @@
 #define SPECULAR_HITT_MAX               65504.0f // fp16 max: the specularHitDistance guide is R16_FLOAT, anything above becomes +Inf
 #define BOUNCES_MIN                     0
 #define BOUNCES_MAX                     10
-#define RIS_CANDIDATES_LIGHTS           8 // light candidates per shading point
+#define RIS_CANDIDATES_LIGHTS           4 // light candidates per shading point: more would drown what the light tiles know of the shadows
 #define SHARC_SEPARATE_EMISSIVE         1
 // Shader Execution Reordering (SM 6.9): regroup threads by hit coherence after traversal, before the divergent shading.
 // SER_SUPPORTED is passed by the shader compiler (1 when compiling with SM 6.9+, 0 otherwise).
@@ -66,6 +66,8 @@ void WriteSky(uint2 pixel)
     lighted[pixel] = float4(Sky(cd.viewDir) + sunDisk, 1);
     specularHitDistance[pixel] = SPECULAR_HITT_MAX; // "infinitely far"; 10000*100 overflowed R16_FLOAT to +Inf
     responsivityRaw[pixel] = 0.0f;
+    RWTexture2D<uint> lightFeedback = ResourceDescriptorHeap[rtParameters.lightFeedbackIndex];
+    lightFeedback[pixel] = HLSL::invalidUINT;
 }
 
 // Rebuilt per bounce instead of held across the loop: everything live over a TraceRay is spilled to
@@ -132,6 +134,10 @@ void PathTraceRays()
     // the primary surface is already resolved: bit 31 = valid, 15:15 octahedral, 0 = not decided yet. Re-resolving the surface after the loop (visibility buffer + material textures) cost
     // ~0.85 ms on its own, even when the roughness test then skipped the ray.
     uint specularGuideDir = 0;
+    // The light the pixel votes for in the next frame's light list (lightList.hlsl): one of those whose
+    // shadow ray got through, picked in proportion to what it brought (weighted reservoir)
+    uint feedbackLight = HLSL::invalidUINT;
+    float feedbackSum = 0.0f;
 
     uint2 pixel = launchIndex;
 #if (SHARC_UPDATE)
@@ -147,6 +153,9 @@ void PathTraceRays()
             WriteSky(pixel);
         return;
     }
+
+    // the lights around the pixel (lightList.hlsl): they only stand for the surface it shows
+    const uint primaryTile = isUpdatePass ? HLSL::invalidUINT : LightTile(pixel);
 
     RaytracingAccelerationStructure AccelerationStructure = ResourceDescriptorHeap[rtParameters.BVH];
 
@@ -294,7 +303,7 @@ void PathTraceRays()
 #endif // SHARC_UPDATE
             // OpenPBRPrepare turns the normals toward the viewer (back faces, normal maps)
             OpenPBRData pbr = OpenPBRPrepare(s, viewVector);
-            pbr.emission *= BsdfHitEmissionWeight(payload.instanceID, payload.primitiveIndex, ray.Direction, payload.hitDistance, bsdfPdf);
+            pbr.emission *= BsdfHitEmissionWeight(payload.instanceID, payload.primitiveIndex, ray.Direction, payload.hitDistance, bsdfPdf, bounce == 1 ? primaryTile : HLSL::invalidUINT);
             float3 geometryNormal = pbr.Ng;
 
             // hitT guide direction, picked before any of the breaks below (the ray is only traced
@@ -394,10 +403,11 @@ void PathTraceRays()
             float3 neeDirection = 0.0f;
             float neeDistance = 0.0f;
             bool neeShadowRay = false;
+            uint neeLight = HLSL::invalidUINT;
             if (rtParameters.enableLighting)
             {
                 LightSample light;
-                if (SampleLight(rngState, hitPos, light))
+                if (SampleLight(rngState, hitPos, bounce == 0 ? primaryTile : HLSL::invalidUINT, light))
                 {
                     float lightBsdfPdf;
                     float3 lightContribution = light.radiance * OpenPBREval(pbr, light.direction, lightBsdfPdf);
@@ -413,6 +423,7 @@ void PathTraceRays()
                         neeShadowRay = light.castShadow;
                         neeDirection = light.direction;
                         neeDistance = light.distance;
+                        neeLight = light.light;
                     }
                 }
             }
@@ -472,6 +483,11 @@ void PathTraceRays()
             {
                 float3 lightVisibility = neeShadowRay ? CastShadowRay(AccelerationStructure, hitPos, geometryNormal, neeDirection, neeDistance) : float3(1, 1, 1);
 #ifndef SHARC_UPDATE // == SHARC_QUERY for now, better help with having the code not greyed
+                float feedbackWeight = luminance(neeRadiance * lightVisibility);
+                feedbackSum += feedbackWeight;
+                if (RNG(rngState) * feedbackSum < feedbackWeight)
+                    feedbackLight = neeLight;
+
                 if (bounce == 0)
                 {
                     accumulatedSampleData.radiance += neeRadiance * lightVisibility; // direct light (UpdateSampleData is a plain +=)
@@ -575,6 +591,9 @@ void PathTraceRays()
     // raw this-frame mask; responsivity.hlsl dilates it, adds the decayed history and scales it for DLSS-RR
     RWTexture2D<float> responsivityRaw = ResourceDescriptorHeap[rtParameters.responsivityRawIndex];
     responsivityRaw[pixel] = (hitTCounts & responsivityBit) ? 1.0f : 0.0f;
+
+    RWTexture2D<uint> lightFeedback = ResourceDescriptorHeap[rtParameters.lightFeedbackIndex];
+    lightFeedback[pixel] = feedbackLight;
 
     // No sample picked the specular lobe off the primary surface: trace one ray along a
     // specular sample just for the guide. Dielectrics pick that lobe ~10% of the time

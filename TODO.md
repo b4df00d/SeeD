@@ -240,3 +240,23 @@ which is not bandwidth bound -- measure on a heavy scene before/after).
 - Chrome chair frames (smooth metal) ~2-4x too bright, also in direct: in Cycles' 0-bounce render
   they only show light highlights; check what SeeD's directOnly adds to smooth specular.
 - Walls/back of the room darker than Cycles.
+
+## [O] 35. NEE-AT (light sampling that learns which lights matter)
+https://github.com/NVIDIA-RTX/RTXPT (our own version of its algorithm, not a port)
+- [X] Test scene: many_lights in Tools\Calibration, with a noise score before DLSS.
+- [X] One list for analytic lights and triangles, weighed by power (lightList.hlsl).
+- [X] Follow a light between frames (this frame's index -> last frame's): instances and lights change slots.
+- [X] Per-pixel feedback: the light that reached the pixel, blended with the power to weigh the lights.
+- [X] Per-tile light lists built from the reprojected feedback, for the primary hit.
+- Baseline, 2026-12-27, RTX 4050 Laptop, 742x418, 1 spp, average of 3 glTF runs and 1 USD run:
+  relMSE before DLSS 24.7 direct, 4.1 full; lighting 1.83 ms direct, 1.84 ms full (min), emissiveTriangles 0.05 ms.
+- With the single list: 33.6 direct, 4.9 full; lighting 1.87 ms direct. Worse on purpose-built ground: the sealed
+  room holds 90% of the point lights' power but 81% of their count, and the old sampler picked them evenly
+  (equal weights give the old noise back).
+- With the feedback: 6.1 direct, 1.05 full; lighting 1.96 ms direct, lightList 0.07 ms. Shuffling the list every
+  frame changes nothing; without following the lights it goes up to 9 (triangles) and 18 (points).
+- With the tile lists: 2.8 direct, 0.68 full; lighting 2.00 ms direct, lightList 0.10 ms. Fewer candidates are
+  better now (4 instead of 8): they are compared unshadowed, which drowns what the tiles know of the shadows.
+  Not fewer than 4: 2 is noisier on Cricket Hollow, 1 explodes.
+- The mean must stay where it is: 1.04 direct, 1.05 full. That offset is not the sampler's: cornell, with its
+  single bulb, reads 1.045 too (against Blender 5.3).

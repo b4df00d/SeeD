@@ -1,5 +1,6 @@
 #pragma once
 //#include "common.hlsl"
+#include "lightPick.hlsli"
 
 #define SHADOW_RAY_INDEX                1
 
@@ -264,11 +265,9 @@ float3 CastShadowRay(RaytracingAccelerationStructure accelerationStructure, floa
 // -------------------------------------------------------------------------
 //    Light sampling (next event estimation)
 // -------------------------------------------------------------------------
-// One light sample per shading point, picked by RIS among candidates drawn from a mixture: the analytic
-// lights uniformly, the emissive triangles (emissiveTriangles.hlsl) in proportion to their power.
+// One light sample per shading point, picked by RIS among candidates drawn from the light list
+// (lightList.hlsl) in proportion to their weight.
 // The RIS target is the luminance of the unshadowed radiance before the BSDF.
-
-#define LIGHT_EMISSIVE_BIT 0x80000000u
 
 struct LightSample
 {
@@ -277,40 +276,20 @@ struct LightSample
     float3 radiance;    // unshadowed, before the BSDF, divided by the probability of this sample
     bool castShadow;
     float lightPdf;     // solid-angle pdf for MIS (EmissiveTriangleLightPdf), 0: a light BSDF rays never hit
+    uint light;         // index in the light list
 };
-
-// How SampleLight splits its candidates between the two pools
-struct LightPools
-{
-    uint triangleCount;
-    float totalPower;
-    float analyticProbability;
-};
-
-LightPools GetLightPools()
-{
-    RWStructuredBuffer<uint> emissiveCounter = ResourceDescriptorHeap[rtParameters.emissiveCounterIndex];
-    RWStructuredBuffer<float> cdf = ResourceDescriptorHeap[rtParameters.emissiveCdfIndex];
-    LightPools pools;
-    pools.triangleCount = emissiveCounter[0];
-    pools.totalPower = pools.triangleCount > 0 ? cdf[pools.triangleCount - 1] : 0.0f;
-    if (!(pools.totalPower > 0.0f))
-        pools.triangleCount = 0;
-    pools.analyticProbability = pools.triangleCount == 0 ? 1.0f : (commonResourcesIndices.lightCount == 0 ? 0.0f : 0.5f);
-    return pools;
-}
 
 // The solid-angle pdf of a point of a listed triangle, seen from distance along direction, among SampleLight's
-// candidates: the pool, the triangle by power, the point by area. The RIS selection on top is left out, which
+// candidates: the triangle by weight, the point by area. The RIS selection on top is left out, which
 // MIS allows: both of its weights are built from these same two pdfs, so they still sum to one.
-float EmissiveTriangleLightPdf(uint triangleIndex, float3 direction, float distance, LightPools pools)
+float EmissiveTriangleLightPdf(uint triangleIndex, float3 direction, float distance, LightList list)
 {
     RWStructuredBuffer<HLSL::EmissiveTriangle> triangles = ResourceDescriptorHeap[rtParameters.emissiveTrianglesIndex];
     HLSL::EmissiveTriangle tri = triangles[triangleIndex];
     float3 doubleAreaNormal = cross(tri.e1.xyz, tri.e2.xyz);
     float doubleArea = max(length(doubleAreaNormal), 1e-12f);
     float cosLight = max(abs(dot(doubleAreaNormal, direction)) / doubleArea, 1e-6f);
-    float areaPdf = (1.0f - pools.analyticProbability) * tri.p0.w / pools.totalPower / (0.5f * doubleArea);
+    float areaPdf = LightPickProbability(triangleIndex, list) / (0.5f * doubleArea);
     return areaPdf * distance * distance / cosLight;
 }
 
@@ -330,7 +309,7 @@ struct LightCandidate
     float3 radiance;    // unshadowed, before the BSDF. Emissive triangle: the geometry term alone until picked
     float targetPdf;
     float sourcePdf;
-    uint light;         // analytic light index, or emissive triangle index | LIGHT_EMISSIVE_BIT
+    uint light;         // index in the light list
     float2 barycentrics;
 };
 
@@ -351,34 +330,13 @@ LightCandidate AnalyticLightCandidate(uint lightIndex, float3 position, float so
     c.radiance = light.color.rgb * irradiance * lightFalloff;
     c.targetPdf = Luminance(c.radiance);
     c.sourcePdf = sourcePdf;
-    c.light = lightIndex;
+    c.light = 0;
     c.barycentrics = 0;
     return c;
 }
 
-// A triangle in proportion to its power: the first whose running power exceeds u x the total, searched
-// between the guide entries of u's bucket and the next one (emissiveTriangles.hlsl)
-uint PickEmissiveTriangle(float u, uint triangleCount)
-{
-    RWStructuredBuffer<float> cdf = ResourceDescriptorHeap[rtParameters.emissiveCdfIndex];
-    RWStructuredBuffer<uint> guide = ResourceDescriptorHeap[rtParameters.emissiveGuideIndex];
-    float target = u * cdf[triangleCount - 1];
-    uint bucket = min(uint(u * triangleCount), triangleCount - 1);
-    uint lo = guide[bucket];
-    uint hi = bucket + 1 < triangleCount ? guide[bucket + 1] : triangleCount - 1;
-    while (lo < hi)
-    {
-        uint mid = (lo + hi) / 2;
-        if (cdf[mid] <= target)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo;
-}
-
 // A point uniform on the triangle (area measure). Emission is two-sided, as a ray hitting it sees it.
-LightCandidate EmissiveTriangleCandidate(uint triangleIndex, float3 position, float pickProbability, float totalPower, inout uint rngState)
+LightCandidate EmissiveTriangleCandidate(uint triangleIndex, float3 position, float pickProbability, inout uint rngState)
 {
     RWStructuredBuffer<HLSL::EmissiveTriangle> triangles = ResourceDescriptorHeap[rtParameters.emissiveTrianglesIndex];
     HLSL::EmissiveTriangle tri = triangles[triangleIndex];
@@ -397,35 +355,37 @@ LightCandidate EmissiveTriangleCandidate(uint triangleIndex, float3 position, fl
     float geometry = abs(dot(doubleAreaNormal, c.direction)) / doubleArea / distanceSquared;
     c.radiance = geometry;
     c.targetPdf = tri.p0.w / (0.5f * doubleArea) * geometry; // power / area = luminance of the emission
-    c.sourcePdf = pickProbability * tri.p0.w / totalPower / (0.5f * doubleArea);
-    c.light = triangleIndex | LIGHT_EMISSIVE_BIT;
+    c.sourcePdf = pickProbability / (0.5f * doubleArea);
+    c.light = 0;
     c.barycentrics = barycentrics;
     return c;
 }
 
-bool SampleLight(inout uint rngState, float3 position, out LightSample sample)
+// tile: LightTile of the pixel at the surface it shows, invalidUINT anywhere else
+bool SampleLight(inout uint rngState, float3 position, uint tile, out LightSample sample)
 {
     sample = (LightSample)0;
 
-    uint lightCount = commonResourcesIndices.lightCount;
-    LightPools pools = GetLightPools();
-    uint triangleCount = pools.triangleCount;
-    float totalPower = pools.totalPower;
-    float analyticProbability = pools.analyticProbability;
-    if (lightCount + triangleCount == 0)
+    LightList list = GetLightList(tile);
+    if (!(list.totalWeight > 0.0f))
         return false;
 
-    uint candidateCount = triangleCount == 0 ? min(lightCount, RIS_CANDIDATES_LIGHTS) : RIS_CANDIDATES_LIGHTS;
+    uint candidateCount = min(list.count, RIS_CANDIDATES_LIGHTS);
 
     LightCandidate selected = (LightCandidate)0;
     float weightSum = 0.0f;
     for (uint i = 0; i < candidateCount; i++)
     {
+        uint lightIndex = PickLight(rngState, list);
+        float pickProbability = LightPickProbability(lightIndex, list);
+        if (!(pickProbability > 0.0f))
+            continue; // rounding of the cdf can land on a light of no weight
         LightCandidate c;
-        if (RNG(rngState) < analyticProbability)
-            c = AnalyticLightCandidate(min(uint(RNG(rngState) * lightCount), lightCount - 1), position, analyticProbability / lightCount, rngState);
+        if (lightIndex < list.triangleCount)
+            c = EmissiveTriangleCandidate(lightIndex, position, pickProbability, rngState);
         else
-            c = EmissiveTriangleCandidate(PickEmissiveTriangle(RNG(rngState), triangleCount), position, 1.0f - analyticProbability, totalPower, rngState);
+            c = AnalyticLightCandidate(lightIndex - list.triangleCount, position, pickProbability, rngState);
+        c.light = lightIndex;
 
         float weight = c.targetPdf / c.sourcePdf;
         weightSum += weight;
@@ -436,26 +396,27 @@ bool SampleLight(inout uint rngState, float3 position, out LightSample sample)
         return false;
 
     float3 radiance = selected.radiance;
-    if (selected.light & LIGHT_EMISSIVE_BIT)
+    if (selected.light < list.triangleCount)
     {
         RWStructuredBuffer<HLSL::EmissiveTriangle> triangles = ResourceDescriptorHeap[rtParameters.emissiveTrianglesIndex];
-        HLSL::EmissiveTriangle tri = triangles[selected.light & ~LIGHT_EMISSIVE_BIT];
+        HLSL::EmissiveTriangle tri = triangles[selected.light];
         RTHit hit = GetRTHit(tri.instanceID, tri.primitiveIndex, selected.barycentrics, false);
         radiance *= OpenPBREmission(hit.material, OpenPBRTexCoordRay(hit.uv));
         sample.castShadow = true;
-        sample.lightPdf = EmissiveTriangleLightPdf(selected.light & ~LIGHT_EMISSIVE_BIT, selected.direction, selected.distance, pools);
+        sample.lightPdf = EmissiveTriangleLightPdf(selected.light, selected.direction, selected.distance, list);
         selected.distance *= 0.999f; // the shadow ray stops short of the emitter itself
     }
     else
     {
         StructuredBuffer<HLSL::Light> lights = ResourceDescriptorHeap[commonResourcesIndices.lightsHeapIndex];
-        HLSL::Light light = lights[selected.light];
+        HLSL::Light light = lights[selected.light - list.triangleCount];
         sample.castShadow = light.castShadow;
         // Directional lights are defined at the top of the atmosphere (as the sky is)
         if (light.type == HLSL::LightType::Directional && viewContext.atmosphere.transmittanceLUT != HLSL::invalidUINT)
             radiance *= SampleTransmittance(viewContext.atmosphere, AtmospherePosition(viewContext.atmosphere, position), selected.direction);
     }
 
+    sample.light = selected.light;
     sample.direction = selected.direction;
     sample.distance = selected.distance;
     sample.radiance = radiance * (weightSum / candidateCount) / selected.targetPdf;
@@ -479,12 +440,13 @@ uint EmissiveTriangleIndex(uint instanceID, uint primitiveIndex)
 
 // MIS weight of the emission a BSDF ray finds on the surface it hit: NEE samples the listed triangles too.
 // bsdfPdf: the mixture pdf the ray's direction was sampled with, FLT_MAX for a direction only BSDF rays take.
-float BsdfHitEmissionWeight(uint instanceID, uint primitiveIndex, float3 direction, float distance, float bsdfPdf)
+// tile: the one SampleLight had at the surface the ray left.
+float BsdfHitEmissionWeight(uint instanceID, uint primitiveIndex, float3 direction, float distance, float bsdfPdf, uint tile)
 {
     uint triangleIndex = EmissiveTriangleIndex(instanceID, primitiveIndex);
     if (!rtParameters.enableLighting || triangleIndex == HLSL::invalidUINT)
         return 1.0f;
-    return PowerHeuristic(bsdfPdf, EmissiveTriangleLightPdf(triangleIndex, direction, distance, GetLightPools()));
+    return PowerHeuristic(bsdfPdf, EmissiveTriangleLightPdf(triangleIndex, direction, distance, GetLightList(tile)));
 }
 
 // MIS weight of a NEE sample against the BSDF rays that could have found the same light

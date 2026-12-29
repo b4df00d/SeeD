@@ -24,7 +24,7 @@ With an area as argument, audit only that area (table below); otherwise all of t
 | frame | `Engine.h`, `Main.cpp`, `SysCommonIncludes.h`, `Time.h`, `IO.h`, `Containers.h`, `String.h` | |
 | world | `World.h`, `Physic.h`, `Terrain.h` | `terrainmesh`, `terrainMeshBake`, `terrainErosion` |
 | renderer | `Renderer.h` (passes, views, submission) | `culling`, `mesh`, `meshCommon`, `gbufferResolve`, `selection`, `debug`, `debugBuffers`, `StructuredCommandBuffer` |
-| lighting | `Renderer.h` (Lighting, AccelerationStructure, EmissiveTriangles, DLSS, atmosphere passes) | `pathtracer`, `raytracingCommon`, `openpbr`, `emissiveTriangles`, `sphericalharmonics`, `SHARCResolve`, `atmosphere`, `AtmosphericScattering`, `SkyAtmosphere`, `hazeMap`, `responsivity`, `albedoFallback` |
+| lighting | `Renderer.h` (Lighting, AccelerationStructure, LightList, DLSS, atmosphere passes) | `pathtracer`, `raytracingCommon`, `openpbr`, `lightList`, `sphericalharmonics`, `SHARCResolve`, `atmosphere`, `AtmosphericScattering`, `SkyAtmosphere`, `hazeMap`, `responsivity`, `albedoFallback` |
 | post | `Renderer.h` (PostProcess, PostProcessHalfRes, LightingFallback, Present) | `postprocess`, `postprocessHalfRes`, `TAA` |
 | gpu | `GPU.h` (resources, upload pools, descriptors, MeshStorage, AssetStore) | `binding`, `structs`, `common` |
 | loading | `Loading.h`, `SceneImport.h`, `ImportAssimp.h`, `ImportUSD.h`, `Project.h`, `ComponentTextFile.h` | |

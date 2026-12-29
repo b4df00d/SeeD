@@ -565,6 +565,7 @@ struct ViewWorld
     HLSL::CommonResourcesIndices commonResourcesIndices;
     PerFrame<StructuredUploadBuffer<HLSL::Camera>> cameras;
     PerFrame<StructuredUploadBuffer<HLSL::Light>> lights;
+    uint directionalLightCount = 0; // the last entries of lights
     PerFrame<StructuredUploadBuffer<HLSL::FogVolume>> fogVolumes;
     PerFrame<StructuredUploadBuffer<HLSL::HazeLayer>> hazeLayers; // always HLSL::HazeLayerCount entries, indexed by layer
     DirtyTrackingStructuredBuffer<World::Entity, HLSL::Material> materials;
@@ -724,13 +725,16 @@ struct RayTracingContext
     StructuredBuffer<uint> instancesRayTracingCount;
     Resource TLAS;
 
-    // emissive triangle list (EmissiveTriangles pass), sized from the count it reads back
+    // the light list (LightList pass), sized from the triangle count it reads back
     StructuredBuffer<HLSL::EmissiveInstance> emissiveInstances;
     StructuredBuffer<HLSL::EmissiveTriangle> emissiveTriangles;
-    StructuredBuffer<float> emissiveCdf;
-    StructuredBuffer<uint> emissiveGuide;
     StructuredBuffer<uint> emissiveCounter;
-    StructuredBuffer<HLSL::InstanceCullingDispatch> emissiveArgs;
+    StructuredBuffer<float> lightWeights;
+    StructuredBuffer<float> lightCdf;
+    StructuredBuffer<uint> lightGuide;
+    StructuredBuffer<uint> lightFeedbackCount;
+    StructuredBuffer<uint> lightNextIndex;
+    StructuredBuffer<HLSL::InstanceCullingDispatch> lightArgs;
     uint emissiveTriangleCount = 0; // triangles listed a few frames ago (the readback lags)
 
     Resource SHARCHash;
@@ -744,9 +748,9 @@ struct RayTracingContext
     {
         instancesRayTracingCount.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
         EnsureTLASCapacity(1024);
-        emissiveCounter.CreateBuffer(2);
-        emissiveArgs.CreateBuffer(1);
-        EnsureEmissiveCapacity(1024);
+        emissiveCounter.CreateBuffer(3);
+        lightArgs.CreateBuffer(1);
+        EnsureLightCapacity(1024);
 
         uint SHARCEntryCount = (uint)pow(2, 22);
         SHARCHash.CreateBuffer(SHARCEntryCount * 8, 8, false, "SHARCHash");
@@ -801,33 +805,37 @@ struct RayTracingContext
     }
 
     // Grows only, to a power of two: the old buffers go through the deferred release.
-    void EnsureEmissiveCapacity(uint triangleCount)
+    void EnsureLightCapacity(uint lightCount)
     {
-        if (emissiveTriangles.Size() >= triangleCount)
+        if (lightWeights.Size() >= lightCount)
             return;
         uint capacity = 1024;
-        while (capacity < triangleCount)
+        while (capacity < lightCount)
             capacity *= 2;
-        if (emissiveTriangles.Size() > 1)
-            IOs::Log("Growing the emissive triangle list from {} to {} triangles", emissiveTriangles.Size(), capacity);
+        if (lightWeights.Size() > 1)
+            IOs::Log("Growing the light list from {} to {} lights", lightWeights.Size(), capacity);
         emissiveTriangles.CreateBuffer(capacity);
-        emissiveCdf.CreateBuffer(capacity);
-        emissiveGuide.CreateBuffer(capacity);
+        lightWeights.CreateBuffer(capacity);
+        lightCdf.CreateBuffer(capacity);
+        lightGuide.CreateBuffer(capacity);
+        lightFeedbackCount.CreateBuffer(capacity);
+        lightNextIndex.CreateBuffer(capacity);
     }
 
-    // The GPU knows how many triangles it wanted to list: read back from an earlier frame (the
-    // copy may still be in flight, harmless for a size), grow the list to hold them.
-    void ReadEmissiveCounter()
+    // Room for the scene's lights and for the emissive triangles. The GPU knows how many of those it
+    // wanted to list: read back from an earlier frame (the copy may still be in flight, harmless for a size).
+    void ResizeLightList(uint sceneLightCount)
     {
-        if (emissiveCounter.readbackgpuData.GetResource() == nullptr)
-            return;
-        uint* counter = nullptr;
-        emissiveCounter.ReadBackMap((void**)&counter);
-        uint listed = counter[0];
-        uint wanted = counter[1];
-        emissiveCounter.ReadBackUnMap();
-        emissiveTriangleCount = listed;
-        EnsureEmissiveCapacity(wanted);
+        uint wanted = 0;
+        if (emissiveCounter.readbackgpuData.GetResource() != nullptr)
+        {
+            uint* counter = nullptr;
+            emissiveCounter.ReadBackMap((void**)&counter);
+            emissiveTriangleCount = counter[0];
+            wanted = counter[1];
+            emissiveCounter.ReadBackUnMap();
+        }
+        EnsureLightCapacity(sceneLightCount + wanted);
     }
 
     void Off()
@@ -837,10 +845,13 @@ struct RayTracingContext
         TLAS.Release();
         emissiveInstances.Release();
         emissiveTriangles.Release();
-        emissiveCdf.Release();
-        emissiveGuide.Release();
         emissiveCounter.Release();
-        emissiveArgs.Release();
+        lightWeights.Release();
+        lightCdf.Release();
+        lightGuide.Release();
+        lightFeedbackCount.Release();
+        lightNextIndex.Release();
+        lightArgs.Release();
         SHARCHash.Release();
         SHARCAccumulation.Release();
         SHARCResolved.Release();
@@ -1050,6 +1061,7 @@ public:
         commonResourcesIndices.cameraCount = viewWorld.cameras->Size();
         commonResourcesIndices.lightsHeapIndex = viewWorld.lights->gpuData.srv.offset;
         commonResourcesIndices.lightCount = viewWorld.lights->Size();
+        commonResourcesIndices.directionalLightCount = viewWorld.directionalLightCount;
         commonResourcesIndices.fogVolumesHeapIndex = viewWorld.fogVolumes->gpuData.srv.offset;
         commonResourcesIndices.fogVolumeCount = viewWorld.fogVolumes->Size();
         commonResourcesIndices.materialsHeapIndex = viewWorld.materials.GetResource().srv.offset;
@@ -1152,17 +1164,22 @@ public:
         rayTracingContextParams.BVH = raytracingContext.TLAS.srv.offset;
         if (!albedoFallback)
         {
-            raytracingContext.ReadEmissiveCounter();
+            raytracingContext.ResizeLightList(viewWorld.lights->Size());
             rayTracingContextParams.emissiveInstancesIndex = raytracingContext.emissiveInstances.GetResource().uav.offset;
             rayTracingContextParams.emissiveTrianglesIndex = raytracingContext.emissiveTriangles.GetResource().uav.offset;
-            rayTracingContextParams.emissiveCdfIndex = raytracingContext.emissiveCdf.GetResource().uav.offset;
-            rayTracingContextParams.emissiveGuideIndex = raytracingContext.emissiveGuide.GetResource().uav.offset;
             rayTracingContextParams.emissiveCounterIndex = raytracingContext.emissiveCounter.GetResource().uav.offset;
-            rayTracingContextParams.emissiveArgsIndex = raytracingContext.emissiveArgs.GetResource().uav.offset;
-            rayTracingContextParams.emissiveCapacity = raytracingContext.emissiveTriangles.Size();
+            rayTracingContextParams.lightWeightsIndex = raytracingContext.lightWeights.GetResource().uav.offset;
+            rayTracingContextParams.lightCdfIndex = raytracingContext.lightCdf.GetResource().uav.offset;
+            rayTracingContextParams.lightGuideIndex = raytracingContext.lightGuide.GetResource().uav.offset;
+            rayTracingContextParams.lightFeedbackCountIndex = raytracingContext.lightFeedbackCount.GetResource().uav.offset;
+            rayTracingContextParams.lightNextIndexIndex = raytracingContext.lightNextIndex.GetResource().uav.offset;
+            rayTracingContextParams.lightArgsIndex = raytracingContext.lightArgs.GetResource().uav.offset;
+            rayTracingContextParams.lightCapacity = raytracingContext.lightWeights.Size();
         }
         rayTracingContextParams.lightedIndex = GetRegisteredResource("lighted").uav.offset;
         rayTracingContextParams.specularHitDistanceIndex = GetRegisteredResource("specularHitDistance").uav.offset;
+        rayTracingContextParams.lightFeedbackIndex = GetRegisteredResource("lightFeedback").uav.offset;
+        rayTracingContextParams.lightTilesIndex = GetRegisteredResource("lightTiles").uav.offset;
         rayTracingContextParams.responsivityMaskIndex = GetRegisteredResource("responsivityMask").uav.offset;
         rayTracingContextParams.responsivityRawIndex = GetRegisteredResource("responsivityRaw").uav.offset;
         rayTracingContextParams.responsivityHistoryIndex0 = GetRegisteredResource("responsivityHistory0").uav.offset;
@@ -1602,13 +1619,14 @@ public:
     }
 };
 
-// The emissive triangle list NEE samples (emissiveTriangles.hlsl), built from the TLAS instances
+// The light list NEE samples (lightList.hlsl), built from the scene's lights and the TLAS instances
 // culling wrote, on the compute queue after the TLAS build.
-class EmissiveTriangles : public Pass
+class LightList : public Pass
 {
     Components::Handle<Components::Shader> countShader;
     Components::Handle<Components::Shader> prefixShader;
-    Components::Handle<Components::Shader> trianglesShader;
+    Components::Handle<Components::Shader> feedbackShader;
+    Components::Handle<Components::Shader> weightsShader;
     Components::Handle<Components::Shader> cdfShader;
     Components::Handle<Components::Shader> guideShader;
 
@@ -1617,11 +1635,12 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        countShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Count");
-        prefixShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Prefix");
-        trianglesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Triangles");
-        cdfShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Cdf");
-        guideShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\emissiveTriangles.hlsl|Guide");
+        countShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Count");
+        prefixShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Prefix");
+        feedbackShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Feedback");
+        weightsShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Weights");
+        cdfShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Cdf");
+        guideShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Guide");
     }
 
     void Render(View* view) override
@@ -1649,28 +1668,42 @@ public:
         }
         rt.emissiveInstances.GetResource().Barrier(commandBuffer.Get());
         rt.emissiveCounter.GetResource().Barrier(commandBuffer.Get());
-        rt.emissiveArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        rt.lightArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 
         {
-            Shader& triangles = *assetLibrary.Get<Shader>(trianglesShader, 0, trianglesShader.Get().id, true);
-            commandBuffer->SetCompute(triangles, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
-            commandBuffer->cmd->ExecuteIndirect(triangles.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
+            Shader& feedback = *assetLibrary.Get<Shader>(feedbackShader, 0, feedbackShader.Get().id, true);
+            commandBuffer->SetCompute(feedback, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(feedback.DispatchX(view->renderResolution.x), feedback.DispatchY(view->renderResolution.y), 1);
+        }
+        rt.lightFeedbackCount.GetResource().Barrier(commandBuffer.Get());
+
+        {
+            Shader& weights = *assetLibrary.Get<Shader>(weightsShader, 0, weightsShader.Get().id, true);
+            commandBuffer->SetCompute(weights, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
+            commandBuffer->cmd->ExecuteIndirect(weights.commandSignature, 1, rt.lightArgs.GetResourcePtr(), 0, nullptr, 0);
         }
         rt.emissiveTriangles.GetResource().Barrier(commandBuffer.Get());
+        rt.lightWeights.GetResource().Barrier(commandBuffer.Get());
+        rt.lightCdf.GetResource().Barrier(commandBuffer.Get());
+        rt.lightNextIndex.GetResource().Barrier(commandBuffer.Get());
+        rt.lightFeedbackCount.GetResource().Barrier(commandBuffer.Get());
 
         {
             Shader& cdf = *assetLibrary.Get<Shader>(cdfShader, 0, cdfShader.Get().id, true);
             commandBuffer->SetCompute(cdf, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
             commandBuffer->cmd->Dispatch(1, 1, 1);
         }
-        rt.emissiveCdf.GetResource().Barrier(commandBuffer.Get());
+        rt.lightWeights.GetResource().Barrier(commandBuffer.Get());
+        rt.lightCdf.GetResource().Barrier(commandBuffer.Get());
 
         {
             Shader& guide = *assetLibrary.Get<Shader>(guideShader, 0, guideShader.Get().id, true);
             commandBuffer->SetCompute(guide, commonResourcesIndicesAddress, viewContextAddress, 0, raytracingContextAddress);
-            commandBuffer->cmd->ExecuteIndirect(guide.commandSignature, 1, rt.emissiveArgs.GetResourcePtr(), 0, nullptr, 0);
+            commandBuffer->cmd->ExecuteIndirect(guide.commandSignature, 1, rt.lightArgs.GetResourcePtr(), 0, nullptr, 0);
         }
-        rt.emissiveArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
+        rt.lightGuide.GetResource().Barrier(commandBuffer.Get());
+        rt.lightFeedbackCount.GetResource().Barrier(commandBuffer.Get());
+        rt.lightArgs.GetResource().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
 
         rt.emissiveCounter.ReadBack(commandBuffer.Get());
 
@@ -2364,7 +2397,10 @@ class Lighting : public Pass
     ViewResource responsivityRaw{ this, "responsivityRaw", ViewTexture::Texture(DXGI_FORMAT_R8_UNORM) };
     ViewResource responsivityHistory0{ this, "responsivityHistory0", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) }; // R16F: R8 decay would stall on rounding
     ViewResource responsivityHistory1{ this, "responsivityHistory1", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
+    ViewResource lightFeedback{ this, "lightFeedback", ViewTexture::Texture(DXGI_FORMAT_R32_UINT) }; // read by the next frame's LightList
     ViewResource depth{ this, "depth" };
+    ViewResource lightTiles{ this, "lightTiles" };
+    Components::Handle<Components::Shader> lightTilesShader;
     Components::Handle<Components::Shader> rayDispatchShader;
     Components::Handle<Components::Shader> responsivityShader;
 
@@ -2373,6 +2409,8 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
+        lightTiles.Get().CreateBuffer<uint>(HLSL::LightTileCount(view->renderResolution.x) * HLSL::LightTileCount(view->renderResolution.y) * HLSL::LightTileEntries, "lightTiles");
+        lightTilesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Tiles");
         rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\pathtracer.hlsl|Query");
         responsivityShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\responsivity.hlsl|Responsivity");
 
@@ -2387,6 +2425,7 @@ public:
         responsivityRaw.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         responsivityHistory0.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         responsivityHistory1.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        lightFeedback.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Close();
         ExecuteNow();
     }
@@ -2401,6 +2440,16 @@ public:
         auto raytracingContextAddress = constantBuffer.PushConstantBuffer(&view->raytracingContext.rtParameters);
 
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // The lights of each tile of the screen, from last frame's feedback, which the path tracer then replaces
+        {
+            GPUMarker marker(commandBuffer.Get(), "lightTiles");
+            Shader& tiles = *assetLibrary.Get<Shader>(lightTilesShader, 0, lightTilesShader.Get().id, true);
+            commandBuffer->SetCompute(tiles, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(HLSL::LightTileCount(view->renderResolution.x), HLSL::LightTileCount(view->renderResolution.y), 1);
+        }
+        lightTiles.Get().Barrier(commandBuffer.Get());
+        lightFeedback.Get().Barrier(commandBuffer.Get());
 
         // Path trace: direct + indirect light into lighted
         Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader, 0, rayDispatchShader.Get().id, true);
@@ -2417,6 +2466,7 @@ public:
         lighted.Get().Barrier(commandBuffer.Get());
         specularHitDistance.Get().Barrier(commandBuffer.Get());
         responsivityRaw.Get().Barrier(commandBuffer.Get());
+        lightFeedback.Get().Barrier(commandBuffer.Get());
 
         // DLSS-RR responsivity mask: dilate the raw shadow flags, add the reprojected decayed history
         {
@@ -3763,7 +3813,7 @@ public:
     TerrainErosion terrain;
     Culling culling{ false };
     AccelerationStructure accelerationStructure;
-    EmissiveTriangles emissiveTriangles;
+    LightList lightList;
     SkyAtmosphere skyAtmosphere;
     AtmosphericScattering atmospehricScattering;
     GBuffers gBuffers;
@@ -3784,6 +3834,7 @@ public:
     Components::RenderSettingsVolume baseSettings;
     bool baseSettingsCaptured = false;
 
+    std::vector<World::Entity> previousLights; // last frame's viewWorld.lights, in order (UpdateLights)
     HLSL::HazeLayer hazeLayerData[HLSL::HazeLayerCount] = {}; // UpdateHazeLayers -> UploadAndSetup
 
     // PrepareFrameQueries -> UpdateMaterials/UpdateInstances (the graph is built once, see SysCommonIncludes.h:
@@ -3844,7 +3895,7 @@ public:
         {
             skyAtmosphere.On(this, gpu.computeQueue, "skyAtmosphere", nullptr, nullptr); // before lightingProbes/atmospehricScattering on the same queue, see SkyAtmosphere
             accelerationStructure.On(this, gpu.computeQueue, "accelerationStructure", &culling.commandBuffer, nullptr);
-            emissiveTriangles.On(this, gpu.computeQueue, "emissiveTriangles", &culling.commandBuffer, nullptr);
+            lightList.On(this, gpu.computeQueue, "lightList", &culling.commandBuffer, nullptr);
             // lightingProbes ahead of atmospehricScattering on the compute queue: graphics lighting waits on
             // lightingProbes, and the froxel fog is only read from forward/postProcessHalfRes onward, so it
             // runs alongside lighting instead of delaying it.
@@ -3892,7 +3943,7 @@ public:
         {
             skyAtmosphere.Off();
             accelerationStructure.Off();
-            emissiveTriangles.Off();
+            lightList.Off();
             atmospehricScattering.Off();
             lightingProbes.Off();
             lighting.Off();
@@ -3975,13 +4026,13 @@ public:
         {
             SUBTASKVIEWPASS(skyAtmosphere);
             SUBTASKVIEWPASS(accelerationStructure);
-            SUBTASKVIEWPASS(emissiveTriangles);
+            SUBTASKVIEWPASS(lightList);
             SUBTASKVIEWPASS(atmospehricScattering);
             SUBTASKVIEWPASS(lightingProbes);
             SUBTASKVIEWPASS(lighting);
             SUBTASKVIEWPASS(postProcessHalfRes);
             SUBTASKVIEWPASS(dlss);
-            for (tf::Task t : { skyAtmosphereTask, accelerationStructureTask, emissiveTrianglesTask, lightingProbesTask, lightingTask, atmospehricScatteringTask, postProcessHalfResTask, dlssTask })
+            for (tf::Task t : { skyAtmosphereTask, accelerationStructureTask, lightListTask, lightingProbesTask, lightingTask, atmospehricScatteringTask, postProcessHalfResTask, dlssTask })
             {
                 afterSetup.push_back(t);
                 beforePresent.push_back(t);
@@ -4306,6 +4357,15 @@ public:
         return task;
     }
 
+    // The light's index in last frame's lights: the same one unless a light came or went
+    uint PreviousLightIndex(World::Entity light, uint index)
+    {
+        if (index < previousLights.size() && previousLights[index] == light)
+            return index;
+        auto found = std::find(previousLights.begin(), previousLights.end(), light);
+        return found != previousLights.end() ? (uint)(found - previousLights.begin()) : HLSL::invalidUINT;
+    }
+
     tf::Task UpdateLights(World& world, tf::FlowBuilder& flow)
     {
         ZoneScoped;
@@ -4318,6 +4378,12 @@ public:
             {
                 ZoneScoped;
                 World::EntityList queryResult = world.Query(Components::Light::mask, 0, true);
+
+                // directional lights last, as the light list wants them (lightList.hlsl)
+                std::vector<World::Entity>& entities = queryResult.Vector();
+                auto directional = std::stable_partition(entities.begin(), entities.end(),
+                    [](World::Entity& ent) { return ent.Get<Components::Light>().type != HLSL::LightType::Directional; });
+                this->viewWorld.directionalLightCount = (uint)(entities.end() - directional);
 
                 uint entityCount = (uint)queryResult.size();
                 uint entityStep = 1;
@@ -4352,9 +4418,12 @@ public:
                     hlsllight.type = light.type;
                     hlsllight.size = light.size;
                     hlsllight.castShadow = light.castShadow ? 1u : 0u;
+                    hlsllight.previousIndex = this->PreviousLightIndex(ent, i);
 
                     this->viewWorld.lights.Get().Add(hlsllight);
                 }
+
+                this->previousLights.assign(entities.begin(), entities.end());
             }
         ).name("Update lights");
         return task;

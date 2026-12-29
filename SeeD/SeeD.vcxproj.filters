@@ -241,6 +241,9 @@
     <None Include="src\Shaders\meshCommon.hlsli">
       <Filter>Source Files\Shaders</Filter>
     </None>
+    <None Include="src\Shaders\lightPick.hlsli">
+      <Filter>Source Files\Shaders</Filter>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="src\Shaders\mesh.hlsl">
@@ -303,7 +306,7 @@
     <FxCompile Include="src\Shaders\terrainmesh.hlsl">
       <Filter>Source Files\Shaders</Filter>
     </FxCompile>
-    <FxCompile Include="src\Shaders\emissiveTriangles.hlsl">
+    <FxCompile Include="src\Shaders\lightList.hlsl">
       <Filter>Source Files\Shaders</Filter>
     </FxCompile>
     <FxCompile Include="src\Shaders\terrainErosion.hlsl">

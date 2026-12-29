@@ -138,7 +138,8 @@ namespace HLSL
         uint camerasHeapIndex;
         uint cameraCount;
         uint lightsHeapIndex;
-        uint lightCount;
+        uint lightCount;            // directional lights last
+        uint directionalLightCount;
         uint materialsHeapIndex;
         uint materialCount;
         uint instancesHeapIndex;
@@ -648,9 +649,9 @@ namespace HLSL
         float size;
         uint castShadow;
         LightType type;
+        uint previousIndex; // in last frame's lights, invalidUINT for a new one
         uint pad1;
         uint pad2;
-        uint pad3;
     };
     
     // Components::FogVolume, uploaded every frame (MainView::UpdateFogVolumes)
@@ -789,22 +790,35 @@ namespace HLSL
         float responsivityDecay;    // history kept per frame (0 = this frame only): covers the trail the shadow leaves
         uint responsivityRadius;    // soft dilation of the raw mask, in render pixels
 
-        // Emissive triangles for NEE, rebuilt every frame from the TLAS instances (emissiveTriangles.hlsl)
+        // The lights NEE samples, rebuilt every frame (lightList.hlsl). A light's index in the list:
+        // emissive triangles of the TLAS instances first, then the scene's lights in their buffer's order
         uint emissiveInstancesIndex; // EmissiveInstance per scene instance
-        uint emissiveTrianglesIndex; // EmissiveTriangle list
-        uint emissiveCdfIndex;       // float per triangle: inclusive prefix of EmissiveTriangle::power
-        uint emissiveGuideIndex;     // uint per triangle: guide[b] = first triangle whose cdf exceeds b / count of the total power
-        uint emissiveCounterIndex;   // uint[2]: triangles in the list, triangles wanted (above the capacity, the list grows)
-        uint emissiveArgsIndex;      // InstanceCullingDispatch: one thread per listed triangle
-        uint emissiveCapacity;       // triangles the list and the cdf can hold
+        uint emissiveTrianglesIndex; // EmissiveTriangle per listed triangle
+        uint emissiveCounterIndex;   // uint[3]: triangles in the list, triangles wanted (above the capacity, the list grows), triangles in last frame's list
+        uint lightWeightsIndex;      // float per light: how often it is picked, relative to the others
+        uint lightCdfIndex;          // float per light: inclusive prefix of the weights
+        uint lightGuideIndex;        // uint per light: guide[b] = first light whose cdf exceeds b / count of the total weight
+        uint lightArgsIndex;         // InstanceCullingDispatch: one thread per light
+        uint lightCapacity;          // lights the list can hold
+        uint lightFeedbackIndex;      // R32_UINT, pathtracer.hlsl: the light (index in the frame's list) that lit the pixel, or invalidUINT
+        uint lightFeedbackCountIndex; // uint per light of last frame's list: the pixels it lit
+        uint lightNextIndexIndex;     // uint per light of last frame's list: its index in this frame's
+        uint lightTilesIndex;         // uint per LightTileEntries of each tile (lightPick.hlsli)
     };
+
+    // Tiles of the screen, each with its own lights (lightList.hlsl). One more per axis than the pixels
+    // need: the tiles are shifted by up to a tile every frame.
+    static const uint LightTileSize = 8; // pixels
+    static const uint LightTileEntries = 128;
+    inline uint LightTileCount(uint pixels) { return (pixels + LightTileSize - 1) / LightTileSize + 1; }
 
     struct EmissiveInstance
     {
         uint triangleOffset; // first entry of this instance in the triangle list
         uint triangleCount;  // 0: not emissive, or not in the TLAS
         uint lowLod;         // RTInstanceLowLodBit when the TLAS holds its low BLAS
-        uint pad;
+        uint objectID;       // Instance::objectID, to tell when another instance took the slot
+        uint previousOffset; // its triangleOffset in last frame's list, invalidUINT if its triangles were not the same
     };
 
     struct EmissiveTriangle
