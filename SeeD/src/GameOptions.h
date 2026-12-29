@@ -22,6 +22,7 @@ public:
     };
     ChaseSet chaseNear = { 0.0f, 90.0f };
     ChaseSet chaseFar = { 15.0f, 30.0f };
+    float chaseDistancePower = 2.0f;    // the blend's curve: 1 is linear, higher brings the far set earlier
 
     bool keyboardDrive = true;      // the arrow keys drive the car (RCBuggy::Driver)
     // Arrow keys: seconds for throttle / steering to ramp from 0 to full (RCBuggy::Driver). 0 is instant.
@@ -80,6 +81,7 @@ public:
         follow.leadTimeFar = chaseFar.leadTime;
         follow.leadZoomFar = chaseFar.leadZoom;
         follow.leadSmoothTimeFar = chaseFar.leadSmooth;
+        follow.distancePower = chaseDistancePower;
     }
 
     void Save()
@@ -97,7 +99,7 @@ public:
 
 private:
     struct Option { const char* key; float* value; };
-    const Option options[12] =
+    const Option options[13] =
     {
         { "chaseDistanceNear", &chaseNear.distance },
         { "chaseFovNear", &chaseNear.fov },
@@ -109,6 +111,7 @@ private:
         { "chaseLeadTimeFar", &chaseFar.leadTime },
         { "chaseLeadZoomFar", &chaseFar.leadZoom },
         { "chaseLeadSmoothFar", &chaseFar.leadSmooth },
+        { "chaseDistancePower", &chaseDistancePower },
         { "keyThrottleRamp", &keyThrottleRamp },
         { "keySteeringRamp", &keySteeringRamp },
     };

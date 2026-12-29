@@ -172,6 +172,7 @@ public:
         GameOptions::ChaseSet& n = gameOptions.chaseNear;
         GameOptions::ChaseSet& f = gameOptions.chaseFar;
         Distances(&n.distance, &f.distance);
+        Slider("Power", &gameOptions.chaseDistancePower, 0.25f, 4.0f, "%.2f", "How the near values turn into the far ones between the two distances: 1 is linear, higher brings the far values earlier, lower later.", fullWidth, ImGuiSliderFlags_Logarithmic);
         NearFar("Field of view", &n.fov, &f.fov, 5.0f, 120.0f, "%.0f deg", "Lower zooms in.", ImGuiSliderFlags_Logarithmic);
         NearFar("Lead", &n.leadTime, &f.leadTime, 0.0f, 1.0f, "%.2f s", "Driver view: how far ahead of the car the camera aims, in seconds of its speed. 0 aims at the car.");
         NearFar("Lead zoom", &n.leadZoom, &f.leadZoom, 0.0f, 0.5f, "%.2f", "Driver view: how much the view widens with the lead: 0 not at all, 1 keeps the car as far from the edge of the screen as without it.");
@@ -194,10 +195,11 @@ public:
 private:
     static constexpr float columnWidth = 230.0f;    // the near column, then the far one
     static constexpr float columnGap = 14.0f;
+    static constexpr float fullWidth = columnWidth * 2.0f + columnGap;
     static constexpr float iconWidth = 104.0f;
     static constexpr float iconHeight = 40.0f;
 
-    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = columnWidth * 2.0f + columnGap, ImGuiSliderFlags flags = 0)
+    static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = fullWidth, ImGuiSliderFlags flags = 0)
     {
         ImGui::SetNextItemWidth(width);
         ImGui::SliderFloat(label, value, min, max, format, flags);
