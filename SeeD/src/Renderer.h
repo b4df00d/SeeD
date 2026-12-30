@@ -3342,6 +3342,9 @@ public:
         auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
         auto editorContextAddress = constantBuffer.PushConstantBuffer(&view->editorContext.editorContext);
 
+        // TAA.hlsl and postprocess.hlsl read depth as an SRV; left in DEPTH_WRITE for next frame's HZB
+        depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
         if (view->upscaling == HLSL::Upscaling::taa)
         {
             taaparams.lightedIndex = lighted.Get().uav.offset;
@@ -3383,6 +3386,8 @@ public:
         Shader& postProcess = *assetLibrary.Get<Shader>(postProcessShader, 0, postProcessShader.Get().id, true);
         commandBuffer->SetCompute(postProcess, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, constantBuffer.PushConstantBuffer(&ppparams));
         commandBuffer->cmd->Dispatch(postProcess.DispatchX(view->displayResolution.x), postProcess.DispatchY(view->displayResolution.y), 1);
+
+        depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
         Close();
     }

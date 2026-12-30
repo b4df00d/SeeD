@@ -121,7 +121,7 @@ OpenPBRTexCoord OpenPBRTexCoordRay(float2 uv)
 // mip sharper than it (DLSS upscales from it)
 float4 OpenPBRSampleTexture(HLSL::Material m, uint textureIndex, OpenPBRTexCoord t, float rayLod)
 {
-    Texture2D<float4> texture = ResourceDescriptorHeap[textureIndex];
+    Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(textureIndex)];
     float2 scale = float2(m.textureScaleU, m.textureScaleV);
     if (t.fixedLod)
         return texture.SampleLevel(samplerLinear, t.uv * scale, rayLod);

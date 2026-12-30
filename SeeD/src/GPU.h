@@ -1050,12 +1050,10 @@ public:
             infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE);
             //infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, TRUE);
 
-            // Pre-existing GBV noise from the third-party FidelityFX SPD component (Third\FidelityFX-SDK-v1.1.3):
-            // its 'SPD_AtomicCounter' UAV is created with StructureByteStride 4 but some bindless shader
-            // permutation reflects a 24-byte struct for that slot. Fires every frame (HZB runs every frame),
-            // which would otherwise break the debugger before a GPU-based-validation session ever reaches
-            // whatever we're actually hunting. Muted here, not fixed, since it's SDK code -- if this specific
-            // message ID starts showing a DIFFERENT resource name, that's no longer this issue.
+            // GBV noise from FidelityFX SPD (HZB, twice per frame): ffx_spd.cpp creates 'SPD_AtomicCounter'
+            // with stride 4, its shader declares struct { uint counter[6]; }. Harmless: the shader only
+            // touches element 0, at the same address with either stride. Fixing it means rebuilding AMD's
+            // prebuilt ffx_spd lib. On any other resource, this message is a bug of ours.
             D3D12_MESSAGE_ID deniedIds[] = { D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_STRUCTURED_BUFFER_STRIDE_MISMATCH };
             D3D12_INFO_QUEUE_FILTER filter = {};
             filter.DenyList.NumIDs = _countof(deniedIds);

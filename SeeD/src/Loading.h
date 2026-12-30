@@ -3027,6 +3027,19 @@ public :
         return out.name.size() > 0 && IsKnownStage(out.stage);
     }
 
+    // `line` is an #include "name", not one in a comment: `file` gets the asset path of what it includes.
+    static bool ParseInclude(const String& line, String& file)
+    {
+        size_t include = line.find("#include");
+        if (include == String::npos || line.find("//") < include)
+            return false;
+        size_t open = line.find("\"", include);
+        if (open == String::npos)
+            return false;
+        file = String(shadersPath + line.substr(open + 1, line.find("\"", open + 1) - open - 1));
+        return true;
+    }
+
     // Every variation `file` declares, following #include exactly like Parse() does: a variation
     // declared in an included file IS compilable through the includer, so the picker must list it.
     // `visited` breaks the include diamonds these shaders are full of (structs/binding/common).
@@ -3049,11 +3062,10 @@ public :
 
         while (getline(myfile, line))
         {
-            if (line.find("#include") != -1)
+            String includeFile;
+            if (ParseInclude(line, includeFile))
             {
-                size_t index = line.find("\"");
-                if (index != -1)
-                    ListVariations(String(shadersPath + line.substr(index + 1, line.find_last_of("\"") - 1 - index)), out, visited);
+                ListVariations(includeFile, out, visited);
             }
             else
             {
@@ -3092,14 +3104,10 @@ public :
 
         while (getline(myfile, line))
         {
-            if (line.find("#include") != -1)
+            String includeFile;
+            if (ParseInclude(line, includeFile))
             {
-                size_t index = line.find("\"");
-                if (index != -1)
-                {
-                    String includeFile = String((shadersPath + line.substr(index + 1, line.find_last_of("\"") - 1 - index)).c_str());
-                    compiled |= Parse(shader, includeFile, shaderName, declaredTargets);
-                }
+                compiled |= Parse(shader, includeFile, shaderName, declaredTargets);
                 continue;
             }
 
