@@ -198,7 +198,9 @@ private:
     void BakeOMM(const ImportedScene::Material& material, MeshData& mesh, assetID meshId)
     {
         ZoneScoped;
-        if (!material.alphaTested || material.values.textureScale.x != 1.0f || material.values.textureScale.y != 1.0f)
+        if (!material.alphaTested || material.values.noRayTracing)
+            return;
+        if (material.values.textureScale.x != 1.0f || material.values.textureScale.y != 1.0f)
             return; // micromaps are baked over the mesh uvs, unscaled
 
         String texName;

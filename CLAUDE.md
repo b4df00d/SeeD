@@ -24,6 +24,12 @@ Roadmap in [TODO.md](TODO.md).
 9. **Relative paths only.** The build, project loading and the tools never depend on
    where the repo or a project sits on disk.
 
+## Making scenes
+
+- Make what emits light a mesh of its own, with an even `emissionColor`, whenever possible. Avoid relying on an
+  emission texture alone. Every triangle of an emissive material is sampled as a light, so the dark texels of a
+  texture waste samples, and with `rayHitTextures` off ray hits see the whole surface glow at the texture's average.
+
 ## Profiling a frame with Nsight
 
 1. The user captures a **GPU Trace** in Nsight Graphics, aimed at the spot that matters.

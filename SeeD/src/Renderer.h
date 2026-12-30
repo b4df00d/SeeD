@@ -122,6 +122,8 @@ struct RenderSettings
     NVSDK_NGX_DLSS_Hint_Render_Preset dlssPreset = NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
     NVSDK_NGX_RayReconstruction_Hint_Render_Preset dlssdPreset = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
 
+    bool rayHitTextures = true;         // ray hits read the material textures; false: their averages only, faster (RayShader)
+
     // ray tracing, copied into HLSL::RTParameters every frame (View::SetupRayTracingContextParams)
     float SHARCSceneScale = 20.0f;
     float SHARCRadianceScale = 1000.0f;     // SHARC's fixed-point accumulation factor (NVIDIA's suggested start): at 1, cached radiance below 1 truncates to 0
@@ -558,6 +560,18 @@ public:
         return result;
     }
 };
+
+uint PackUnorm(float r, float g, float b, float a)
+{
+    auto unorm = [](float v) { return (uint)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return unorm(r) | unorm(g) << 8 | unorm(b) << 16 | unorm(a) << 24;
+}
+
+// Unpacked by openpbr.hlsli's OpenPBRUnpackAverage: a color as its square root, and a value
+uint PackAverage(const TextureAverage& color, float value)
+{
+    return PackUnorm(sqrtf(color.color[0]), sqrtf(color.color[1]), sqrtf(color.color[2]), value);
+}
 
 // life time : frame
 struct ViewWorld
@@ -1619,6 +1633,26 @@ public:
     }
 };
 
+// A ray tracing shader in its two versions: hits read the material textures, or only their averages
+// (RT_MATERIAL_AVERAGES, openpbr.hlsli). Each is compiled the first time it is asked for.
+struct RayShader
+{
+    Components::Handle<Components::Shader> textures;
+    Components::Handle<Components::Shader> averages;
+
+    void On(const char* path)
+    {
+        textures.GetPermanent().id = assetLibrary.AddHardCoded(path);
+        averages.GetPermanent().id = assetLibrary.AddHardCoded(std::format("{}Averages", path));
+    }
+
+    Shader& Get()
+    {
+        Components::Handle<Components::Shader>& shader = renderSettings.rayHitTextures ? textures : averages;
+        return *assetLibrary.Get<Shader>(shader, 0, shader.Get().id, true);
+    }
+};
+
 // The light list NEE samples (lightList.hlsl), built from the scene's lights and the TLAS instances
 // culling wrote, on the compute queue after the TLAS build.
 class LightList : public Pass
@@ -2321,7 +2355,7 @@ public:
 
 class LightingProbes : public Pass
 {
-    Components::Handle<Components::Shader> rayDispatchShader;
+    RayShader rayDispatchShader;
     Components::Handle<Components::Shader> resolveShader;
     ViewResource depth{ this, "depth" };
 
@@ -2331,7 +2365,7 @@ public:
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
 
-        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\pathtracer.hlsl|Update");
+        rayDispatchShader.On("src\\Shaders\\pathtracer.hlsl|Update");
         resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\SHARCResolve.hlsl|sharcResolve");
 
     }
@@ -2355,7 +2389,7 @@ public:
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         // Trace rays with updatte defined (very low resolution, only for SHARC update)
-        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader, 0, rayDispatchShader.Get().id, true);
+        Shader& rayDispatch = rayDispatchShader.Get();
         // global root sig for ray tracing is the same as compute shaders
         commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
 
@@ -2401,7 +2435,7 @@ class Lighting : public Pass
     ViewResource depth{ this, "depth" };
     ViewResource lightTiles{ this, "lightTiles" };
     Components::Handle<Components::Shader> lightTilesShader;
-    Components::Handle<Components::Shader> rayDispatchShader;
+    RayShader rayDispatchShader;
     Components::Handle<Components::Shader> responsivityShader;
 
 public:
@@ -2411,7 +2445,7 @@ public:
         ZoneScoped;
         lightTiles.Get().CreateBuffer<uint>(HLSL::LightTileCount(view->renderResolution.x) * HLSL::LightTileCount(view->renderResolution.y) * HLSL::LightTileEntries, "lightTiles");
         lightTilesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Tiles");
-        rayDispatchShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\pathtracer.hlsl|Query");
+        rayDispatchShader.On("src\\Shaders\\pathtracer.hlsl|Query");
         responsivityShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\responsivity.hlsl|Responsivity");
 
         Open();
@@ -2452,7 +2486,7 @@ public:
         lightFeedback.Get().Barrier(commandBuffer.Get());
 
         // Path trace: direct + indirect light into lighted
-        Shader& rayDispatch = *assetLibrary.Get<Shader>(rayDispatchShader, 0, rayDispatchShader.Get().id, true);
+        Shader& rayDispatch = rayDispatchShader.Get();
         // global root sig for ray tracing is the same as compute shaders
         commandBuffer->SetRaytracing(rayDispatch, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
         D3D12_DISPATCH_RAYS_DESC drd = rayDispatch.GetRTDesc();
@@ -3116,7 +3150,7 @@ class AtmosphericScattering : public Pass
     ViewResource atmosphericScatteringFroxels{ this, "atmosphericScatteringFroxels" };
     ViewResource atmosphericScatteringHistoryFroxels{ this, "atmosphericScatteringHistoryFroxels" };
     ViewResource depth{ this, "depth" };
-    Components::Handle<Components::Shader> atmosphericScatteringShader;
+    RayShader atmosphericScatteringShader;
     Components::Handle<Components::Shader> atmosphericScatteringReprojectionShader;
     Components::Handle<Components::Shader> atmosphericScatteringAccumulationShader;
 
@@ -3132,7 +3166,7 @@ public:
         froxelsBuffer.Get().CreateBuffer<HLSL::Froxels>(2, "froxelsBuffer");
         atmosphericScatteringFroxels.Get().CreateTexture(atmoSize, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "atmosphericScatteringFroxels");
         atmosphericScatteringHistoryFroxels.Get().CreateTexture(atmoSize, DXGI_FORMAT_R16G16B16A16_FLOAT, false, "atmosphericScatteringHistoryFroxels");
-        atmosphericScatteringShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Update");
+        atmosphericScatteringShader.On("src\\Shaders\\AtmosphericScattering.hlsl|Update");
         atmosphericScatteringReprojectionShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Reprojection");
         atmosphericScatteringAccumulationShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\AtmosphericScattering.hlsl|Accumulation");
 
@@ -3160,7 +3194,7 @@ public:
         Open();
 
         // Trace atmospheric scattering froxels
-        Shader& atmosphericScattering = *assetLibrary.Get<Shader>(atmosphericScatteringShader, 0, atmosphericScatteringShader.Get().id, true);
+        Shader& atmosphericScattering = atmosphericScatteringShader.Get();
 
         auto commonResourcesIndicesAddress = constantBuffer.PushConstantBuffer(&view->viewWorld.commonResourcesIndices);
         auto viewContextAddress = constantBuffer.PushConstantBuffer(&view->viewContext.viewContext);
@@ -4328,7 +4362,8 @@ public:
 
                         // bindless SRV index of a texture slot; ~0 when unset or not streamed in yet.
                         // The material holds its texture of slot s in its holder slot s (0 is the shader).
-                        auto textureIndex = [materialEnt](Components::Handle<Components::Texture> handle, uint slot) -> uint
+                        TextureAverage averages[12];
+                        auto textureIndex = [materialEnt, &averages](Components::Handle<Components::Texture> handle, uint slot) -> uint
                         {
                             assetID id = assetID::Invalid;
                             int priority = 0;
@@ -4338,8 +4373,11 @@ public:
                                 id = handle.Get().id;
                                 priority = ent.Has<Components::AssetPriority>() ? ent.Get<Components::AssetPriority>().value : 0;
                             }
-                            Resource* texture = assetLibrary.Get<Resource>(materialEnt, slot, id, false, priority);
-                            return texture ? texture->srv.offset : ~0u;
+                            LoadedTexture* texture = assetLibrary.Get<LoadedTexture>(materialEnt, slot, id, false, priority);
+                            if (texture == nullptr)
+                                return ~0u;
+                            averages[slot] = texture->average;
+                            return texture->srv.offset;
                         };
                         material.baseColorTexture = textureIndex(materialCmp.baseColorTexture, 1);
                         material.specularRoughnessTexture = textureIndex(materialCmp.specularRoughnessTexture, 2);
@@ -4354,6 +4392,13 @@ public:
                         material.fuzzRoughnessTexture = textureIndex(materialCmp.fuzzRoughnessTexture, 11);
                         material.textureScaleU = materialCmp.textureScale.x;
                         material.textureScaleV = materialCmp.textureScale.y;
+
+                        material.baseAverage = PackAverage(averages[1], averages[2].value);
+                        material.emissionAverage = PackAverage(averages[5], averages[3].value);
+                        material.coatAverage = PackAverage(averages[7], averages[6].value);
+                        material.fuzzAverage = PackAverage(averages[10], averages[9].value);
+                        float opacity = materialCmp.alphaCutoff == 0.0f ? averages[1].alpha : 1.0f; // where a ray hits a cutout, it is solid
+                        material.otherAverage = PackUnorm(averages[8].value, averages[11].value, opacity, 1.0f);
                     }
                     frameWorld.materials.AddOrUpdate(World::Entity(queryResult[i + subQuery].Get<Components::Entity>()), material);
                 }

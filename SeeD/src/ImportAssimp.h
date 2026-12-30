@@ -289,6 +289,16 @@ namespace ImportAssimp
 
             out.materials.push_back(material);
         }
+
+        // Materials left out of ray tracing: names in an extra of the root node, assimp drops a glTF material's own extras
+        aiString noRayTracing;
+        if (scene->mRootNode->mMetaData == nullptr || !scene->mRootNode->mMetaData->Get("seed_no_ray_tracing", noRayTracing))
+            return;
+        std::istringstream names(noRayTracing.C_Str());
+        for (std::string name; names >> name;)
+            for (ImportedScene::Material& material : out.materials)
+                if (material.name == name.c_str())
+                    material.values.noRayTracing = true;
     }
 
     inline void ReadLights(const aiScene* scene, const std::unordered_map<const aiNode*, uint>& nodeIndex, ImportedScene& out)

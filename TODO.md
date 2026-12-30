@@ -260,3 +260,13 @@ https://github.com/NVIDIA-RTX/RTXPT (our own version of its algorithm, not a por
   Not fewer than 4: 2 is noisier on Cricket Hollow, 1 explodes.
 - The mean must stay where it is: 1.04 direct, 1.05 full. That offset is not the sampler's: cornell, with its
   single bulb, reads 1.045 too (against Blender 5.3).
+
+## [X] 36. One average value per material at ray hits (no texture fetch at ray hits).
+- `rayHitTextures` in the Rendering window, saved in the project. Off: the RT shaders are compiled with
+  RT_MATERIAL_AVERAGES and a hit reads its material's packed averages instead of the textures.
+- A texture's average is computed once, the first time it is loaded, and kept in its .texver (TextureAverage).
+- Gain measured 2026-12-30: 0.11 ms of a 7.76 ms GPU frame, same image within noise (RTX 4080, 4K, DLSS Ultra
+  Performance, Cricket Hollow park). It has to be compiled out: a runtime branch gave 0.07 of the 0.18 ms that
+  skipping every fetch gave in a first test.
+- Known loss: sharp reflections of textured surfaces, emission textures (hence even emitters, see CLAUDE.md).
+- The alpha test keeps its texture: a leaf's outline is inside its triangles.

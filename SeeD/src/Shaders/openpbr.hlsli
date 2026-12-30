@@ -117,6 +117,29 @@ OpenPBRTexCoord OpenPBRTexCoordRay(float2 uv)
     return t;
 }
 
+#ifndef RT_MATERIAL_AVERAGES
+#define RT_MATERIAL_AVERAGES 0
+#endif // RT_MATERIAL_AVERAGES
+
+// Ray hits read the average of each texture, kept in the material, and no texture. Compiled out: behind a
+// runtime branch the fetches still cost most of their price.
+bool OpenPBRUsesAverages(OpenPBRTexCoord t)
+{
+    return RT_MATERIAL_AVERAGES && t.fixedLod;
+}
+
+float4 OpenPBRUnpackUnorm(uint packed)
+{
+    return float4(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF, packed >> 24) / 255.0f;
+}
+
+// rgb a color, stored as its square root
+float4 OpenPBRUnpackAverage(uint packed)
+{
+    float4 v = OpenPBRUnpackUnorm(packed);
+    return float4(v.rgb * v.rgb, v.a);
+}
+
 // A texture slot of m at uv * textureScale. rayLod: the mip a ray hit reads; a footprint reads one
 // mip sharper than it (DLSS upscales from it)
 float4 OpenPBRSampleTexture(HLSL::Material m, uint textureIndex, OpenPBRTexCoord t, float rayLod)
@@ -128,17 +151,63 @@ float4 OpenPBRSampleTexture(HLSL::Material m, uint textureIndex, OpenPBRTexCoord
     return texture.SampleGrad(samplerLinear, t.uv * scale, t.ddx * scale * 0.5f, t.ddy * scale * 0.5f);
 }
 
-// normal / tangent / bitangent: interpolated world-space vertex frame (tangent and bitangent may be
-// 0 where the caller has none: the normal map is then skipped).
 // emission_luminance * emission_color as radiance, also what NEE samples on an emissive triangle
 float3 OpenPBREmission(HLSL::Material m, OpenPBRTexCoord uv)
 {
     float3 emissionColor = m.emissionColorLuminance.rgb;
-    if (m.emissionTexture != HLSL::invalidUINT)
+    if (OpenPBRUsesAverages(uv))
+        emissionColor *= OpenPBRUnpackAverage(m.emissionAverage).rgb;
+    else if (m.emissionTexture != HLSL::invalidUINT)
         emissionColor *= SRGBToLinear(OpenPBRSampleTexture(m, m.emissionTexture, uv, 1).rgb);
     return emissionColor * (m.emissionColorLuminance.a * OpenPBRNitsToRadiance);
 }
 
+void OpenPBRApplyTextures(HLSL::Material m, OpenPBRTexCoord uv, inout OpenPBRSurface s)
+{
+    if (m.baseColorTexture != HLSL::invalidUINT)
+    {
+        float4 t = OpenPBRSampleTexture(m, m.baseColorTexture, uv, 1);
+        s.base_color *= SRGBToLinear(t.rgb);
+        s.geometry_opacity *= t.a; // alpha is linear coverage
+    }
+    if (m.specularRoughnessTexture != HLSL::invalidUINT)
+        s.specular_roughness *= OpenPBRSampleTexture(m, m.specularRoughnessTexture, uv, 3).r;
+    if (m.baseMetalnessTexture != HLSL::invalidUINT)
+        s.base_metalness *= OpenPBRSampleTexture(m, m.baseMetalnessTexture, uv, 3).r;
+    if (m.coatWeightTexture != HLSL::invalidUINT)
+        s.coat_weight *= OpenPBRSampleTexture(m, m.coatWeightTexture, uv, 3).r;
+    if (m.coatColorTexture != HLSL::invalidUINT)
+        s.coat_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.coatColorTexture, uv, 3).rgb);
+    if (m.coatRoughnessTexture != HLSL::invalidUINT)
+        s.coat_roughness *= OpenPBRSampleTexture(m, m.coatRoughnessTexture, uv, 3).r;
+    if (m.fuzzWeightTexture != HLSL::invalidUINT)
+        s.fuzz_weight *= OpenPBRSampleTexture(m, m.fuzzWeightTexture, uv, 3).r;
+    if (m.fuzzColorTexture != HLSL::invalidUINT)
+        s.fuzz_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.fuzzColorTexture, uv, 3).rgb);
+    if (m.fuzzRoughnessTexture != HLSL::invalidUINT)
+        s.fuzz_roughness *= OpenPBRSampleTexture(m, m.fuzzRoughnessTexture, uv, 3).r;
+}
+
+void OpenPBRApplyAverages(HLSL::Material m, inout OpenPBRSurface s)
+{
+    float4 base = OpenPBRUnpackAverage(m.baseAverage);
+    float4 coat = OpenPBRUnpackAverage(m.coatAverage);
+    float4 fuzz = OpenPBRUnpackAverage(m.fuzzAverage);
+    float4 other = OpenPBRUnpackUnorm(m.otherAverage);
+    s.base_color *= base.rgb;
+    s.specular_roughness *= base.a;
+    s.base_metalness *= OpenPBRUnpackUnorm(m.emissionAverage).a;
+    s.coat_color *= coat.rgb;
+    s.coat_weight *= coat.a;
+    s.coat_roughness *= other.r;
+    s.fuzz_color *= fuzz.rgb;
+    s.fuzz_weight *= fuzz.a;
+    s.fuzz_roughness *= other.g;
+    s.geometry_opacity *= other.b;
+}
+
+// normal / tangent / bitangent: interpolated world-space vertex frame (tangent and bitangent may be
+// 0 where the caller has none: the normal map is then skipped).
 OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 normal, float3 tangent, float3 bitangent)
 {
     OpenPBRSurface s;
@@ -179,28 +248,10 @@ OpenPBRSurface ResolveOpenPBR(HLSL::Material m, OpenPBRTexCoord uv, float3 norma
     s.geometry_opacity                    = m.base.z;
     s.geometry_thin_walled                = (m.flags & HLSL::MaterialFlagThinWalled) != 0;
 
-    if (m.baseColorTexture != HLSL::invalidUINT)
-    {
-        float4 t = OpenPBRSampleTexture(m, m.baseColorTexture, uv, 1);
-        s.base_color *= SRGBToLinear(t.rgb);
-        s.geometry_opacity *= t.a; // alpha is linear coverage
-    }
-    if (m.specularRoughnessTexture != HLSL::invalidUINT)
-        s.specular_roughness *= OpenPBRSampleTexture(m, m.specularRoughnessTexture, uv, 3).r;
-    if (m.baseMetalnessTexture != HLSL::invalidUINT)
-        s.base_metalness *= OpenPBRSampleTexture(m, m.baseMetalnessTexture, uv, 3).r;
-    if (m.coatWeightTexture != HLSL::invalidUINT)
-        s.coat_weight *= OpenPBRSampleTexture(m, m.coatWeightTexture, uv, 3).r;
-    if (m.coatColorTexture != HLSL::invalidUINT)
-        s.coat_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.coatColorTexture, uv, 3).rgb);
-    if (m.coatRoughnessTexture != HLSL::invalidUINT)
-        s.coat_roughness *= OpenPBRSampleTexture(m, m.coatRoughnessTexture, uv, 3).r;
-    if (m.fuzzWeightTexture != HLSL::invalidUINT)
-        s.fuzz_weight *= OpenPBRSampleTexture(m, m.fuzzWeightTexture, uv, 3).r;
-    if (m.fuzzColorTexture != HLSL::invalidUINT)
-        s.fuzz_color *= SRGBToLinear(OpenPBRSampleTexture(m, m.fuzzColorTexture, uv, 3).rgb);
-    if (m.fuzzRoughnessTexture != HLSL::invalidUINT)
-        s.fuzz_roughness *= OpenPBRSampleTexture(m, m.fuzzRoughnessTexture, uv, 3).r;
+    if (OpenPBRUsesAverages(uv))
+        OpenPBRApplyAverages(m, s);
+    else
+        OpenPBRApplyTextures(m, uv, s);
 
     s.emission = OpenPBREmission(m, uv);
 

@@ -1141,6 +1141,8 @@ public:
 
         if (ImGui::CollapsingHeader("Ray Tracing", ImGuiTreeNodeFlags_DefaultOpen))
         {
+            ImGui::Checkbox("rayHitTextures", &rt.rayHitTextures);
+            ImGui::SetItemTooltip("What rays hit reads its material textures. Off: only each texture's average, compiled without the fetches (faster).\nSharp reflections and textured emitters lose their detail; what the camera sees directly keeps its textures.");
             ImGui::SliderFloat("specularHitTRayRoughness", &rt.specularHitTRayRoughnessMax, 0, 1);
             ImGui::SetItemTooltip("DLSS-RR specular hitT guide: trace an extra specular ray on primary surfaces rougher than 0 and below this roughness when the path picked the diffuse lobe. 0 = never (cheapest, blurrier reflections under motion).");
             {

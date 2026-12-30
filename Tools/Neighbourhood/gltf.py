@@ -365,8 +365,6 @@ class Scene:
             if "glow" in m:                 # radiance of a lit surface
                 out["emissiveFactor"] = list(m.get("glow_color", (1, 1, 1)))
                 out["extensions"]["KHR_materials_emissive_strength"] = {"emissiveStrength": m["glow"]}
-                if "glow_map" in m:
-                    out["emissiveTexture"] = texture(m["glow_map"] + ".png")
             if "map" in m:
                 pbr["baseColorTexture"] = texture(m["map"] + ".png")
             if "bump" in m:
@@ -376,6 +374,8 @@ class Scene:
             if m.get("two_sided"):
                 out["doubleSided"] = True
             materials.append(out)
+        decals = [name for name, m in self.materials.items() if m.get("decal")]
+        self.nodes[0]["extras"] = {"seed_no_ray_tracing": " ".join(decals)}
         gltf = {"asset": {"version": "2.0", "generator": "SeeD Tools/Neighbourhood"}, "extensionsUsed": ["KHR_lights_punctual", "KHR_materials_specular", "KHR_materials_clearcoat", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_emissive_strength"],
                 "extensions": {"KHR_lights_punctual": {"lights": self.lights}},
                 "scene": 0, "scenes": [{"nodes": [0]}], "nodes": self.nodes, "meshes": self.meshes,

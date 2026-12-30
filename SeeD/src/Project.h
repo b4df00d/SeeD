@@ -206,6 +206,7 @@ public:
         f << "distanceCullingValueRT " << options.distanceCullingValueRT << "\n";
 
         const RenderSettings& rt = renderSettings;
+        f << "rayHitTextures " << (rt.rayHitTextures ? 1 : 0) << "\n";
         f << "SHARCSceneScale " << rt.SHARCSceneScale << "\n";
         f << "SHARCRadianceScale " << rt.SHARCRadianceScale << "\n";
         f << "SHARCRoughnessThreshold " << rt.SHARCRoughnessThreshold << "\n";
@@ -368,6 +369,7 @@ private:
                 else if (key == "lodDistanceMultiplier") lodDistanceMultiplier = std::stof(val);
                 else if (key == "distanceCullingValue") distanceCullingValue = std::stof(val);
                 else if (key == "distanceCullingValueRT") distanceCullingValueRT = std::stof(val);
+                else if (key == "rayHitTextures") renderSettings.rayHitTextures = std::stoi(val) != 0;
                 else if (key == "SHARCSceneScale") renderSettings.SHARCSceneScale = std::stof(val);
                 else if (key == "SHARCRadianceScale") renderSettings.SHARCRadianceScale = std::stof(val);
                 else if (key == "SHARCRoughnessThreshold") renderSettings.SHARCRoughnessThreshold = std::stof(val);

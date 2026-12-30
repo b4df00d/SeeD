@@ -186,7 +186,7 @@ namespace Components
         Handle<Texture> specularRoughnessTexture; // r
         Handle<Texture> baseMetalnessTexture;     // r
         Handle<Texture> normalTexture;            // tangent space
-        Handle<Texture> emissionTexture;          // rgb emission_color (sRGB)
+        Handle<Texture> emissionTexture;          // rgb emission_color (sRGB). Prefer a separate mesh for what glows: each triangle is sampled as a light, dark texels included
         Handle<Texture> coatWeightTexture;        // r
         Handle<Texture> coatColorTexture;         // rgb coat_color (sRGB)
         Handle<Texture> coatRoughnessTexture;     // r

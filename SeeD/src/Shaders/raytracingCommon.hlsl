@@ -459,8 +459,8 @@ float LightSampleWeight(LightSample light, float bsdfPdf)
 // -------------------------------------------------------------------------
 //    Alpha test
 // -------------------------------------------------------------------------
-// Only TLAS instances of alpha-tested materials (alphaCutoff != 0) run any-hit shaders, every other
-// one is FORCE_OPAQUE (culling.hlsl). Coverage below 0.5 lets the ray through.
+// Only full-detail instances of alpha-tested materials (alphaCutoff != 0) without micromaps run any-hit
+// shaders (culling.hlsl). Coverage below 0.5 lets the ray through.
 
 // any-hit of the radiance rays: keep looking for the closest hit
 void AlphaTestAnyHit(Attributes attrib)

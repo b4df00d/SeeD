@@ -288,19 +288,33 @@ public:
     virtual void Compact(CommandBuffer& cb) {}
 };
 
+// The average texel of a texture, white when there is none: what a ray hit reads instead of the texture
+// with RenderSettings::rayHitTextures off. Weighted by alpha, a ray only hits what is there.
+struct TextureAverage
+{
+    float color[3] = { 1.0f, 1.0f, 1.0f };  // decoded from sRGB, for the textures that hold a color
+    float value = 1.0f;                     // red as stored, for the others
+    float alpha = 1.0f;
+};
+
+struct LoadedTexture : Resource
+{
+    TextureAverage average;
+};
+
 class TextureLoader : public AssetLoader
 {
 public:
     AssetCatalog& catalog;
     explicit TextureLoader(AssetCatalog& catalog) : catalog(catalog) {}
 
-    AssetStore<Resource> store;
+    AssetStore<LoadedTexture> store;
     ID3D12Fence* fence = nullptr;               // DirectStorage signals it once a texture is written
     std::atomic<UINT64> fenceValue = 0;
 
     struct PreparedTexture : Prepared
     {
-        Resource texture;
+        LoadedTexture texture;
         IDStorageFile* file = nullptr;          // open until DirectStorage has read it
         UINT64 written = 0;                     // fence value once DirectStorage wrote it
         ~PreparedTexture() { if (file) file->Release(); }
@@ -309,9 +323,10 @@ public:
     std::unique_ptr<Prepared> Prepare(const AssetCatalog::Asset& asset) override
     {
         auto prepared = std::make_unique<PreparedTexture>();
-        prepared->texture = Read(asset.path, asset.originalFilePath, prepared->file, prepared->written);
+        (Resource&)prepared->texture = Read(asset.path, asset.originalFilePath, prepared->file, prepared->written);
         if (prepared->texture.allocation == nullptr)
             return nullptr;
+        prepared->texture.average = Average(asset.path);
         return prepared;
     }
 
@@ -443,6 +458,99 @@ public:
             queue->Submit();
         }
         return resource;
+    }
+
+    // Computed the first time the texture is loaded, then kept in its .texver, after the import version.
+    TextureAverage Average(const String& path)
+    {
+        ZoneScoped;
+        String base = path.substr(0, path.length() - 4);
+        String versionPath = base + ".texver";
+        uint32_t version = 0;
+        TextureAverage average;
+        {
+            std::ifstream fin(versionPath, std::ios::binary);
+            fin.read((char*)&version, sizeof(version));
+            if (fin.read((char*)&average, sizeof(average)))
+                return average;
+        }
+        if (!ComputeAverage(path, base + ".meta", average))
+        {
+            IOs::Log("Texture {}: could not compute its average, ray hits see it white", path.c_str());
+            return TextureAverage{};
+        }
+        std::ofstream fout(versionPath, std::ios::binary | std::ios::trunc);
+        fout.write((const char*)&version, sizeof(version));
+        fout.write((const char*)&average, sizeof(average));
+        return average;
+    }
+
+    // Over mip 1, the one ray hits read. A coarser mip averages sRGB-encoded values: too dark.
+    static bool ComputeAverage(const String& path, const String& metaPath, TextureAverage& average)
+    {
+        ZoneScoped;
+        DirectStorageSampleTextureMetadataHeader metadata = {};
+        std::ifstream meta(metaPath, std::ios::binary);
+        std::ifstream file(path, std::ios::binary);
+        if (!meta.read((char*)&metadata, sizeof(metadata)) || !file.seekg(metadata.resourceOffset))
+            return false;
+        std::vector<uint8_t> texels(metadata.resourceSizeCompressed);
+        if (!file.read((char*)texels.data(), texels.size()))
+            return false;
+        if (metadata.compressionFormat != DSTORAGE_COMPRESSION_FORMAT_NONE)
+        {
+            std::vector<uint8_t> packed = std::move(texels);
+            texels.resize(metadata.resourceSizeUncompressed);
+            IDStorageCompressionCodec* codec;
+            if (FAILED(DStorageCreateCompressionCodec(metadata.compressionFormat, 1, IID_PPV_ARGS(&codec))))
+                return false;
+            size_t written = 0;
+            HRESULT hr = codec->DecompressBuffer(packed.data(), packed.size(), texels.data(), texels.size(), &written);
+            codec->Release();
+            if (FAILED(hr))
+                return false;
+        }
+
+        uint mip = metadata.resourceDesc.MipLevels > 1 ? 1 : 0;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[2];
+        UINT rowCounts[2];
+        gpu.device->GetCopyableFootprints(&metadata.resourceDesc, 0, mip + 1, 0, footprints, rowCounts, nullptr, nullptr);
+        size_t rowPitch = footprints[mip].Footprint.RowPitch;
+        size_t width = std::max<size_t>(metadata.resourceDesc.Width >> mip, 1);
+        size_t height = std::max<size_t>(metadata.resourceDesc.Height >> mip, 1);
+        DirectX::Image image = { width, height, metadata.resourceDesc.Format, rowPitch, rowPitch * rowCounts[mip], texels.data() + footprints[mip].Offset };
+
+        DirectX::ScratchImage rgba;
+        HRESULT hr = DirectX::IsCompressed(image.format)
+            ? DirectX::Decompress(image, DXGI_FORMAT_R8G8B8A8_UNORM, rgba)
+            : image.format == DXGI_FORMAT_R8G8B8A8_UNORM ? rgba.InitializeFromImage(image)
+            : DirectX::Convert(image, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, rgba);
+        if (FAILED(hr))
+            return false;
+
+        float linear[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            float encoded = i / 255.0f;
+            linear[i] = encoded <= 0.04045f ? encoded / 12.92f : powf((encoded + 0.055f) / 1.055f, 2.4f);
+        }
+        double color[3] = {}, value = 0.0, alpha = 0.0;
+        const DirectX::Image* texture = rgba.GetImage(0, 0, 0);
+        for (size_t y = 0; y < height; y++)
+        {
+            const uint8_t* texel = texture->pixels + y * texture->rowPitch;
+            for (size_t x = 0; x < width; x++, texel += 4)
+            {
+                double a = texel[3] / 255.0;
+                for (uint c = 0; c < 3; c++)
+                    color[c] += linear[texel[c]] * a;
+                value += texel[0] / 255.0 * a;
+                alpha += a;
+            }
+        }
+        double weight = std::max(alpha, 1e-6);
+        average = { { float(color[0] / weight), float(color[1] / weight), float(color[2] / weight) }, float(value / weight), float(alpha / (width * height)) };
+        return true;
     }
 
     // Find best compressino for the given asset.

@@ -408,8 +408,15 @@ namespace HLSL
 
         float textureScaleU;             // every slot reads uv * textureScale
         float textureScaleV;
+
+        // the average of each texture (TextureAverage, Loading.h), for ray hits that read none: UNORM8 x 4,
+        // colors as square roots
+        uint baseAverage;                // rgb base_color, a specular_roughness
+        uint emissionAverage;            // rgb emission_color, a base_metalness
+        uint coatAverage;                // rgb coat_color, a coat_weight
+        uint fuzzAverage;                // rgb fuzz_color, a fuzz_weight
+        uint otherAverage;               // r coat_roughness, g fuzz_roughness, b geometry_opacity
         uint _pad1;
-        uint _pad2;
     };
     
     struct TerrainErosionParameters

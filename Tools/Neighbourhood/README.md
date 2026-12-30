@@ -59,6 +59,9 @@ takes them out of every mesh that lies there: asphalt, slabs, driveways, chalk. 
 a dip of a centimetre. What spills over an edge (earth, sand, gravel) is a `paving.lip`.
 
 A node's components are written as in a .seed file, in its `seed_components` extra.
+What lies paper-thin on the ground (chalk, paint, stains, tyre marks, earth) is a `decal` in `materials.py`: drawn, but left out
+of ray tracing and of the micromap bake, through the `seed_no_ray_tracing` extra of the root node.
+What glows (`glow` in `materials.py`) is geometry of its own in one even colour, never a texture: see `lit_pane` in `houses.py`.
 
 `python bumps.py` profiles the ground along the lines cars take and lists every step a tire would hit. The kerbs
 are meant to be there; the ways over them are the lowered kerbs and the small ramps (`KERB_RAMPS` in `layout.py`).

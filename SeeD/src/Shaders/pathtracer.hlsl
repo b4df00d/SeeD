@@ -35,7 +35,9 @@ GlobalRootSignature SeeDRootSignatureRT =
 #include "raytracingCommon.hlsl"
 
 #pragma raytracing Update SHARC_UPDATE
+#pragma raytracing UpdateAverages SHARC_UPDATE,RT_MATERIAL_AVERAGES
 #pragma raytracing Query SHARC_QUERY
+#pragma raytracing QueryAverages SHARC_QUERY,RT_MATERIAL_AVERAGES
 
 struct AccumulatedSampleData
 {

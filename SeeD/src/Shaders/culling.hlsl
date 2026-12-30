@@ -103,8 +103,12 @@ void CullingInstances(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThr
         HLSL::D3D12_RAYTRACING_INSTANCE_DESC instanceDesc;
         instanceDesc.InstanceID = instanceIndex | (lowLod ? HLSL::RTInstanceLowLodBit : 0);
         instanceDesc.InstanceContributionToHitGroupIndex = 0;
-        // sided like the raster pass: a double-sided material is hit from both sides
-        instanceDesc.Flags = (material.alphaCutoff == 0 ? HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0)
+        // A cutout is solid in its low BLAS, which has no micromaps. In the full one they decide alone, uncertain
+        // edges included (2 states): the any-hit is left to the meshes without micromaps.
+        // Sided like the raster pass: a double-sided material is hit from both sides
+        bool solid = material.alphaCutoff == 0 || lowLod;
+        instanceDesc.Flags = (solid ? HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE
+                                    : HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OMM_2_STATE)
                            | ((material.flags & HLSL::MaterialFlagDoubleSided) ? HLSL::D3D12_RAYTRACING_INSTANCE_FLAGS::D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0);
         
         // material swapped since the mesh's OMM bake: opt this instance out of the (now wrong)

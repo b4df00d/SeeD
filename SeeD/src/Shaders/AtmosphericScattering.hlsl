@@ -35,6 +35,7 @@ cbuffer CustomAS : register(b4)
 #include "raytracingCommon.hlsl"
 
 #pragma raytracing Update
+#pragma raytracing UpdateAverages RT_MATERIAL_AVERAGES
 
 GlobalRootSignature SeeDRootSignatureRT =
 {

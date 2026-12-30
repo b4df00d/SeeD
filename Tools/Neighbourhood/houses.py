@@ -63,8 +63,30 @@ def frame(m, origin, along):
     return m.at(*origin, yaw=math.atan2(-along[2], along[0]))
 
 
+def lit_pane(m, x, y, w, h, glass):
+    """A window with the lamps on behind it, one even glow per face: a texture would light the scene from its dark texels too."""
+    def strip(material, u0, u1, v0, v1):
+        m.face(material, [(x + w * u0, y + h * v0, -0.03), (x + w * u1, y + h * v0, -0.03), (x + w * u1, y + h * v1, -0.03), (x + w * u0, y + h * v1, -0.03)])
+
+    if glass == "blinds_lit":
+        down, slats = 0.27, 10
+        strip("room_lit_low", 0, 1, 0, down)
+        for i in range(slats * 2):
+            strip(("blind_lit", "blind_lit_gap")[i % 2], 0, 1, down + (1 - down) * i / (slats * 2), down + (1 - down) * (i + 1) / (slats * 2))
+        return
+    drape, folds = 0.273, 6
+    strip("room_lit_low", drape, 1 - drape, 0, 0.5)     # the step hides behind the middle rail
+    strip("room_lit", drape, 1 - drape, 0.5, 1)
+    for left in (0, 1 - drape):
+        for i in range(folds * 2):
+            strip(("curtain_lit", "curtain_lit_fold")[i % 2], left + drape * i / (folds * 2), left + drape * (i + 1) / (folds * 2), 0, 1)
+
+
 def window(m, x, y, w, h, glass="curtains", trim="paint_white", panes=(2, 2), shutters=None):
-    m.face(glass, [(x, y, -0.03), (x + w, y, -0.03), (x + w, y + h, -0.03), (x, y + h, -0.03)], uv=[(0, 1), (1, 1), (1, 0), (0, 0)])
+    if glass.endswith("_lit"):
+        lit_pane(m, x, y, w, h, glass)
+    else:
+        m.face(glass, [(x, y, -0.03), (x + w, y, -0.03), (x + w, y + h, -0.03), (x, y + h, -0.03)], uv=[(0, 1), (1, 1), (1, 0), (0, 0)])
     t = 0.09
     m.box(trim, (x - t, y - 0.03, -0.06), (x, y + h + t, 0.045))
     m.box(trim, (x + w, y - 0.03, -0.06), (x + w + t, y + h + t, 0.045))
