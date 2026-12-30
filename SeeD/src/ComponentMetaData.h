@@ -415,6 +415,9 @@ knownComponents.push_back(
 			{ "tireDiameterRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireDiameterRear), sizeof(Components::RCBuggy::tireDiameterRear), "mm" },
 			{ "shockMassFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, shockMassFront), sizeof(Components::RCBuggy::shockMassFront), "g, each: body, shaft, spring and oil. Counted where the shock sits, for the car's inertia" },
 			{ "shockMassRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, shockMassRear), sizeof(Components::RCBuggy::shockMassRear) },
+			{ "drivetrainEfficiency", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, drivetrainEfficiency), sizeof(Components::RCBuggy::drivetrainEfficiency), "share of the motor's torque that reaches the wheels: gear meshes, bearings and driveshafts lose the rest" },
+			{ "rollingResistanceFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, rollingResistanceFront), sizeof(Components::RCBuggy::rollingResistanceFront), "drag of a rolling front tire, as a share of its load" },
+			{ "rollingResistanceRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, rollingResistanceRear), sizeof(Components::RCBuggy::rollingResistanceRear), "drag of a rolling rear tire, as a share of its load: its pins dig into the carpet" },
 		}
  	}); 
 // RCBuggy.h

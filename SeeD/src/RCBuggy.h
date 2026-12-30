@@ -129,6 +129,9 @@ namespace Components
         float tireDiameterRear = 81.0f;     // mm
         float shockMassFront = 21.0f;       // g, each: body, shaft, spring and oil. Counted where the shock sits, for the car's inertia
         float shockMassRear = 24.0f;
+        float drivetrainEfficiency = 0.93f; // share of the motor's torque that reaches the wheels: gear meshes, bearings and driveshafts lose the rest
+        float rollingResistanceFront = 0.025f;  // drag of a rolling front tire, as a share of its load
+        float rollingResistanceRear = 0.05f;    // drag of a rolling rear tire, as a share of its load: its pins dig into the carpet
     };
 
     // CAD hardpoints, metres, right side, chassis model frame (see the top of this file). Defaults
@@ -697,6 +700,7 @@ namespace RCBuggy
         double tirePeakTanAlpha;            // where cornering force peaks, this end's tires
         double staticLoad;                  // N per tire
         double wheelInertia;
+        double rollingResistance;           // share of the load
         double motionRatio;                 // shock / wheel travel at static, for the property window
     };
 
@@ -705,6 +709,7 @@ namespace RCBuggy
         EndParams end[2];                   // 0 front, 1 rear
         bool fourWD = false;
         double kt, kvRad, resistance, noLoadTorque;
+        double drivetrainLoss;              // share of the motor's torque lost on the way to the wheels
         double batteryVoltage, currentLimit;
         double dragBrake, brakeStrength, reverseStrength;
         double gearPinionSpur, gearTransmission, gearTotal;
@@ -719,7 +724,6 @@ namespace RCBuggy
         double wingSideArea;                // both endplates, m^2
         V3 wingPoint, bodyLiftPoint, dragPoint;
         V3 driveshaftInner;
-        double rollingResistance;
         double tirePeakSlipRatio;
         double escPunch;                    // s, neutral to full throttle
         double tireShapeC, tireShapeB;      // sin(C atan(B s)): C from the slide grip, B puts the peak at s = 1
@@ -733,6 +737,7 @@ namespace RCBuggy
         int side = 1;                       // +1 right, -1 left
         double theta = 0, thetaDot = 0;
         double omega = 0;                   // wheel spin, rad/s, positive = rolling forward
+        double stretchX = 0, stretchY = 0;  // m, how far the tire is pulled from where it grips the ground (see Tire)
         double spin = 0;                    // accumulated spin angle, for the wheel mesh
         bool still = true;                  // slow enough for the detailed wheel mesh
 
@@ -864,6 +869,7 @@ namespace RCBuggy
                 corner[i].theta = P.end[corner[i].end].table.thetaStatic;
                 corner[i].thetaDot = 0;
                 corner[i].omega = 0;
+                corner[i].stretchX = corner[i].stretchY = 0;
             }
             carrierOmega = 0;
             diffOmega[0] = diffOmega[1] = 0;
@@ -880,10 +886,28 @@ namespace RCBuggy
         // combined as a vector, and one Pacejka-shaped curve sin(C atan(B s)) -- peaking at s = 1 --
         // sets the force along that vector. C = 1.3 keeps ~89% of the peak at full slide, about
         // what a soft carpet tire does.
-        struct TireOut { double fx, fy, slipRatio, slipAngle; };
-        TireOut Tire(double omega, double radius, double vx, double vy, double load, double mu, double tanAlphaPeak) const
+        // Below slowSpeed the slips are measured against it (stability, see OnStep), which alone is a
+        // damper: a parked car crept down every ripple. The tire's stretch makes up the difference: a
+        // spring at rest, and exactly the missing slip in a steady roll. From slowSpeed up it plays no part.
+        // Stretch: H. B. Pacejka, "Tire and Vehicle Dynamics", single contact point transient model.
+        static constexpr double slowSpeed = 1.0;            // m/s
+        static constexpr double relaxationLength = 0.02;    // m rolled for the stretch to settle, ~half the radius
+        static double StretchShare(double vx) { return std::max(0.0, 1.0 - fabs(vx) / slowSpeed); }
+
+        void Stretch(Corner& c, double slideX, double slideY, double vx, double tanAlphaPeak, double h) const
         {
-            const double v0 = 1.0;                      // below this, slips are measured against v0 (stability, see OnStep)
+            const double settle = 1.0 + h * fabs(vx) / relaxationLength;
+            c.stretchX = (c.stretchX + h * slideX) / settle;
+            c.stretchY = (c.stretchY + h * slideY) / settle;
+            // past the peak of the grip the tire slides instead of stretching further
+            double sx = c.stretchX / (relaxationLength * P.tirePeakSlipRatio), sy = c.stretchY / (relaxationLength * tanAlphaPeak);
+            double over = sqrt(sx * sx + sy * sy);
+            if (over > 1.0) { c.stretchX /= over; c.stretchY /= over; }
+        }
+
+        struct TireOut { double fx, fy, slipRatio, slipAngle; };
+        TireOut Tire(const Corner& c, double omega, double radius, double vx, double vy, double load, double mu, double tanAlphaPeak) const
+        {
             // C = 1.4 keeps ~80% of the peak at full slide, like a soft carpet tire. Both ends of
             // the curve matter: one that drops far past its peak (C = 1.6 keeps 59%) never hooks
             // back up once a 2WD spins its rears, and a peak at a small slip angle makes static toe
@@ -893,9 +917,10 @@ namespace RCBuggy
             const double C = P.tireShapeC;              // 1.4 for the default slide grip 0.81
             const double B = P.tireShapeB;              // tan(pi / (2C)): puts the peak at s = 1
             TireOut out = { 0, 0, 0, 0 };
-            double denom = fabs(vx) > v0 ? fabs(vx) : v0;
-            double kappa = (omega * radius - vx) / denom;
-            double tanAlpha = vy / denom;
+            double denom = std::max(fabs(vx), slowSpeed);
+            double stretch = StretchShare(vx) / relaxationLength;
+            double kappa = (omega * radius - vx) / denom + stretch * c.stretchX;
+            double tanAlpha = vy / denom + stretch * c.stretchY;
             out.slipRatio = kappa;
             out.slipAngle = atan(tanAlpha);
             double sx = kappa / kappaPeak;
@@ -993,9 +1018,19 @@ namespace RCBuggy
             if (current > P.currentLimit) { current = P.currentLimit; slope = 0; }
             if (current < -P.currentLimit) { current = -P.currentLimit; slope = 0; }
 
-            double friction = P.noLoadTorque * tanh(omegaMotor / 30.0);
-            torque = P.kt * current - friction;
-            dTorque = P.kt * slope - P.noLoadTorque / 30.0 / (cosh(omegaMotor / 30.0) * cosh(omegaMotor / 30.0));
+            torque = P.kt * current;
+            dTorque = P.kt * slope;
+        }
+
+        // Dry friction of the motor and gears: noLoadTorque, and a share of the torque they pass on, driving
+        // or braking (drivetrainLoss). It acts on the speed the step would end at: it slows
+        // the motor, and holds it still when that takes less. Returns the speed left, takes it off the torque.
+        double MotorFriction(double omegaMotor, double inertia, double h, double& torque) const
+        {
+            const double most = P.noLoadTorque + P.drivetrainLoss * fabs(torque);
+            double friction = Clamp(omegaMotor * inertia / h, -most, most);
+            torque -= friction;
+            return omegaMotor - h * friction / inertia;
         }
 
         // ---- per-substep wheel state shared by the drivetrain and suspension passes --------------
@@ -1120,18 +1155,22 @@ namespace RCBuggy
         // per frame (Physics::subSteps 1) put 16 ms of tire and bump-stop force on it blind: a 0.3 m
         // flat drop (test bench) bounced 1.2 m and flipped. Jolt's contacts are not in the copy: Jolt
         // is steered onto it below and solves them as usual.
-        struct Chassis { JPH::RMat44 transform; JPH::Quat rot; JPH::Vec3 com, v, w, up, forward; JPH::Mat44 invInertia; };
-        Chassis ch = { bodyTransform, rot, com, vLin, vAng, up, forward, invInertia };
+        // Its motion adds up from zero in moved and turned: added to a world position, a sub-step slower
+        // than 3 mm/s at 7 m from the origin rounds to nothing or to 3 mm/s, and a parked car wandered.
+        struct Chassis { JPH::Vec3 moved; JPH::Quat turned; JPH::RMat44 transform; JPH::Quat rot; JPH::Vec3 com, v, w, up, forward; JPH::Mat44 invInertia; };
+        Chassis ch = { JPH::Vec3::sZero(), JPH::Quat::sIdentity(), bodyTransform, rot, com, vLin, vAng, up, forward, invInertia };
         const JPH::Vec3 originFromCom = rot.Conjugated() * (JPH::Vec3(bodyTransform.GetTranslation()) - com);
         const JPH::Vec3 gravity = ctx.mPhysicsSystem->GetGravity() * b.GetMotionProperties()->GetGravityFactor();
         auto advance = [&](JPH::Vec3Arg force, JPH::Vec3Arg torque, double step)
         {
             ch.v += (force * (float)invMass + gravity) * (float)step;
             ch.w += ch.invInertia.Multiply3x3(torque) * (float)step;
-            ch.com += ch.v * (float)step;
+            ch.moved += ch.v * (float)step;
+            ch.com = com + ch.moved;
             float angle = ch.w.Length() * (float)step;
             if (angle > 1e-9f)
-                ch.rot = (JPH::Quat::sRotation(ch.w.Normalized(), angle) * ch.rot).Normalized();
+                ch.turned = (JPH::Quat::sRotation(ch.w.Normalized(), angle) * ch.turned).Normalized();
+            ch.rot = (ch.turned * rot).Normalized();
             ch.transform = JPH::RMat44::sRotationTranslation(ch.rot, JPH::RVec3(ch.com + ch.rot * originFromCom));
             ch.up = ch.rot * JPH::Vec3::sAxisY();
             ch.forward = ch.rot * JPH::Vec3::sAxisZ();
@@ -1297,7 +1336,8 @@ namespace RCBuggy
 
                 // Explicit coupling to the chassis is only stable while the tire's slip damping
                 // (force per m/s of slide) cannot reverse the contact point's velocity within one
-                // sub-step. Cap at the force that would, shared between the touching tires.
+                // sub-step, or its spring overshoot where the tire grips. Cap at the force that would,
+                // shared between the touching tires.
                 auto effMass = [&](JPH::Vec3Arg d)
                 {
                     JPH::Vec3 r = f.C - ch.com;
@@ -1305,11 +1345,12 @@ namespace RCBuggy
                     double inv = invMass + rd.Dot(ch.invInertia.Multiply3x3(rd));
                     return inv > 1e-9 ? 1.0 / inv : 1e9;
                 };
-                f.capY = effMass(f.lat) * fabs(f.vy) / h * contactShare;
-                f.capX = effMass(f.fwd) * fabs(f.vx) / h * contactShare;
+                const double held = StretchShare(f.vx) / h;
+                f.capY = effMass(f.lat) * (fabs(f.vy) + held * fabs(c.stretchY)) / h * contactShare;
+                f.capX = effMass(f.fwd) * (fabs(f.vx) + held * fabs(c.stretchX)) / h * contactShare;
 
-                TireOut t0 = Tire(c.omega, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
-                TireOut t1 = Tire(c.omega + 0.5, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
+                TireOut t0 = Tire(c, c.omega, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
+                TireOut t1 = Tire(c, c.omega + 0.5, rEff, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
                 f.fx = t0.fx;
                 f.fy = t0.fy;
                 f.dfx = (t1.fx - t0.fx) / 0.5;
@@ -1320,8 +1361,8 @@ namespace RCBuggy
             // -- 2. drivetrain, implicit in each speed
             {
                 const double Rr[4] = { wf[0].radius, wf[1].radius, wf[2].radius, wf[3].radius };
-                auto rolling = [&](int i) { return P.rollingResistance * wf[i].load * Rr[i] * tanh(corner[i].omega / 3.0); };
-                auto rollingSlope = [&](int i) { double c = cosh(corner[i].omega / 3.0); return P.rollingResistance * wf[i].load * Rr[i] / (3.0 * c * c); };
+                auto rolling = [&](int i) { return P.end[corner[i].end].rollingResistance * wf[i].load * Rr[i] * tanh(corner[i].omega / 3.0); };
+                auto rollingSlope = [&](int i) { double c = cosh(corner[i].omega / 3.0); return P.end[corner[i].end].rollingResistance * wf[i].load * Rr[i] / (3.0 * c * c); };
 
                 // Driven axles: rear always, front too in 4WD. Wheel index pairs (left, right).
                 const int axleWheels[2][2] = { { 0, 1 }, { 2, 3 } };
@@ -1351,7 +1392,8 @@ namespace RCBuggy
                     double Jc = P.motorInertia * G * G + Jw;
                     double rhs = G * motorT + rhsC;
                     double slope = G * G * motorSlope + slopeC;
-                    double newOmega = carrierOmega + h * rhs / (Jc - h * (slope < 0 ? slope : 0));
+                    double Jlocked = Jc - h * (slope < 0 ? slope : 0);
+                    double newOmega = MotorFriction(G * (carrierOmega + h * rhs / Jlocked), Jlocked / (G * G), h, motorT) / G;
 
                     // Torque the slipper would have to carry to keep the motor locked to the carrier.
                     if (P.slipperTorque > 0)
@@ -1383,7 +1425,8 @@ namespace RCBuggy
                     double Ts = P.slipperTorque * (rel >= 0 ? 1.0 : -1.0);
 
                     Motor(motorOmega, fwdSpeed, motorT, motorSlope, current);
-                    double newMotor = motorOmega + h * (motorT - Ts / g1) / (P.motorInertia - h * (motorSlope < 0 ? motorSlope : 0));
+                    double Jmotor = P.motorInertia - h * (motorSlope < 0 ? motorSlope : 0);
+                    double newMotor = MotorFriction(motorOmega + h * (motorT - Ts / g1) / Jmotor, Jmotor, h, motorT);
                     double newCarrier = carrierOmega + h * (g2 * Ts + rhsC) / (Jw - h * (slopeC < 0 ? slopeC : 0));
                     double relNew = newMotor / g1 - g2 * newCarrier;
                     if ((rel >= 0) != (relNew >= 0))
@@ -1470,7 +1513,7 @@ namespace RCBuggy
                 JPH::Vec3 F = JPH::Vec3::sZero();
                 if (f.contact)
                 {
-                    TireOut t = Tire(c.omega, f.radius, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
+                    TireOut t = Tire(c, c.omega, f.radius, f.vx, f.vy, f.load, f.mu, E.tirePeakTanAlpha);
                     double fx = t.fx, fy = t.fy;
                     // Camber thrust, towards the side the top of the tire leans.
                     JPH::Vec3 outwardFlat = (f.axleOut - f.n * f.axleOut.Dot(f.n)).NormalizedOr(f.lat);
@@ -1480,10 +1523,12 @@ namespace RCBuggy
                     if (fabs(fx) > f.capX && fx * f.vx < 0 && fabs(c.omega * f.radius) < fabs(f.vx)) fx = fx > 0 ? f.capX : -f.capX;
                     F = f.n * (float)f.load + f.fwd * (float)fx + f.lat * (float)fy;
                     c.fx = (float)fx; c.fy = (float)fy; c.mu = (float)f.mu;
+                    Stretch(c, c.omega * f.radius - f.vx, f.vy, f.vx, E.tirePeakTanAlpha, h);
                 }
                 else
                 {
                     c.fx = 0; c.fy = 0; c.mu = 0;
+                    c.stretchX = c.stretchY = 0;
                 }
 
                 // Generalised forces on the arm angle.
@@ -1574,14 +1619,8 @@ namespace RCBuggy
         // the rest of the predicted velocity carried into the next step. Handing it the mean force gave
         // the right velocity at the wrong place: a hard hit mid-step (a marker disc's edge) left the
         // chassis ~1 cm off the prediction, felt by the next step's tires as 100 N spikes.
-        JPH::Vec3 meanVelocity = (ch.com - com) / (float)dt;
-        JPH::Quat turn = (ch.rot * rot.Conjugated()).Normalized();
-        if (turn.GetW() < 0.0f)
-            turn = -turn;
-        JPH::Vec3 turnAxis;
-        float turnAngle;
-        turn.GetAxisAngle(turnAxis, turnAngle);
-        JPH::Vec3 meanAngular = turnAxis * (turnAngle / (float)dt);
+        JPH::Vec3 meanVelocity = ch.moved / (float)dt;
+        JPH::Vec3 meanAngular = ch.turned.GetAngularVelocity((float)dt);
         JPH::Vec3 force = ((meanVelocity - vLin) / (float)dt - gravity) / (float)invMass;
         JPH::Vec3 torque = invInertia.Inversed3x3().Multiply3x3((meanAngular - vAng) / (float)dt);
         JPH::Vec3 nextCarryVelocity = ch.v - meanVelocity;
@@ -1723,6 +1762,7 @@ namespace RCBuggy
             {
                 if (!isfinite(corner[i].theta) || !isfinite(corner[i].thetaDot)) { corner[i].theta = P.end[corner[i].end].table.thetaStatic; corner[i].thetaDot = 0; }
                 if (!isfinite(corner[i].omega)) corner[i].omega = 0;
+                corner[i].stretchX = corner[i].stretchY = 0;
             }
             if (!isfinite(carrierOmega)) carrierOmega = 0;
             if (!isfinite(motorOmega)) motorOmega = 0;
@@ -1870,6 +1910,7 @@ namespace RCBuggy
         P.kt = 1.0 / P.kvRad;
         P.resistance = 1.6e-4 * turns * turns * (1.0 + 0.003 * timing) + Pos(s.batteryResistance, 0.006);
         P.noLoadTorque = P.kt * 2.5;                    // ~2.5 A no-load current: bearings, iron, gear mesh
+        P.drivetrainLoss = 1.0 - Clamp(Pos(s.drivetrainEfficiency, 0.93), 0.5, 1.0);
         P.batteryVoltage = Pos(s.batteryVoltage, 7.6);
         P.currentLimit = Pos(s.currentLimit, 180.0);
         P.dragBrake = Clamp(Fin(s.dragBrake, 0.05), 0, 1);
@@ -1911,7 +1952,6 @@ namespace RCBuggy
         P.bodyLiftPoint = V3(0, 0.05, frontWheel.z - 0.02);
         P.dragPoint = V3(0, 0.05, 0.5 * (frontWheel.z + rearWheel.z));
         P.driveshaftInner = ToV3(g.driveshaftInner);
-        P.rollingResistance = 0.025;
         const double tanAlphaCar = tan(Clamp(Pos(s.tirePeakSlipAngle, 20.0), 3.0, 45.0) * pi / 180.0);
         P.escPunch = Clamp(Fin(s.escPunch, 0.15), 0.0, 2.0);
         P.tirePeakSlipRatio = Clamp(Pos(s.tirePeakSlipRatio, 0.15), 0.03, 1.0);
@@ -1939,6 +1979,7 @@ namespace RCBuggy
             E.radius = E.geometry.wheelRadius;
             E.width = front ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517);   // the 3D model's tire
             E.unsprungMass = (front ? Pos(s.unsprungMassFront, 60) : Pos(s.unsprungMassRear, 85)) * 1e-3;
+            E.rollingResistance = Clamp(front ? Fin(s.rollingResistanceFront, 0.025) : Fin(s.rollingResistanceRear, 0.05), 0.0, 0.5);
             E.shockMass = (front ? Pos(s.shockMassFront, 21) : Pos(s.shockMassRear, 24)) * 1e-3;
             E.armInertia = 0.008 * 0.073 * 0.073 / 3.0;
             E.wheelInertia = (front ? 0.035 : 0.050) * E.radius * E.radius * 0.6;
@@ -5047,6 +5088,8 @@ public:
                     static const char* ratioNames[] = { "2.43 (laydown)", "2.60 (standard)", "2.72 (4WD)" };
                     changed |= Combo("transmission", s.transmissionRatio, ratios, ratioNames, 3);
                     changed |= SliderStep("slipper (0 = locked)", s.slipperTorque, 0.0f, 2.0f, 0.05f, s.slipperTorque > 0 ? "%.2f N.m" : "eliminator");
+                    changed |= SliderStep("efficiency", s.drivetrainEfficiency, 0.7f, 1.0f, 0.01f, "%.2f");
+                    ImGui::SetItemTooltip("Share of the motor's torque that reaches the wheels, driving or braking.\nGear meshes, bearings and driveshafts lose the rest.");
                     ImGui::SeparatorText("diffs");
                     static const char* diffTypes[] = { "gear (oil)", "ball", "spool" };
                     static const float diffOils[] = { 1000, 2000, 3000, 5000, 7000, 10000, 15000, 20000, 30000, 50000, 60000, 80000, 100000, 200000, 500000 };
@@ -5106,6 +5149,10 @@ public:
                     changed |= SliderStep("peak slip ratio", s.tirePeakSlipRatio, 0.05f, 0.5f, 0.01f, "%.2f");
                     changed |= SliderStep("slide grip", s.tireSlideGrip, 0.5f, 0.99f, 0.01f, "%.2f");
                     ImGui::SetItemTooltip("Share of the peak grip a fully sliding tire keeps -- spinning, locked or sideways.\nCarpet tires barely fall off (0.9+), dirt and dust fall off more (0.7-0.8).");
+                    changed |= SliderStep("front rolling drag", s.rollingResistanceFront, 0.0f, 0.2f, 0.005f, "%.3f");
+                    ImGui::SetItemTooltip("Force it takes to roll the tire, as a share of its load.");
+                    changed |= SliderStep("rear rolling drag", s.rollingResistanceRear, 0.0f, 0.2f, 0.005f, "%.3f");
+                    ImGui::SetItemTooltip("Force it takes to roll the tire, as a share of its load.\nPins digging into the carpet cost more than a smooth or ribbed front.");
                     static const float wings[] = { 0.0f, 3.0f, 6.0f };
                     static const char* wingNames[] = { "0 deg", "3 deg", "6 deg" };
                     changed |= Combo("wing angle", s.wingAngle, wings, wingNames, 3);

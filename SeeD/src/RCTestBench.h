@@ -14,6 +14,7 @@
 //   accelLift  full throttle, then back to neutral (drag brake): ride height and pitch on and off power
 //   drop       released above the pad, pitched, rolling forward, no input: what the landing gives back
 //              (rebound) and any roll / yaw / sideways speed, which a straight drop must not get
+//   idle       left alone on the scene's own ground, no input: how far it creeps, which must be nowhere
 //
 // The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
 // far from the scene's origin, and removed after. The tests drive through RCBuggy::Driver::autopilot,
@@ -31,8 +32,8 @@
 
 namespace RCBench
 {
-    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, count };
-    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop" };
+    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, idle, count };
+    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop", "idle" };
 
     // speed: km/h. a, b, c, d, e, f: per kind, see Defaults.
     struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; };
@@ -52,6 +53,7 @@ namespace RCBench
         case Kind::stepSteer: return { k, 35.0f, 0.6f, 1.5f };   // speed held; a: steering snapped in (servo speed), b: seconds held
         case Kind::powerExit: return { k, 25.0f, 0.7f, 1.0f };   // speed held; a: steering, 1 s to settle in the corner, then b: throttle for 1.5 s
         case Kind::drop:      return { k, 0.0f, 0.3f, 0.0f };    // speed: forward at release; a: height m; b: pitch deg, + = nose down
+        case Kind::idle:      return { k, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f };   // a: seconds; b, c: metres along world x, z from where the car stood; d: heading deg
         default:              return { k };
         }
     }
@@ -69,6 +71,7 @@ namespace RCBench
         case Kind::stepSteer: return std::format("stepSteer {:.0f} km/h steer {:+.2f} held {:.1f} s", t.speed, t.a, t.b);
         case Kind::powerExit: return std::format("powerExit {:.0f} km/h steer {:+.2f} then thr {:.2f}", t.speed, t.a, t.b);
         case Kind::drop:      return std::format("drop {:.2f} m pitch {:+.0f} deg at {:.0f} km/h", t.a, t.b, t.speed);
+        case Kind::idle:      return std::format("idle {:.0f} s at {:+.1f} {:+.1f} m, heading {:.0f} deg", t.a, t.b, t.c, t.d);
         default:              return "?";
         }
     }
@@ -298,6 +301,11 @@ public:
                 float runUp = 6.0f + 1.4f * test.speed / 3.6f;
                 p = float3(padCenter.x + kickerX - sinf(heading) * runUp, 0.0f, padCenter.z + kickerLength - cosf(heading) * runUp);
             }
+            if (test.kind == RCBench::Kind::idle)
+            {
+                heading = test.d / 57.2958f;
+                p = startPosition + float3(test.b, 0.02f, test.c);
+            }
             PhysicsSetWorldPose(car, p, quaternion(0, sinf(0.5f * heading), 0, cosf(0.5f * heading)));
             world.GetSystem<Physics>().StopBody(car);
             rt->resetRequested = true;
@@ -374,8 +382,8 @@ public:
     // ---------------------------------------------------------------------------------------------
     static std::string SetupSummary(const Components::RCBuggy& s, const RCBuggy::Params& P)
     {
-        return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A punch {:.2f} s slipper {:.2f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | width F {:.0f} R {:.0f} mm | peak {:.1f} deg (F {:.1f} R {:.1f}) / {:.2f} | wing {:.0f} | {:.3f} kg",
-            s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.escPunch, s.slipperTorque, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
+        return std::format("{:.1f}T {}/{} FDR {:.2f} {:.0f} A punch {:.2f} s slipper {:.2f} efficiency {:.2f} | rolling F {:.3f} R {:.3f} | grip F {:.2f} R {:.2f} x surface {:.2f}, slide {:.2f} | width F {:.0f} R {:.0f} mm | peak {:.1f} deg (F {:.1f} R {:.1f}) / {:.2f} | wing {:.0f} | {:.3f} kg",
+            s.motorTurns, s.pinion, s.spur, P.gearTotal, s.currentLimit, s.escPunch, s.slipperTorque, 1.0 - P.drivetrainLoss, P.end[0].rollingResistance, P.end[1].rollingResistance, s.tireGripFront, s.tireGripRear, s.surfaceGrip, s.tireSlideGrip,
             s.tireWidthFront, s.tireWidthRear, s.tirePeakSlipAngle, atan(P.end[0].tirePeakTanAlpha) * 57.2958, atan(P.end[1].tirePeakTanAlpha) * 57.2958, s.tirePeakSlipRatio, s.wingAngle, P.totalMass);
     }
 
@@ -685,6 +693,8 @@ private:
         }
         case RCBench::Kind::drop:
             return time >= 2.5;
+        case RCBench::Kind::idle:
+            return time >= t.a;
         case RCBench::Kind::accelLift:
             thr = time < t.b ? t.a : 0.0f;
             return time >= t.b + 4.0 || (time > t.b + 0.3 && fabsf(s.fwd) < 0.05f);
@@ -922,6 +932,23 @@ private:
             add("maxRoll_deg", roll); add("maxYawRate_dps", yawRate); add("maxLateral_ms", lat);
             add("endSpeed_kmh", tr.back().fwd * 3.6f);
             r.outcome = tr.back().upY < 0.3f ? "flipped" : (roll > 2.0f || yawRate > 20.0f || lat > 0.1f ? "kicked sideways" : "landed straight");
+            break;
+        }
+        case Kind::idle:
+        {
+            const Sample& first = tr.front(), &last = tr.back();
+            float yaw = 0, fastest = 0;
+            for (size_t i = 1; i < tr.size(); i++)
+            {
+                yaw += tr[i].yawRate * (tr[i].t - tr[i - 1].t);
+                fastest = std::max(fastest, speed(tr[i]));
+            }
+            float ahead = (last.px - first.px) * first.fx + (last.pz - first.pz) * first.fz;
+            float aside = (last.px - first.px) * first.rx + (last.pz - first.pz) * first.rz;
+            float drift = sqrtf(ahead * ahead + aside * aside) * 1000.0f;
+            add("drift_mm", drift); add("ahead_mm", ahead * 1000.0f); add("aside_mm", aside * 1000.0f); add("turn_deg", yaw);
+            add("maxSpeed_mms", fastest * 1000.0f); add("endSpeed_mms", speed(last) * 1000.0f); add("pitch_deg", first.pitch); add("roll_deg", first.roll);
+            r.outcome = drift > 1.0f ? "creeps" : "holds";
             break;
         }
         case Kind::accelLift:
@@ -1180,6 +1207,7 @@ public:
                 { { "steer", -1, 1 }, { "hold s", 0, 30 } },
                 { { "steer", -1, 1 }, { "throttle", -1, 1 } },
                 { { "height m", 0, 1 }, { "pitch deg", -30, 30 } },
+                { { "seconds", 0, 60 }, { "x m", -20, 20 }, { "z m", -20, 20 }, { "heading", -180, 180 } },
             };
             for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
             {
@@ -1191,7 +1219,7 @@ public:
                     b.Start(*engine, car, { t });
                 ImGui::TableSetColumnIndex(1);
                 ImGui::SetNextItemWidth(70);
-                if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::accelLift)
+                if (k != (uint)RCBench::Kind::launch && k != (uint)RCBench::Kind::accelLift && k != (uint)RCBench::Kind::idle)
                     ImGui::DragFloat("km/h", &t.speed, 0.5f, 2.0f, 60.0f, "%.0f");
                 float* values[6] = { &t.a, &t.b, &t.c, &t.d, &t.e, &t.f };
                 for (int v = 0; v < 6; v++)
