@@ -47,7 +47,7 @@ namespace Components
         float battenHeight = 0.03f; // @drag(0.001, 0.005, 1) @format(%.3f m)
         float battenLength = 2.5f;                      // they are straight, and cut shorter where that would put them on the road. @drag(0.01, 0.5, 10) @format(%.2f m)
         float ropeRadius = 0.04f; // @drag(0.0005, 0.005, 0.2) @format(%.4f m)
-        float hoseHeight = 0.07f; // @drag(0.001, 0.01, 0.3) @format(%.3f m)
+        float hoseWidth = 0.07f; // @drag(0.001, 0.01, 0.3) @format(%.3f m) @was(hoseHeight)
         uint wallMode = 1;                          // Follow road: a border on both road edges. Shared cells: flood fill around the track, walls on the outer limit and shared walls where different parts of the track meet @enum(Follow road, Shared cells)
         float wallDistance = 0.5f;                     // shared cells: max free space between road edge and wall @drag(0.01, 0, 10) @format(%.2f m) @showIf(wallMode==1)
         float wallAngle = 120.0f;                        // shared cells: degrees, bends turning more get a divider wall @drag(0.5, 60, 179) @format(%.1f deg) @showIf(wallMode==1)
@@ -232,7 +232,7 @@ namespace TrackGen
 
     static float BorderWidth(const Components::Track& s, uint type)
     {
-        return type == borderBatten ? s.battenWidth : type == borderRope ? 2.0f * s.ropeRadius : type == borderHose ? 0.8f * s.hoseHeight : 0.0f;
+        return type == borderBatten ? s.battenWidth : type == borderRope ? 2.0f * s.ropeRadius : type == borderHose ? s.hoseWidth : 0.0f;
     }
     static float BorderWidth(const Components::Track& s) { return BorderWidth(s, s.borderType); }
 
@@ -1477,11 +1477,11 @@ namespace TrackGen
             return p;
         }
         const float bw = BorderWidth(s, type), bh = s.battenHeight;
-        if (type == borderHose)     // empty, standing on its edge and leaning a little
+        if (type == borderHose)     // empty, lying flat
         {
-            const float t = 0.3f * bw, h = s.hoseHeight, x = 0.25f * bw, lean = 0.2f * bw;
-            return { { x + 0.3f * t, 0.0f }, { x + 0.7f * t, 0.0f }, { x + t, 0.15f * h }, { x + t + lean, 0.85f * h },
-                     { x + 0.7f * t + lean, h }, { x + 0.3f * t + lean, h }, { x + lean, 0.85f * h }, { x, 0.15f * h } };
+            const float t = 0.24f * bw;
+            return { { 0.15f * bw, 0.0f }, { 0.85f * bw, 0.0f }, { bw, 0.3f * t }, { bw, 0.7f * t },
+                     { 0.85f * bw, t }, { 0.15f * bw, t }, { 0.0f, 0.7f * t }, { 0.0f, 0.3f * t } };
         }
         return { { 0.0f, 0.0f }, { bw, 0.0f }, { bw, bh }, { 0.0f, bh } };
     }
@@ -2355,11 +2355,19 @@ namespace TrackGen
                 StraightLine(b, batten.pts, s.battenWidth, out);
             return out;
         };
-        // A batten is a box from joint to joint, a rope or a hose follows the line.
-        auto sweepBorder = [&](MeshSet& ms, const std::vector<V2>& line, bool closed, uint type)
+        // A batten is a box from joint to joint, a rope or a hose follows the line. A hose is thin: its points are
+        // close enough for it to lie on the ripples of the ground.
+        auto sweepBorder = [&](MeshSet& ms, std::vector<V2> line, bool closed, uint type)
         {
             const std::vector<V2> prof = BorderProfile(s, type);
             const float middle = 0.5f * BorderWidth(s, type);
+            if (type == borderHose)
+            {
+                if (closed)
+                    line.push_back(line.front());
+                line = SmoothLine(line, 0.05f);
+                closed = false;
+            }
             if (type != borderBatten || closed)
                 SweepPolyline(ms, line, closed, prof, middle, tile, true, true, 0.0f, borderMat(type), borderGroup(type));
             else
