@@ -347,7 +347,7 @@ namespace RCBuggy
         // (RCBuggyContactSettings). Tub and skids are stiff aluminium and plastic; the tire
         // cylinders only take walls, other cars and the car on its side -- the tire model has the
         // ground; the shell and the wing flex, soaking up part of a hit and giving some back.
-        std::atomic<float> friction[partCount] = { 0.1f, 0.1f, 0.8f, 0.33f, 0.33f };
+        std::atomic<float> friction[partCount] = { 0.1f, 0.1f, 0.8f, 1.5f, 1.5f };
         std::atomic<float> restitution[partCount] = { 0.1f, 0.1f, 0.1f, 0.5f, 0.5f };
 
         // Written by the workers during the step. Counts are summed over every collision step of the
@@ -1786,6 +1786,17 @@ namespace RCBuggy
     static double TireWidth(const Components::RCBuggy& s, int end)
     {
         return Clamp(end == 0 ? Pos(s.tireWidthFront, 21.0) : Pos(s.tireWidthRear, 40.0), 5.0, 120.0) * 1e-3;
+    }
+    // Outside of a tire to the outside of the other, at the wider end. 0 without a geometry.
+    static float CarWidth(World::Entity car)
+    {
+        if (!car.Has<Components::RCBuggyGeometry>())
+            return 0.0f;
+        const Components::RCBuggyGeometry& g = car.Get<Components::RCBuggyGeometry>();
+        const Components::RCBuggy& s = car.Get<Components::RCBuggy>();
+        double front = 2.0 * fabs(ToV3(g.frontWheelCenter).x) + TireWidth(s, 0);
+        double rear = 2.0 * fabs(ToV3(g.rearWheelCenter).x) + TireWidth(s, 1);
+        return (float)std::max(front, rear);
     }
     static bool HasRocker(const Components::RCBuggyGeometry& g, int end)
     {
@@ -4855,10 +4866,10 @@ public:
                 ImGui::SetItemTooltip("While the Jolt tub/skid colliders are off, points on the tub bottom corners and the skids push the chassis back out of the ground (stiff spring + damper, skid friction), so a hard landing cannot sink the chassis through the floor.");
             }
         }
-        auto partSlider = [](const char* label, std::atomic<float>& v, const char* tip)
+        auto partSlider = [](const char* label, std::atomic<float>& v, float max, const char* tip)
         {
             float f = v.load(std::memory_order_relaxed);
-            if (ImGui::SliderFloat(label, &f, 0.0f, 1.0f, "%.2f"))
+            if (ImGui::SliderFloat(label, &f, 0.0f, max, "%.2f"))
                 v.store(f, std::memory_order_relaxed);
             ImGui::SetItemTooltip("%s", tip);
         };
@@ -4867,10 +4878,10 @@ public:
         {
             ImGui::PushID(p);
             ImGui::SetNextItemWidth(120.0f);
-            partSlider("##friction", d.friction[p], "Friction of this part's contacts, whatever it touches (global debug value, not saved).");
+            partSlider("##friction", d.friction[p], 2.0f, "Friction of this part's contacts, whatever it touches (global debug value, not saved).");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(120.0f);
-            partSlider("##restitution", d.restitution[p], "Restitution (bounce) of this part's contacts, whatever it touches (global debug value, not saved).");
+            partSlider("##restitution", d.restitution[p], 1.0f, "Restitution (bounce) of this part's contacts, whatever it touches (global debug value, not saved).");
             ImGui::SameLine();
             ImGui::Text("%s friction / restitution", partNames[p]);
             ImGui::PopID();

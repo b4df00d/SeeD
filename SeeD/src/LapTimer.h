@@ -60,7 +60,8 @@ struct LapGate
     }
 
     // +1 when the segment p0 -> p1 goes through the gate forward (along +z), -1 backward, 0 when it misses it.
-    int Crossing(float3 p0, float3 p1) const
+    // Forward, the gate is `margin` wider on each side.
+    int Crossing(float3 p0, float3 p1, float margin) const
     {
         p0 = p0 - origin;
         p1 = p1 - origin;
@@ -75,7 +76,7 @@ struct LapGate
         float3 hit = p0 + (p1 - p0) * t;
         float hx = (float)dot(hit, x);
         float hy = (float)dot(hit, y);
-        if (fabsf(hx) > halfWidth || hy < -below || hy > height)
+        if (fabsf(hx) > halfWidth + (forward ? margin : 0.0f) || hy < -below || hy > height)
             return 0;
         return forward ? 1 : -1;
     }
@@ -336,16 +337,20 @@ namespace RCBuggy
                 quaternion rotation;
                 PhysicsGetWorldPose(vehicle, position, rotation);
 
+                // The gate the car goes to next is a car width wider on each side. The start line is not while a
+                // checkpoint is left: passing close to it on another part of the track would drop the lap.
+                float margin = CarWidth(vehicle);
+
                 // the next checkpoint, forward: one more step of the lap (the others are not checked:
                 // driving through a later one first is a shortcut, and the lap will miss this one)
                 if (car.prevValid && car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size()
-                    && checkpoints[car.nextCheckpoint].second.Crossing(car.prevPos, position) > 0)
+                    && checkpoints[car.nextCheckpoint].second.Crossing(car.prevPos, position, margin) > 0)
                 {
                     SetRespawn(car, checkpoints[car.nextCheckpoint].second, position);
                     car.nextCheckpoint++;
                 }
 
-                int crossing = hasStartLine && car.prevValid ? startGate.Crossing(car.prevPos, position) : 0;
+                int crossing = hasStartLine && car.prevValid ? startGate.Crossing(car.prevPos, position, &NextGate(car) == &startGate ? margin : 0.0f) : 0;
                 if (crossing > 0)
                 {
                     if (car.lapRunning && car.lapValid)
