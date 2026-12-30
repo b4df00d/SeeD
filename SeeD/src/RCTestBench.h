@@ -15,6 +15,7 @@
 //   drop       released above the pad, pitched, rolling forward, no input: what the landing gives back
 //              (rebound) and any roll / yaw / sideways speed, which a straight drop must not get
 //   idle       left alone on the scene's own ground, no input: how far it creeps, which must be nowhere
+//   roof       released upside down just above the pad, sliding: how far it goes on its shell, wing and skids
 //
 // The pad is a pair of static Jolt bodies (an 140 m square at y = 0 and a kicker) made for the run
 // far from the scene's origin, and removed after. The tests drive through RCBuggy::Driver::autopilot,
@@ -32,8 +33,8 @@
 
 namespace RCBench
 {
-    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, idle, count };
-    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop", "idle" };
+    enum class Kind : uint { launch, lateral, slide, brakeTurn, jump, accelLift, stepSteer, powerExit, drop, idle, roof, count };
+    static const char* kindNames[] = { "launch", "lateral", "slide", "brakeTurn", "jump", "accelLift", "stepSteer", "powerExit", "drop", "idle", "roof" };
 
     // speed: km/h. a, b, c, d, e, f: per kind, see Defaults.
     struct Test { Kind kind = Kind::launch; float speed = 0, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; };
@@ -54,6 +55,7 @@ namespace RCBench
         case Kind::powerExit: return { k, 25.0f, 0.7f, 1.0f };   // speed held; a: steering, 1 s to settle in the corner, then b: throttle for 1.5 s
         case Kind::drop:      return { k, 0.0f, 0.3f, 0.0f };    // speed: forward at release; a: height m; b: pitch deg, + = nose down
         case Kind::idle:      return { k, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f };   // a: seconds; b, c: metres along world x, z from where the car stood; d: heading deg
+        case Kind::roof:      return { k, 20.0f, 0.0f };         // speed: at release, upside down just above the pad; a: direction of travel deg, 0 = nose first
         default:              return { k };
         }
     }
@@ -72,6 +74,7 @@ namespace RCBench
         case Kind::powerExit: return std::format("powerExit {:.0f} km/h steer {:+.2f} then thr {:.2f}", t.speed, t.a, t.b);
         case Kind::drop:      return std::format("drop {:.2f} m pitch {:+.0f} deg at {:.0f} km/h", t.a, t.b, t.speed);
         case Kind::idle:      return std::format("idle {:.0f} s at {:+.1f} {:+.1f} m, heading {:.0f} deg", t.a, t.b, t.c, t.d);
+        case Kind::roof:      return std::format("roof {:.0f} km/h towards {:.0f} deg", t.speed, t.a);
         default:              return "?";
         }
     }
@@ -341,6 +344,16 @@ public:
                     JPH::Quat rot = bi.GetRotation(rt->body) * pitch;
                     bi.SetPositionAndRotation(rt->body, bi.GetPosition(rt->body) + JPH::RVec3(0, test.a, 0), rot, JPH::EActivation::Activate);
                     bi.SetLinearAndAngularVelocity(rt->body, rot * JPH::Vec3::sAxisZ() * (test.speed / 3.6f), JPH::Vec3::sZero());
+                }
+                if (test.kind == RCBench::Kind::roof)
+                {
+                    JPH::Quat rot = bi.GetRotation(rt->body);
+                    JPH::Vec3 travel = rot * JPH::Quat::sRotation(JPH::Vec3::sAxisY(), test.a / 57.2958f) * JPH::Vec3::sAxisZ();
+                    travel.SetY(0);
+                    JPH::RVec3 at = bi.GetPosition(rt->body);
+                    at.SetY(roofHeight);
+                    bi.SetPositionAndRotation(rt->body, at, rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), JPH::JPH_PI), JPH::EActivation::Activate);
+                    bi.SetLinearAndAngularVelocity(rt->body, travel.NormalizedOr(JPH::Vec3::sAxisZ()) * (test.speed / 3.6f), JPH::Vec3::sZero());
                 }
                 rt->steered = false;    // this velocity is the test's, not a contact's
                 ClearEffects(*rt);
@@ -695,6 +708,8 @@ private:
             return time >= 2.5;
         case RCBench::Kind::idle:
             return time >= t.a;
+        case RCBench::Kind::roof:
+            return time >= 6.0 || (time > 0.3 && sqrtf(s.vx * s.vx + s.vz * s.vz) < 0.1f);
         case RCBench::Kind::accelLift:
             thr = time < t.b ? t.a : 0.0f;
             return time >= t.b + 4.0 || (time > t.b + 0.3 && fabsf(s.fwd) < 0.05f);
@@ -727,6 +742,7 @@ private:
     }
     static constexpr float runUpThrottle = 0.6f;
     static constexpr double powerExitSettle = 1.0;
+    static constexpr float roofHeight = 0.15f;      // m, the car's origin above the pad when it starts upside down
     static constexpr float rogueGhost = 0.05f, rogueKick = 0.5f;      // m/s before the landing: beyond either a jump is suspicious
     static bool Touching(const RCBench::Sample& s) { return std::any_of(std::begin(s.touching), std::end(s.touching), [](uint n) { return n > 0; }); }
 
@@ -949,6 +965,23 @@ private:
             add("drift_mm", drift); add("ahead_mm", ahead * 1000.0f); add("aside_mm", aside * 1000.0f); add("turn_deg", yaw);
             add("maxSpeed_mms", fastest * 1000.0f); add("endSpeed_mms", speed(last) * 1000.0f); add("pitch_deg", first.pitch); add("roll_deg", first.roll);
             r.outcome = drift > 1.0f ? "creeps" : "holds";
+            break;
+        }
+        case Kind::roof:
+        {
+            const Sample& first = tr.front(), &last = tr.back();
+            float distance = hypotf(last.px - first.px, last.pz - first.pz), v0 = speed(first), maxUp = -1;
+            bool touched[RCBuggy::partCount] = {};
+            for (const Sample& s : tr)
+            {
+                maxUp = std::max(maxUp, s.upY);
+                for (int k = 0; k < RCBuggy::partCount; k++) touched[k] |= s.touching[k] > 0;
+            }
+            add("distance_m", distance); add("time_s", last.t); add("decel_g", distance > 0.01f ? v0 * v0 / (2.0f * distance) / g : 0.0f);
+            add("endSpeed_kmh", speed(last) * 3.6f); add("maxUpY", maxUp); add("endUpY", last.upY);
+            r.outcome = maxUp > 0.0f ? "rolled over, touched:" : "stayed on its roof, touched:";
+            for (int k = 0; k < RCBuggy::partCount; k++)
+                if (touched[k]) r.outcome += std::format(" {}", partNames[k]);
             break;
         }
         case Kind::accelLift:
@@ -1208,6 +1241,7 @@ public:
                 { { "steer", -1, 1 }, { "throttle", -1, 1 } },
                 { { "height m", 0, 1 }, { "pitch deg", -30, 30 } },
                 { { "seconds", 0, 60 }, { "x m", -20, 20 }, { "z m", -20, 20 }, { "heading", -180, 180 } },
+                { { "travel deg", -180, 180 } },
             };
             for (uint k = 0; k < (uint)RCBench::Kind::count; k++)
             {

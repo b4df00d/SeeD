@@ -350,7 +350,7 @@ namespace RCBuggy
         // (RCBuggyContactSettings). Tub and skids are stiff aluminium and plastic; the tire
         // cylinders only take walls, other cars and the car on its side -- the tire model has the
         // ground; the shell and the wing flex, soaking up part of a hit and giving some back.
-        std::atomic<float> friction[partCount] = { 0.1f, 0.1f, 0.8f, 1.5f, 1.5f };
+        std::atomic<float> friction[partCount] = { 0.1f, 0.1f, 0.8f, 0.8f, 0.8f };
         std::atomic<float> restitution[partCount] = { 0.1f, 0.1f, 0.1f, 0.5f, 0.5f };
 
         // Written by the workers during the step. Counts are summed over every collision step of the
@@ -2248,7 +2248,11 @@ namespace RCBuggy
             {
                 JPH::BodyLockWrite lock(world.GetSystem<Physics>().physicsSystem.GetBodyLockInterface(), bodyID);
                 if (lock.Succeeded())
+                {
                     lock.GetBody().SetEnhancedInternalEdgeRemoval(true);
+                    // Reduction merges the parts' contacts into one, with the friction of whichever part came first.
+                    lock.GetBody().SetUseManifoldReduction(false);
+                }
             }
             world.GetSystem<Physics>().physicsSystem.GetBodyInterface().SetMotionQuality(bodyID, JPH::EMotionQuality::Discrete);
 
@@ -2945,6 +2949,8 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
 // bodies' combined ones: the skids glance off a step instead of grabbing it -- with the track's
 // friction a skid catching a step edge at speed stopped the car dead. Two buggies: the lower
 // friction and the higher restitution of the two parts.
+// On its roof the car rests on whatever stands highest, often the top of a skid: there the tub and
+// the skids count as the shell, their low friction is for what slides under the car.
 void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold, JPH::ContactSettings& ioSettings)
 {
     using namespace RCBuggy;
@@ -2957,6 +2963,10 @@ void RCBuggyContactSettings(const JPH::Body& body1, const JPH::Body& body2, cons
         int part = PartOfShape(b.GetShape()->GetSubShapeUserData(side == 0 ? manifold.mSubShapeID1 : manifold.mSubShapeID2));
         if (part < 0)
             continue;
+        const JPH::Vec3 towardsOther = side == 0 ? manifold.mWorldSpaceNormal : -manifold.mWorldSpaceNormal;
+        const bool onTop = towardsOther.Dot(b.GetRotation() * JPH::Vec3::sAxisY()) > groundMinUp;
+        if (onTop && (part == partTub || part == partSkid))
+            part = partShell;
         float friction = collisionDebug.friction[part].load(std::memory_order_relaxed);
         float restitution = collisionDebug.restitution[part].load(std::memory_order_relaxed);
         ioSettings.mCombinedFriction = first ? friction : std::min(ioSettings.mCombinedFriction, friction);
