@@ -14,6 +14,7 @@ from hardware import (ball_stud, battery, bearing, fan, lock_nut, motor, shock, 
 from wheels import tire, wheel
 
 NAME = "XB2-26"
+WEIGHTS = {("Electronics", "WeightPlate"): 30}  # grams, engraved on it
 FINISHES = {
     "Anodized": {"color": "1c1c1f", "metallic": 0.9, "roughness": 0.34},
     "NylonLinks": {"color": "1a1a1b"},

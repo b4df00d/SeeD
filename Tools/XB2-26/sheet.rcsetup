@@ -1,7 +1,7 @@
 # SeeD RC buggy setup -- [section] then key = value, '#' comments.
 # car: XB2-26 (XRAY XB2C'26) modelled from scratch (Tools\XB2-26 of the SeeD repo writes this file: build.py --seed)
 # Sheet: kit carpet setup of the XB2'26 manual: gearing for 13.5T, diff and shock oils, pistons, stroke, roll bars.
-# Taken from RC10B7.1, no figure found: ride height, camber, toe, spring rates, mass, centre of mass, tires, colliders.
+# Taken from RC10B7.1, no figure found: ride height, camber, toe, spring rates, mass, tires, colliders. Centre of mass: RCModel\weigh.py.
 
 [RCBuggy]
 fourWheelDrive = 0
@@ -78,7 +78,7 @@ halfExtent = 0.058 0.00736358 0.158
 offset = 0 0.0411 -0.0173
 convexRadius = 0.00368179
 overrideCenterOfMass = 1
-centerOfMass = 0 0.0345 -0.0203
+centerOfMass = 0 0.0368 -0.0226
 
 [RCBuggyGeometry]
 colliderAuthored = 1

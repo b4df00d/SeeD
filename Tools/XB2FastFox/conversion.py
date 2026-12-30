@@ -13,6 +13,7 @@ from geometry import at, box, cyl, group, move, plate, symmetric
 from hardware import ball_stud, sides, socket_screw, turnbuckle
 
 NAME = "XB2-FastFox"
+WEIGHTS = car.WEIGHTS
 FINISHES = {**car.FINISHES, **fastfox.FINISHES, "ShockBody": {"color": "c9cacb"}, "LexanClear": {}}
 SHOCK_INVERTED = {"FrontShock": False, "RearShock": False}  # caps on the rails
 PLATE = 2.0

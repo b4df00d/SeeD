@@ -15,6 +15,7 @@ from hardware import ball_stud, battery, bearing, fan, lock_nut, motor, shock, s
 from wheels import tire, wheel
 
 NAME = "RC10B7.1"
+WEIGHTS = {("Chassis", "Plate"): 124}  # grams, JConcepts' standard length B7 chassis
 FINISHES = {}  # Team Associated's own: blue anodizing, gold shock shafts
 SHOCK_INVERTED = {"FrontShock": False, "RearShock": True}  # True: cap on the arm, shaft up
 

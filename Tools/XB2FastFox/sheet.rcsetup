@@ -80,7 +80,7 @@ halfExtent = 0.058 0.00736358 0.158
 offset = 0 0.0411 -0.0173
 convexRadius = 0.00368179
 overrideCenterOfMass = 1
-centerOfMass = 0 0.0325 -0.0185
+centerOfMass = 0 0.0345 -0.0205
 
 [RCBuggyGeometry]
 colliderAuthored = 1

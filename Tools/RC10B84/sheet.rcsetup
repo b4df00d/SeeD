@@ -1,6 +1,6 @@
 # SeeD RC buggy setup -- [section] then key = value, '#' comments.
 # car: RC10B84 modelled from scratch (Tools\RC10B84 of the SeeD repo writes this file: build.py --seed)
-# Sheet: kit carpet setup of manual 90050. Estimated, no published figure: mass, centre of mass, bellcrank throw.
+# Sheet: kit carpet setup of manual 90050. Estimated, no published figure: mass, bellcrank throw. Centre of mass: RCModel\weigh.py.
 # The throw is small because the bellcranks are long (33 mm) and the steering arms short: more jams the inner link.
 # Motor, battery, tires, servo and collider style: the same as RC10B7.1's, moved to this car's nose, tail and body.
 
@@ -79,7 +79,7 @@ halfExtent = 0.061 0.00736358 0.158
 offset = 0 0.0391 -0.0173
 convexRadius = 0.00368179
 overrideCenterOfMass = 1
-centerOfMass = 0 0.034 -0.004
+centerOfMass = 0 0.0347 -0.0083
 
 [RCBuggyGeometry]
 colliderAuthored = 1

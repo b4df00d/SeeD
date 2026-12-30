@@ -1,6 +1,6 @@
 # SeeD RC buggy setup -- [section] then key = value, '#' comments.
 # car: RC10B7.1 modelled from scratch (Tools\RC10B71 of the SeeD repo writes this file: build.py --seed)
-# Sheet, mass and colliders: 'b71 10.rcsetup', with this model's tires, the colliders and centre of mass moved
+# Sheet, mass and colliders: 'b71 10.rcsetup', with this model's tires, a centre of mass from RCModel\weigh.py, the colliders moved
 # with the wheels, and the bellcrank throw raised for this model's longer steering arms.
 
 [RCBuggy]
@@ -78,7 +78,7 @@ halfExtent = 0.058 0.00736358 0.158
 offset = 0 0.0411 -0.0173
 convexRadius = 0.00368179
 overrideCenterOfMass = 1
-centerOfMass = 0 0.0345 -0.0203
+centerOfMass = 0 0.0363 -0.0277
 
 [RCBuggyGeometry]
 colliderAuthored = 1

@@ -25,6 +25,7 @@ pivot, a direct child of `XB2-26`: `FrontWheel_L`, `FrontKnuckle_L`, `FrontArm_L
 - Scaled from the manufacturer's plan-view photo on the 96 mm battery: positions, typically 2 to 3 mm, up to about 5 mm off.
   Wheelbase 287 mm is measured this way.
 - Estimated from the photos: heights, body shell, wings, livery.
-- Taken from the RC10B7.1 for want of a figure: ride height, camber, toe, spring rates, mass, centre of mass, tire grip.
+- Taken from the RC10B7.1 for want of a figure: ride height, camber, toe, spring rates, mass, tire grip.
+- Computed: centre of mass, by `..\RCModel\weigh.py`.
 - Motor, speed control, servo, receiver, battery, wheels and tires are not in the kit and are generic. No wiring.
   Front tires are 22 mm wide, the figure Pro-Line publishes for its 2WD carpet fronts.

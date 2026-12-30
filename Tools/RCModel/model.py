@@ -8,6 +8,7 @@ import geometry
 import materials
 import render
 import seed
+import weigh
 
 
 def export(path):
@@ -21,7 +22,8 @@ def export(path):
 
 
 def build(car, shell, views):
-    """Builds the car next to its own files. Options: [--render] [--views a,b] [--no-export] [--seed]"""
+    """Builds the car next to its own files. Options: [--render] [--views a,b] [--no-export] [--seed]
+    or --weigh [--write] <setup files>: only prints the car's weight and centre of mass, and writes the latter in the files."""
     out = os.path.join(os.path.dirname(os.path.abspath(car.__file__)), "out")
     textures = os.path.join(out, "textures")
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -30,10 +32,14 @@ def build(car, shell, views):
     os.makedirs(textures, exist_ok=True)
 
     materials.create(textures, car.FINISHES)
-    shell.paint(textures)
+    weighing = "--weigh" in args
+    if not weighing:
+        shell.paint(textures)
     car.build()
     with geometry.group("Body"):
         shell.build()
+    if weighing:
+        return weigh.run(car, [a for a in args if not a.startswith("--")], "--write" in args)
 
     root = bpy.data.objects.new(car.NAME.replace(".", "_"), None)
     root.empty_display_size = 0.05

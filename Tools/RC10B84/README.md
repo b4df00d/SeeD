@@ -29,6 +29,7 @@ The steering rack and the servo link belong to the chassis: SeeD has no moving p
   76.5 mm between its pins, which the B84 uses. The rear hinge pins sit at the height measured on a real B7.1.
 - Scaled from the manufacturer's photos: everything else, typically 2 to 3 mm, up to about 5 mm off. Wheelbase 287.5 mm is
   measured this way; the manufacturer says it varies. The B7.1's came out 8 mm too long like that.
-- Estimated: mass, centre of mass, bellcrank throw.
+- Computed: centre of mass, by `..\RCModel\weigh.py`.
+- Estimated: mass, bellcrank throw.
 - Motor, speed control, servo, receiver, battery, fan, wheels and tires are not in the kit. They follow the product photos.
 - Left out: third-party sponsor decals.

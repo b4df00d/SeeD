@@ -22,8 +22,8 @@ The name has no space because the glTF importer does not find a `.bin` with a sp
   (23.8 and 28.0 mm), roll bars.
 - From the RC10B7.1 manual: 13 x 23 mm front and 13 x 27.5 mm rear shock bodies, which the kit reuses.
 - Scaled from the product photos: rockers, rails, posts, shell, livery.
-- Computed: mass and centre of mass are the donor's, moved by weighing the model's shocks, rockers, pushrods and towers
-  (volume times density). Rails and chassis plate are left out: their real weight is not known.
+- Computed: mass is the donor's, plus what the model's shocks, rockers, pushrods and towers weigh (volume times density).
+  Rails and chassis plate are left out: their real weight is not known. Centre of mass, by `..\RCModel\weigh.py`.
 - Estimated: the spring rates. Willspeed gives none for its Green springs; these keep the
   RC10B7.1's wheel rates at ride height through the rockers.
 - The windows are painted dark; on the real shell they are clear.

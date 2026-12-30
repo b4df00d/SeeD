@@ -20,7 +20,7 @@ blender -b --factory-startup -P build.py -- [--render] [--views front_left,top] 
 - From the kit's manual (REV 1): 27.8 mm pushrods, ride height, camber, oils, pistons, shock strokes (21 and 21.5 mm), roll bars.
 - From the XB2'26 manual: 30 mm front and 35.5 mm rear shock bodies, which the kit reuses.
 - Scaled from the kit's plan photo on the 287 mm wheelbase: chassis, rails, rockers, hanging shock lengths (77 and 82 mm).
-- Computed: mass and centre of mass are the donor's, moved by weighing the model's shocks, rockers, pushrods and towers
-  (volume times density). Rails and chassis plate are left out: their real weight is not known.
+- Computed: mass is the donor's, plus what the model's shocks, rockers, pushrods and towers weigh (volume times density).
+  Rails and chassis plate are left out: their real weight is not known. Centre of mass, by `..\RCModel\weigh.py`.
 - Estimated: the spring rates. Willspeed gives none for its Green springs; these keep the
   XB2-26's wheel rates at ride height through the rockers.
