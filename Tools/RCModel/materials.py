@@ -114,6 +114,8 @@ def create(folder, finishes):
     finish("ShockBody", "c9cacb", metallic=1, roughness=0.3)
     finish("Steel", "c4c0b8", metallic=1, roughness=0.2)
     finish("SteelBlack", "232324", metallic=0.7, roughness=0.38)
+    finish("ShockSpring", "232324", metallic=0.7, roughness=0.38)
+    finish("SpringGreen", "1f8f78", roughness=0.4)
     finish("ShockShaft", "d9a441", metallic=1, roughness=0.2)
     finish("Rubber", "161616", roughness=0.85, normalMap=grainNormal, normalStrength=0.5)
     finish("WheelWhite", "eeeeec", roughness=0.35)

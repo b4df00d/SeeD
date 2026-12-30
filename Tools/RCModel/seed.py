@@ -14,6 +14,8 @@ NODES = {
     "SteeringLink": "Front {} Steering Link", "Bellcrank": "Front {} Bellcrank", "FrontShock": "Front {} Shock Body",
     "RearWheel": "Rear {} Wheel", "RearArm": "Rear {} Lower Arm", "RearHub": "Rear {} Hub Carrier",
     "RearCamberLink": "Rear {} Camber Link", "RearShock": "Rear {} Shock Body",
+    "FrontRocker": "Front {} Rocker", "FrontPushrod": "Front {} Pushrod",
+    "RearRocker": "Rear {} Rocker", "RearPushrod": "Rear {} Pushrod",
 }
 PART_NODES = {("FrontKnuckle", "DriveShaft"): "Front {} Driveshaft", ("RearHub", "DriveShaft"): "Rear {} Driveshaft"}
 SHAFT_PARTS = ("Shaft", "Eyelet", "EyeletPin", "SpringCup", "Limiter")
@@ -30,7 +32,9 @@ def node_name(obj, shockInverted):
 
 
 AXES = {"frontLowerAxis": "frontLowerInner", "rearLowerAxis": "rearLowerInner", "frontAxle": "frontWheelCenter",
-        "rearAxle": "rearWheelCenter", "frontBellcrankAxis": "frontBellcrankPivot"}
+        "rearAxle": "rearWheelCenter", "frontBellcrankAxis": "frontBellcrankPivot",
+        "frontRockerAxis": "frontRockerPivot", "rearRockerAxis": "rearRockerPivot"}
+NO_ROCKER = {"frontRockerAxis": Vector(), "rearRockerAxis": Vector()}  # what a car without rockers loads
 
 
 def write_setup(car, folder):
@@ -41,7 +45,7 @@ def write_setup(car, folder):
              f"chassisBottom = {car.RIDE_HEIGHT / 1000:g}",
              f"wheelRadiusFront = {car.FRONT_TIRE_R / 1000:g}", f"wheelWidthFront = {car.FRONT_TIRE_W / 1000:g}",
              f"wheelRadiusRear = {car.REAR_TIRE_R / 1000:g}", f"wheelWidthRear = {car.REAR_TIRE_W / 1000:g}"]
-    for key, p in car.hardpoints().items():
+    for key, p in (NO_ROCKER | car.hardpoints()).items():
         x, y, z = p.normalized() if key in AXES else p / 1000
         lines.append(f"{key} = {x:.7g} {z:.7g} {-y:.7g}")
     with open(os.path.join(folder, car.NAME + ".rcsetup"), "w") as f:

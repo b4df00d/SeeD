@@ -49,6 +49,7 @@ def kick(x, forward, up):
 FRONT_AXLE = Vector((FRONT_TRACK, FRONT_Y, FRONT_TIRE_R))
 FRONT_PIN_X, FRONT_OUTER_X = 19.0, 91.0
 FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM = kick(28, 33, 60), kick(61, 43, 1.5)
+FRONT_SHOCK, REAR_SHOCK = (30, 5), (35.5, 6)  # body length, coils of the spring
 FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER = kick(25, 54, 19), Vector((93, -150.5, 59))
 STEER_INNER, STEER_OUTER = Vector((25, -117, 33.5)), Vector((93, -120.5, 45.5))
 BELLCRANK_ARM = 17.0  # post to tie-rod ball
@@ -97,6 +98,9 @@ def chassis():
         beam("UpperDeck", "NylonBlack", [(-19, -119, 45), (0, -121, 45), (19, -119, 45)], 9, 4.5, smooth=4, chamfer=1.2)
         rear_brace()
         front_end()
+        with at(KICK):
+            front_tower()
+            front_wing()
 
 
 SIDE_BRACE = [(36.5, 124, 8), (38, 119, 9), (45, 98, 13), (57.2, 66, 17), (58.4, 60, 17), (58.4, -21, 17), (57.2, -28, 17),
@@ -200,8 +204,6 @@ def front_end():
                 socket_screw('B', (s * 10, y, 14), (0, 0, 1), 8)
             tower_upright(s)
             steering_crank(s)
-        front_tower()
-        front_wing()
 
 
 def tower_upright(s):
@@ -675,8 +677,8 @@ def build():
     parts = {
         "FrontHub": front_hub_carrier, "FrontKnuckle": steering_block, "RearArm": rear_arm, "RearHub": rear_hub,
         "FrontWheel": front_wheel, "RearWheel": rear_wheel,
-        "FrontShock": lambda: shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, 30, False, 5),
-        "RearShock": lambda: shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, 35.5, False, 6),
+        "FrontShock": lambda: shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, *FRONT_SHOCK, False),
+        "RearShock": lambda: shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, *REAR_SHOCK, False),
         "FrontCamberLink": lambda: turnbuckle(FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER, 26.3),
         "RearCamberLink": lambda: turnbuckle(REAR_CAMBER_INNER, REAR_CAMBER_OUTER, 29.5),
     }

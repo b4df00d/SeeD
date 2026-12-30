@@ -79,8 +79,9 @@ def bearing(a, b, outer, inner):
     ring("Bearings", "Steel", a, b, inner * 1.25, inner, 32, .1)
 
 
-def shock(top, bottom, bodyLength, inverted, coils, topAxis=(0, 1, 0), bottomAxis=(0, 1, 0)):
-    """13 mm big-bore coil-over between two eyes. Local Z starts at the shaft eye."""
+def shock(top, bottom, bodyLength, coils, inverted, topAxis=(0, 1, 0), bottomAxis=(0, 1, 0), mark=None):
+    """13 mm big-bore coil-over between two eyes. Local Z starts at the shaft eye.
+    mark: the material of the spring's rate mark."""
     shaftEye, capEye = (top, bottom) if inverted else (bottom, top)
     capAxis, shaftAxis = (bottomAxis, topAxis) if inverted else (topAxis, bottomAxis)
     shaftEye, capEye = Vector(shaftEye), Vector(capEye)
@@ -132,7 +133,9 @@ def shock(top, bottom, bodyLength, inverted, coils, topAxis=(0, 1, 0), bottomAxi
             a = 2 * math.pi * coils * t
             points.append((8.15 * math.cos(a), 8.15 * math.sin(a), z0 + (z1 - z0) * eased + .9 * (min(t * coils, .8) - .8)
                            + .9 * max(t * coils - coils + .8, 0)))
-        tube("Spring", "SteelBlack", points, .62, 8)
+        tube("Spring", "ShockSpring", points, .62, 8)
+        if mark:
+            tube("Spring", mark, points[30:36], .72, 8)
 
 
 def _local_axis(origin, target, side, worldAxis):

@@ -1,6 +1,6 @@
 # RCModel
 
-What the RC car models (`..\RC10B71`, `..\RC10B84`, `..\XB2-26`) share. Everything runs inside Blender 5.3.
+What the RC car models (`..\RC10B71`, `..\RC10B84`, `..\XB2-26`, `..\B7FastFox`, `..\XB2FastFox`) share. Everything runs inside Blender 5.3.
 
 - `geometry.py` modelling primitives, in millimetres. `materials.py` PBR materials.
 - `wheels.py` tires and rims: a light version (tread in a normal map) and a detailed one with real pins. The `.blend` holds both:
@@ -8,5 +8,6 @@ What the RC car models (`..\RC10B71`, `..\RC10B84`, `..\XB2-26`) share. Everythi
   shows the detailed one while a wheel is still.
 - `hardware.py` screws, links, bearings, shocks, motor, fan, battery. `b7.py` rear hub and wing both RC10s use.
 - `shell.py` body shell from its creases (flat panels, rounded folds, recesses, bulges), with its painted livery.
+- `fastfox.py` cantilever suspension and rails of the two Willspeed Fast Fox conversions. `formula.py` their body shell.
 - `model.py` builds a car, exports and renders it (`render.py`). `seed.py` writes the SeeD version.
 - `check.py` re-imports one export and checks scale, axes, pivots, UVs and textures.

@@ -140,16 +140,16 @@ class Shell:
         for color, polygon in self.shapes[1:]:
             base[_inside(polygon, yGrid, lineParam)] = color
 
+        centreLine = [self.girth_at(knot, 6) for knot in knots]
         halves = []
         for flip in (1, -1):
             half = base.copy()
             for label in self.labels:
                 center = label.rightCenter if flip < 0 and label.rightCenter else label.center
-                if center[1] is None:
-                    center = (center[0], self.girth_at(center[0], 6))
+                middle = center[0], (lambda y: np.interp(y, knots, centreLine)) if center[1] is None else (lambda y, girth=center[1]: girth)
                 if label.outline is not None:
-                    _stamp(half, (Y0, Y1), label, center, label.outline, label.extent[1] * 0.13, flip)
-                _stamp(half, (Y0, Y1), label, center, label.color, 0, flip)
+                    _stamp(half, (Y0, Y1), label, middle, label.outline, label.extent[1] * 0.13, flip)
+                _stamp(half, (Y0, Y1), label, middle, label.color, 0, flip)
             halves.append(half)
         full = np.concatenate(halves)
         s = SUPERSAMPLE
@@ -206,7 +206,8 @@ def _inside(polygon, y, r):
 
 
 def _stamp(image, span, label, center, color, grow, flip):
-    """Rasterises text fitted to label.extent; flip mirrors it along y so that both sides of the car read correctly."""
+    """Rasterises text fitted to label.extent; flip mirrors it along y so that both sides of the car read correctly.
+    center: y, and the girth there as a function of y."""
     mesh = g._curve_to_bmesh(g.text_curve(label.text, 1.0, shear=0.22, bold=0.028 + grow / label.extent[1] * 0.72))
     plain = g._curve_to_bmesh(g.text_curve(label.text, 1.0, shear=0.22, bold=0.028))
     xs, ys = zip(*(v.co[:2] for v in plain.verts))
@@ -221,8 +222,10 @@ def _stamp(image, span, label, center, color, grow, flip):
         along, across = u * math.cos(a) - v * math.sin(a), u * math.sin(a) + v * math.cos(a)
         if label.quarterTurn:
             along, across = v * flip, -u * flip
-        px = (center[0] + along * flip - span[0]) * sx
-        py = (center[1] + across) * sy
+        elif label.center[1] is None:  # lengthwise on the centre line: the halves share one text
+            along, across = along * flip, across * flip
+        y = center[0] + along * flip
+        px, py = (y - span[0]) * sx, (center[1](y) + across) * sy
         for i in range(1, len(px) - 1):
             _triangle(image, (px[0], py[0]), (px[i], py[i]), (px[i + 1], py[i + 1]), color)
     mesh.free()

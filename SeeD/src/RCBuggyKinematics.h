@@ -14,7 +14,8 @@
 //     rotation on that outer pin;
 //   * front only: the steering block pivots on a kingpin inside the caster block, and the steering
 //     link from the bellcrank fixes that last rotation. The rear hub carrier has no kingpin -- rear
-//     toe comes from the angle of the hinge pins (the C/D arm mounts).
+//     toe comes from the angle of the hinge pins (the C/D arm mounts);
+//   * the shock stands on the arm or, on a cantilever car, on a rocker the arm turns through a pushrod.
 // The upshot is that a corner has exactly ONE free coordinate, the arm angle theta, plus the
 // bellcrank angle beta at the front. Everything else -- carrier angle phi, kingpin angle psi, wheel
 // centre, axle direction, shock length -- is a function of (theta, beta), tabulated here.
@@ -110,8 +111,14 @@ namespace RCKin
         V3 wheelCenter;         // design pose
         V3 axle;                // design pose, pointing outward
         V3 shockTop;            // shock eyelet, chassis side
-        V3 shockBottom;         // shock eyelet, arm side
+        V3 shockBottom;         // shock eyelet, moving side: on the arm, or on the rocker when there is one
         double wheelRadius = 0.0425;
+
+        bool rocker = false;    // cantilever: arm -> pushrod -> rocker -> shock
+        V3 pushrodOuter;        // pushrod ball on the arm
+        V3 pushrodInner;        // pushrod ball on the rocker
+        V3 rockerPivot;         // a point on the rocker post axis
+        V3 rockerAxis;          // rocker post direction, any sign
 
         bool steered = false;   // front: kingpin + bellcrank + steering link
         V3 kingpinTop;          // two points on the kingpin axis (in the caster block)
@@ -136,6 +143,7 @@ namespace RCKin
         float tieOuter[3];      // steering link outer ball
         float tieInner[3];      // steering link inner ball (moves with the bellcrank)
         float shockBottom[3];
+        float shockCarrierQ[4], shockCarrierT[3];   // what the moving shock eye rides on: the rocker, else the arm
         float valid;            // 1 = the linkage closed here, 0 = interpolated over a hole
     };
 
@@ -175,6 +183,7 @@ namespace RCKin
             V3 armT; Q armQ;
             V3 carrierT; Q carrierQ;
             V3 knuckleT; Q knuckleQ;
+            V3 shockCarrierT; Q shockCarrierQ;
             V3 wheel, axleDir, upperOuter, tieOuter, tieInner, shockBottom;
             double shockLength = 0;
         };
@@ -185,6 +194,22 @@ namespace RCKin
                 return V3();
             Q r = Q::AxisAngle(g.bellcrankAxis, beta * bellSign);
             return g.bellcrankPivot + r.Rotate(g.tieInner - g.bellcrankPivot);
+        }
+
+        // Rocker angle that keeps the pushrod at its design length, its arm ball being at `ball`.
+        // With d and w the two balls seen from the pivot, |R(r) d - w| = length reads
+        // a cos r + b sin r = c; of its two solutions the design pose is on the one through r = 0.
+        // Out of reach (the pushrod in line with the rocker), it stays at the closest approach.
+        Q RockerTurn(const V3& ball) const
+        {
+            const V3 d = g.pushrodInner - g.rockerPivot, w = ball - g.rockerPivot;
+            const V3 along = g.rockerAxis * Dot(d, g.rockerAxis), across = d - along;
+            const V3 rod = g.pushrodInner - g.pushrodOuter;
+            const double a = Dot(w, across), b = Dot(w, Cross(g.rockerAxis, across));
+            const double c = 0.5 * (Dot(d, d) + Dot(w, w) - Dot(rod, rod)) - Dot(w, along);
+            const double middle = std::atan2(b, a);
+            const double half = std::acos(std::clamp(c / std::max(std::hypot(a, b), 1e-12), -1.0, 1.0));
+            return Q::AxisAngle(g.rockerAxis, middle > 0 ? middle - half : middle + half);
         }
 
         // Full pose for arm angle theta, carrier angle phi on the outer pin, kingpin angle psi.
@@ -218,7 +243,14 @@ namespace RCKin
             p.upperOuter = p.carrierQ.Rotate(g.upperOuter) + p.carrierT;
             p.tieOuter = p.knuckleQ.Rotate(g.tieOuter) + p.knuckleT;
             p.tieInner = TieInner(beta);
-            p.shockBottom = p.armQ.Rotate(g.shockBottom) + p.armT;
+            p.shockCarrierQ = p.armQ;
+            p.shockCarrierT = p.armT;
+            if (g.rocker)
+            {
+                p.shockCarrierQ = RockerTurn(p.armQ.Rotate(g.pushrodOuter) + p.armT);
+                p.shockCarrierT = g.rockerPivot - p.shockCarrierQ.Rotate(g.rockerPivot);
+            }
+            p.shockBottom = p.shockCarrierQ.Rotate(g.shockBottom) + p.shockCarrierT;
             p.shockLength = Length(p.shockBottom - g.shockTop);
         }
 
@@ -338,6 +370,8 @@ namespace RCKin
         L.axis = Normalize(L.g.lowerAxis);
         if (L.g.steered)
             L.g.bellcrankAxis = Normalize(L.g.bellcrankAxis);
+        if (L.g.rocker)
+            L.g.rockerAxis = Normalize(L.g.rockerAxis);
 
         // +theta = bump, whichever way the pin was authored.
         {
@@ -400,7 +434,7 @@ namespace RCKin
         {
             auto fMax = [&](double t) { Linkage::Pose p; L.Evaluate(t, 0, 0, 0, p); return p.shockLength - table.shockLengthMax; };
             auto fMin = [&](double t) { Linkage::Pose p; L.Evaluate(t, 0, 0, 0, p); return p.shockLength - table.shockLengthMin; };
-            // The shock hangs off the arm only, so the carrier angle does not matter here.
+            // The shock follows the arm only (directly or through the rocker), so the carrier angle does not matter here.
             if (!Linkage::Root(fMax, thetaStatic - 1.2, thetaStatic + 0.3, thetaStatic, table.thetaDroop))
                 table.thetaDroop = thetaStatic - 0.5;
             if (!Linkage::Root(fMin, thetaStatic - 0.3, thetaStatic + 1.2, thetaStatic, table.thetaBump))
@@ -469,6 +503,7 @@ namespace RCKin
                     StoreV(smp.tieOuter, p.tieOuter);
                     StoreV(smp.tieInner, p.tieInner);
                     StoreV(smp.shockBottom, p.shockBottom);
+                    StoreQ(smp.shockCarrierQ, p.shockCarrierQ); StoreV(smp.shockCarrierT, p.shockCarrierT);
                 }
             }
             // A node the linkage could not close (a link going over centre at full lock + full

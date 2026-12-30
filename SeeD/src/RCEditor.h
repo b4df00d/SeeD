@@ -47,7 +47,7 @@ namespace RCBuggyVisual
                     if (c == 4)
                         return true;
                     int p = atoi(name.c_str() + 6);
-                    if (p < 0 || p > 9)
+                    if (p < 0 || p >= (int)RCBuggyPartCount)
                         return false;
                     part = (uint)p;
                     return true;
@@ -62,7 +62,7 @@ namespace RCBuggyVisual
             return true;
         }
         for (uint c = 0; c < 4; c++)
-            for (uint p = 0; p < 10; p++)
+            for (uint p = 0; p < RCBuggyPartCount; p++)
             {
                 std::string expected = RCBuggyPartName(c, p);
                 std::transform(expected.begin(), expected.end(), expected.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
@@ -85,7 +85,7 @@ namespace RCBuggyVisual
         }
 
         // the car's part entities + the previous visual
-        World::Entity parts[4][10];
+        World::Entity parts[4][RCBuggyPartCount];
         World::Entity holder;
         {
             World::EntityList children = world.Query(Components::Parent::mask, 0, false);
@@ -97,7 +97,7 @@ namespace RCBuggyVisual
                 if (e.Has<Components::RCBuggyPart>())
                 {
                     auto& info = e.Get<Components::RCBuggyPart>();
-                    if (info.corner < 4 && info.part < 10)
+                    if (info.corner < 4 && info.part < RCBuggyPartCount)
                         parts[info.corner][info.part] = e;
                 }
                 else if (e.Has<Components::Name>() && strcmp(e.Get<Components::Name>().name, holderName) == 0)
@@ -117,7 +117,7 @@ namespace RCBuggyVisual
         // previous visual: whatever hangs below the part entities, and the chassis holder
         uint removed = 0;
         for (uint c = 0; c < 4; c++)
-            for (uint p = 0; p < 10; p++)
+            for (uint p = 0; p < RCBuggyPartCount; p++)
                 if (parts[c][p].IsValid())
                     for (auto& e : world.CollectHierarchy(parts[c][p]))
                         if (World::Entity(e) != parts[c][p])
@@ -132,19 +132,19 @@ namespace RCBuggyVisual
                 removed++;
             }
 
-        // the parts follow the setup's layout, as MakeRCBuggyParts: front driveshafts on a 4WD car only
-        bool fourWD = car.Get<Components::RCBuggy>().fourWheelDrive != 0;
-        for (uint c = 0; c < 2; c++)
-        {
-            World::Entity& shaft = parts[c][7];
-            if (fourWD && !shaft.IsValid())
-                shaft = MakeRCBuggyPart(car, c, 7);
-            else if (!fourWD && shaft.IsValid())
+        // the parts follow the setup's layout: front driveshafts on a 4WD car, rockers on a cantilever one
+        for (uint c = 0; c < 4; c++)
+            for (uint p = 0; p < RCBuggyPartCount; p++)
             {
-                shaft.Release();
-                shaft = World::Entity();
+                const bool wanted = RCBuggyHasPart(car, c, p);
+                if (wanted && !parts[c][p].IsValid())
+                    parts[c][p] = MakeRCBuggyPart(car, c, p);
+                else if (!wanted && parts[c][p].IsValid())
+                {
+                    parts[c][p].Release();
+                    parts[c][p] = World::Entity();
+                }
             }
-        }
 
         holder.Make(Components::Transform::mask | Components::WorldMatrix::mask | Components::Parent::mask, holderName);
         {
@@ -173,7 +173,7 @@ namespace RCBuggyVisual
         const float4x4 importToModel = float4x4(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1);
 
         uint matched = 0, unmatchedMeshes = 0;
-        bool found[5][10] = {};
+        bool found[5][RCBuggyPartCount] = {};
         std::vector<String> notOnCar, unknown;
         // Re-fit (see RCBuggyVisual::Refit): move each part group from the hardpoints the file was
         // authored at to this car's design pose, so it spins and swings about the car's own axles and
@@ -209,6 +209,7 @@ namespace RCBuggyVisual
                     { "frontLowerAxis", "frontLowerInner" }, { "rearLowerAxis", "rearLowerInner" },
                     { "frontAxle", "frontWheelCenter" }, { "rearAxle", "rearWheelCenter" },
                     { "frontBellcrankAxis", "frontBellcrankPivot" },
+                    { "frontRockerAxis", "frontRockerPivot" }, { "rearRockerAxis", "rearRockerPivot" },
                 };
                 std::string text = "[RCBuggyGeometry]\n";
                 for (auto& [key, p] : hp)
@@ -348,7 +349,7 @@ namespace RCBuggyVisual
 
         std::vector<String> missing;
         for (uint c = 0; c < 4; c++)
-            for (uint p = 0; p < 10; p++)
+            for (uint p = 0; p < RCBuggyPartCount; p++)
                 if (parts[c][p].IsValid() && !found[c][p])
                     missing.push_back(RCBuggyPartName(c, p));
         if (!found[4][0])

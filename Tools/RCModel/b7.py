@@ -64,7 +64,10 @@ def wing_height(x, y):
     return z
 
 
-def rear_wing():
+LETTERING = (("ASSOCIATED", 17, 7, 0, 0.55), ("TEAM", 5.5, -49, 3.5, 0.15))
+
+
+def rear_wing(lettering=LETTERING):
     xs = [p[0] for p in WING_PROFILE]
     half = np.unique(np.concatenate([np.linspace(0, 60, 61), np.linspace(60, 82, 16), np.linspace(82, xs[-1], 10)]))
     columns = np.concatenate([-half[:0:-1], half])
@@ -81,7 +84,7 @@ def rear_wing():
     g.sheet("Blade", "LexanClear", grid, 0.9)
     y = 203
     slope = math.degrees(math.atan2(wing_height(0, 210) - wing_height(0, 196), 14))
-    for text, size, x, dy, bold in (("ASSOCIATED", 17, 7, 0, 0.55), ("TEAM", 5.5, -49, 3.5, 0.15)):
+    for text, size, x, dy, bold in lettering:
         for mat, grow, lift in (("LabelBlack", 1.2, 1.3), ("LabelWhite", 0.0, 1.55)):
             with g.at(g.move(x, y, wing_height(0, y) + lift) @ g.rot('X', slope) @ g.move(0, dy, 0)):
                 g.text("Lettering", mat, text, size, 0.15, 0.2, bold + grow, 0.98)

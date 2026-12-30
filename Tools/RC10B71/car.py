@@ -552,7 +552,7 @@ def build():
             with group(f"FrontKnuckle_{suffix}"):
                 steering_block()
             with group(f"FrontShock_{suffix}"):
-                shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, 23, False, 5)
+                shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, 23, 5, False)
             with group(f"FrontCamberLink_{suffix}"):
                 turnbuckle(FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER, 25.7)
             with group(f"SteeringLink_{suffix}"):
@@ -563,7 +563,7 @@ def build():
             with group(f"RearHub_{suffix}"):
                 b7.rear_hub(REAR_AXLE, REAR_CAMBER_OUTER, Vector((25, *DIFF)), 6)
             with group(f"RearShock_{suffix}"):
-                shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, 27.5, True, 6)
+                shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, 27.5, 6, True)
             with group(f"RearCamberLink_{suffix}"):
                 turnbuckle(REAR_CAMBER_INNER, REAR_CAMBER_OUTER, 27.2)
             with group(f"FrontWheel_{suffix}"):

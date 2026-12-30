@@ -28,7 +28,7 @@
 //
 // ENTITIES. Chassis = Transform + RigidBody (dynamic) + CollisionShape + RCBuggy + RCBuggyGeometry.
 // Its CHILD entities carrying RCBuggyPart are OUTPUT: wheels, arms, caster blocks / hub carriers,
-// steering blocks, camber links, steering links, shocks, driveshafts, bellcranks. Their Transform is
+// steering blocks, camber links, steering links, shocks, driveshafts, bellcranks, rockers, pushrods. Their Transform is
 // rewritten every frame as a delta from the design pose, so a mesh exported IN PLACE from the CAD /
 // Blender model (same origin and axes as RCBuggyGeometry, no re-pivoting) animates correctly.
 //
@@ -127,6 +127,8 @@ namespace Components
         float escPunch = 0.15f;             // s for the ESC to ramp from neutral to full throttle, 0 = instant
         float tireDiameterFront = 77.0f;    // mm, outside diameter of wheel + tire (the sim's rolling radius; the 3D wheel is scaled to it)
         float tireDiameterRear = 81.0f;     // mm
+        float shockMassFront = 21.0f;       // g, each: body, shaft, spring and oil. Counted where the shock sits, for the car's inertia
+        float shockMassRear = 24.0f;
     };
 
     // CAD hardpoints, metres, right side, chassis model frame (see the top of this file). Defaults
@@ -198,6 +200,17 @@ namespace Components
         // top of the B7.1 rear shock tower, looking a little down over the car.
         float3 onboardCameraPosition = float3(0.0f, 0.115f, -0.155f);   // metres
         float3 onboardCameraAngles = float3(10.0f, 0.0f, 0.0f);         // pitch (+ looks down), yaw, roll, degrees
+
+        // Cantilever suspension: a pushrod from the arm turns a rocker, and the shock's moving eye
+        // (shockBottom) is on that rocker. A zero rocker axis = no rocker, that eye is on the arm.
+        float3 frontPushrodOuter = float3(0.0f);    // pushrod ball on the arm
+        float3 frontPushrodInner = float3(0.0f);    // pushrod ball on the rocker
+        float3 frontRockerPivot = float3(0.0f);
+        float3 frontRockerAxis = float3(0.0f);      // rocker post direction, zero = no rocker
+        float3 rearPushrodOuter = float3(0.0f);
+        float3 rearPushrodInner = float3(0.0f);
+        float3 rearRockerPivot = float3(0.0f);
+        float3 rearRockerAxis = float3(0.0f);       // zero = no rocker
     };
 
     // A moving piece of the car, on a CHILD entity of the chassis. Its Transform is output.
@@ -206,7 +219,8 @@ namespace Components
         uint corner = 0;    // 0 front left, 1 front right, 2 rear left, 3 rear right
         uint part = 0;      // 0 wheel, 1 lower arm, 2 caster block / hub carrier, 3 steering block,
                             // 4 camber link, 5 steering link, 6 shock body (hangs from the top
-                            // eyelet), 7 driveshaft, 8 bellcrank, 9 shock shaft (rides the bottom eyelet)
+                            // eyelet), 7 driveshaft, 8 bellcrank, 9 shock shaft (rides the bottom eyelet),
+                            // 10 rocker, 11 pushrod
     };
 
     // On the meshes of a wheel that comes in two versions: the light one is shown while the wheel
@@ -579,8 +593,8 @@ namespace RCBuggy
     {
         V3 wheel, axle;
         double shockLength;
-        Q armQ, carrierQ, knuckleQ;
-        V3 armT, carrierT, knuckleT;
+        Q armQ, carrierQ, knuckleQ, shockCarrierQ;
+        V3 armT, carrierT, knuckleT, shockCarrierT;
         V3 upperOuter, tieOuter, tieInner, shockBottom;
     };
 
@@ -614,6 +628,7 @@ namespace RCBuggy
         o.tieOuter = LV(s0.tieOuter, s1.tieOuter, a);
         o.tieInner = LV(s0.tieInner, s1.tieInner, a);
         o.shockBottom = LV(s0.shockBottom, s1.shockBottom, a);
+        o.shockCarrierQ = LQ(s0.shockCarrierQ, s1.shockCarrierQ, a); o.shockCarrierT = LV(s0.shockCarrierT, s1.shockCarrierT, a);
     }
 
     // RIGHT-side pose at (theta, beta).
@@ -640,6 +655,7 @@ namespace RCBuggy
         o.tieOuter = LerpV(l0.tieOuter, l1.tieOuter, b);
         o.tieInner = LerpV(l0.tieInner, l1.tieInner, b);
         o.shockBottom = LerpV(l0.shockBottom, l1.shockBottom, b);
+        o.shockCarrierQ = LerpQ(l0.shockCarrierQ, l1.shockCarrierQ, b); o.shockCarrierT = LerpV(l0.shockCarrierT, l1.shockCarrierT, b);
     }
 
     // The same pose on the given side: the left corner at bellcrank angle beta is the mirror image
@@ -658,6 +674,7 @@ namespace RCBuggy
         o.tieOuter = RCKin::MirrorX(o.tieOuter);
         o.tieInner = RCKin::MirrorX(o.tieInner);
         o.shockBottom = RCKin::MirrorX(o.shockBottom);
+        o.shockCarrierQ = o.shockCarrierQ.MirrorX(); o.shockCarrierT = RCKin::MirrorX(o.shockCarrierT);
     }
 
     // ---- everything the step needs, derived once per (re)build from the two components -----------
@@ -667,6 +684,7 @@ namespace RCBuggy
         RCKin::CornerTable table;
         double radius, width;
         double unsprungMass, armInertia;
+        double shockMass;
         double springRate;                  // N/m at the shock
         double springForceStatic;           // N at the shock in the static pose (= the preload a racer would set)
         double dampLinear, dampQuadratic;   // N per m/s, N per (m/s)^2 at the shock
@@ -1768,6 +1786,10 @@ namespace RCBuggy
     {
         return Clamp(end == 0 ? Pos(s.tireWidthFront, 21.0) : Pos(s.tireWidthRear, 40.0), 5.0, 120.0) * 1e-3;
     }
+    static bool HasRocker(const Components::RCBuggyGeometry& g, int end)
+    {
+        return RCKin::Length(ToV3(end == 0 ? g.frontRockerAxis : g.rearRockerAxis)) > 1e-6;
+    }
     static RCKin::EndGeometry ReadEndGeometry(const Components::RCBuggyGeometry& g, int end, const Components::RCBuggy* tires = nullptr)
     {
         RCKin::EndGeometry e;
@@ -1805,6 +1827,11 @@ namespace RCBuggy
             e.wheelRadius = Pos(g.wheelRadiusRear, 0.0434);
             e.steered = false;
         }
+        e.rocker = HasRocker(g, end);
+        e.pushrodOuter = ToV3(end == 0 ? g.frontPushrodOuter : g.rearPushrodOuter);
+        e.pushrodInner = ToV3(end == 0 ? g.frontPushrodInner : g.rearPushrodInner);
+        e.rockerPivot = ToV3(end == 0 ? g.frontRockerPivot : g.rearRockerPivot);
+        e.rockerAxis = ToV3(end == 0 ? g.frontRockerAxis : g.rearRockerAxis);
         if (RCKin::Length(e.lowerAxis) < 1e-6) e.lowerAxis = V3(0, 0, 1);
         if (RCKin::Length(e.axle) < 1e-6) e.axle = V3(1, 0, 0);
         if (e.steered && RCKin::Length(e.bellcrankAxis) < 1e-6) e.bellcrankAxis = V3(0, 1, 0);
@@ -1900,6 +1927,7 @@ namespace RCBuggy
             E.radius = E.geometry.wheelRadius;
             E.width = front ? Pos(g.wheelWidthFront, 0.0325) : Pos(g.wheelWidthRear, 0.0517);   // the 3D model's tire
             E.unsprungMass = (front ? Pos(s.unsprungMassFront, 60) : Pos(s.unsprungMassRear, 85)) * 1e-3;
+            E.shockMass = (front ? Pos(s.shockMassFront, 21) : Pos(s.shockMassRear, 24)) * 1e-3;
             E.armInertia = 0.008 * 0.073 * 0.073 / 3.0;
             E.wheelInertia = (front ? 0.035 : 0.050) * E.radius * E.radius * 0.6;
             E.tireRate = (front ? Pos(s.tireRateFront, 6.0) : Pos(s.tireRateRear, 8.0)) * 1000.0;
@@ -2002,7 +2030,8 @@ namespace RCBuggy
     // which is the whole body shell filled uniformly with the car's mass. Sprung mass: a slab as
     // long and wide as the tub but only 40 mm tall (plate, battery, motor, servo -- all low),
     // centred on the centre of mass; unsprung mass (wheel, tire, hub, half the arm and shock) as
-    // point masses at the four wheel centres, ~20% of the car out at the corners. Compared with
+    // point masses at the four wheel centres, ~20% of the car out at the corners; each shock as a
+    // point mass halfway between its eyes, so shocks laid inboard make the car turn easier. Compared with
     // the box (1.49 kg B7): pitch +20%, yaw +65%, roll +70% -- the box made the car snap into
     // spins and flips far quicker than the real one. Mass and centre of mass are unchanged.
     static JPH::MassProperties ChassisMassProperties(const Params& P, const Components::CollisionShape& cs, const Components::RCBuggyGeometry& g)
@@ -2015,7 +2044,8 @@ namespace RCBuggy
             double k = 0.5 * m / unsprung;
             corner[0] *= k; corner[1] *= k; unsprung = 0.5 * m;
         }
-        double sprung = m - unsprung;
+        const double shock[2] = { P.end[0].shockMass, P.end[1].shockMass };    // half of each is in the unsprung mass
+        double sprung = std::max(0.0, m - unsprung - shock[0] - shock[1]);
         float he[3];
         store(cs.halfExtent, he);
         double wx = 2.0 * Clamp(Fin(he[0], 0.05), 0.01, 0.5);
@@ -2025,17 +2055,22 @@ namespace RCBuggy
         I[0][0] = sprung / 12.0 * (wy * wy + wz * wz);
         I[1][1] = sprung / 12.0 * (wx * wx + wz * wz);
         I[2][2] = sprung / 12.0 * (wx * wx + wy * wy);
-        V3 wheel[2] = { ToV3(g.frontWheelCenter), ToV3(g.rearWheelCenter) };
-        for (int end = 0; end < 2; end++)
+        auto AddBothSides = [&](double mass, V3 right)
+        {
             for (int side = -1; side <= 1; side += 2)
             {
-                V3 r = V3(wheel[end].x * side, wheel[end].y, wheel[end].z) - P.centerOfMass;
+                V3 r = V3(right.x * side, right.y, right.z) - P.centerOfMass;
                 double rv[3] = { r.x, r.y, r.z };
                 double rr = r.x * r.x + r.y * r.y + r.z * r.z;
                 for (int a = 0; a < 3; a++)
                     for (int b = 0; b < 3; b++)
-                        I[a][b] += corner[end] * ((a == b ? rr : 0.0) - rv[a] * rv[b]);
+                        I[a][b] += mass * ((a == b ? rr : 0.0) - rv[a] * rv[b]);
             }
+        };
+        AddBothSides(corner[0] - 0.5 * shock[0], ToV3(g.frontWheelCenter));
+        AddBothSides(corner[1] - 0.5 * shock[1], ToV3(g.rearWheelCenter));
+        AddBothSides(shock[0], (ToV3(g.frontShockTop) + ToV3(g.frontShockBottom)) * 0.5);
+        AddBothSides(shock[1], (ToV3(g.rearShockTop) + ToV3(g.rearShockBottom)) * 0.5);
         JPH::MassProperties mp;
         mp.mMass = (float)m;
         mp.mInertia = JPH::Mat44(
@@ -2463,6 +2498,10 @@ namespace RCBuggy
                     t = pivot - r.Rotate(pivot);
                     break;
                 }
+                case 10: q = L.shockCarrierQ; t = L.shockCarrierT; break;
+                case 11:
+                    Aim(S(G.pushrodOuter), S(G.pushrodInner), L.armQ.Rotate(S(G.pushrodOuter)) + L.armT, L.shockCarrierQ.Rotate(S(G.pushrodInner)) + L.shockCarrierT, q, t);
+                    break;
                 default: q = Q(); t = V3(); break;
                 }
                 SetTransform(part, q, t, (float)scaleX, (float)scaleYZ);
@@ -2509,13 +2548,28 @@ bool OnboardCameraMount(World::Entity car, float3*& position, float3*& angles)
 // The name of a moving part's entity ("Front Left Wheel", "Rear Right Hub Carrier", ...). It is
 // also the VISUAL CONVENTION: a source file's node with this name (see RCBuggyVisual) is the mesh
 // group that rides on that part.
+constexpr uint RCBuggyPartCount = 12;
 String RCBuggyPartName(uint corner, uint part)
 {
     static const char* cornerNames[4] = { "Front Left", "Front Right", "Rear Left", "Rear Right" };
-    static const char* partNames[10] = { "Wheel", "Lower Arm", "Caster Block", "Steering Block", "Camber Link", "Steering Link", "Shock Body", "Driveshaft", "Bellcrank", "Shock Shaft" };
-    if (corner > 3 || part > 9)
+    static const char* partNames[RCBuggyPartCount] = { "Wheel", "Lower Arm", "Caster Block", "Steering Block", "Camber Link", "Steering Link", "Shock Body", "Driveshaft", "Bellcrank", "Shock Shaft", "Rocker", "Pushrod" };
+    if (corner > 3 || part >= RCBuggyPartCount)
         return "";
     return String(cornerNames[corner]) + " " + (corner >= 2 && part == 2 ? "Hub Carrier" : partNames[part]);
+}
+
+// The parts a car is made of: steering at the front, driveshafts on the driven wheels, a rocker and
+// its pushrod on an end with cantilever suspension.
+bool RCBuggyHasPart(World::Entity car, uint corner, uint part)
+{
+    const bool front = corner < 2;
+    switch (part)
+    {
+    case 3: case 5: case 8: return front;
+    case 7: return !front || car.Get<Components::RCBuggy>().fourWheelDrive != 0;
+    case 10: case 11: return RCBuggy::HasRocker(car.Get<Components::RCBuggyGeometry>(), front ? 0 : 1);
+    default: return true;
+    }
 }
 
 // "Load visual...": dresses a car with the meshes of a source file (fbx / gltf ...), replacing the
@@ -2588,7 +2642,7 @@ namespace RCBuggyVisual
         if (corner > 3)
             return false;
         const bool front = corner < 2;
-        struct End { V3 li, ax, lo, ui, uo, w, axle, kpTop, tieIn, tieOut, shockTop, shockBottom, bellPivot, dsInner; };
+        struct End { V3 li, ax, lo, ui, uo, w, axle, kpTop, tieIn, tieOut, shockTop, shockBottom, bellPivot, dsInner, rodOut, rodIn, rocker, rockerAx; };
         auto end = [&](const Components::RCBuggyGeometry& g)
         {
             using RCBuggy::ToV3;
@@ -2609,6 +2663,10 @@ namespace RCBuggyVisual
             e.bellPivot = ToV3(g.frontBellcrankPivot);
             e.dsInner = ToV3(g.driveshaftInner);
             if (front) e.dsInner.z = -e.dsInner.z;      // the front gearbox, mirrored fore/aft (4WD)
+            e.rodOut = ToV3(front ? g.frontPushrodOuter : g.rearPushrodOuter);
+            e.rodIn = ToV3(front ? g.frontPushrodInner : g.rearPushrodInner);
+            e.rocker = ToV3(front ? g.frontRockerPivot : g.rearRockerPivot);
+            e.rockerAx = RCKin::Normalize(ToV3(front ? g.frontRockerAxis : g.rearRockerAxis));
             return e;
         };
         End r = end(ref), c = end(cur);
@@ -2639,6 +2697,11 @@ namespace RCBuggyVisual
         case 8:
             if (!front) return false;
             q = Q(); t = c.bellPivot - r.bellPivot;
+            break;
+        case 10: case 11:
+            if (!RCBuggy::HasRocker(ref, front ? 0 : 1) || !RCBuggy::HasRocker(cur, front ? 0 : 1)) return false;
+            if (part == 10) FrameFit(r.rocker, r.rocker + r.rockerAx, r.rodIn, c.rocker, c.rocker + c.rockerAx, c.rodIn, q, t);
+            else            AimFit(mid(r.rodOut, r.rodIn), r.rodIn, mid(c.rodOut, c.rodIn), c.rodIn, q, t);
             break;
         default: return false;
         }
@@ -3116,9 +3179,11 @@ public:
     int viewPan = -1;                   // view being panned
 
     // group: which part carries the point -- 0 chassis, 1 arm, 2 caster block / hub carrier,
-    // 3 steering block (== the carrier at the rear), 4 bellcrank (the steering link's inner ball)
+    // 3 steering block (== the carrier at the rear), 4 bellcrank (the steering link's inner ball),
+    // 5 what the shock's moving eye rides on: the rocker, the arm on an end without one.
+    // The rocker's points come last: an end without a rocker leaves them out.
     struct GeoPoint { const char* name; float3 Components::RCBuggyGeometry::* member; int group; };
-    static const GeoPoint* GeoPoints(int end, int& count)
+    static const GeoPoint* GeoPoints(const Components::RCBuggyGeometry& g, int end, int& count)
     {
         using G = Components::RCBuggyGeometry;
         static const GeoPoint front[] =
@@ -3134,7 +3199,10 @@ public:
             { "bellcrank pivot", &G::frontBellcrankPivot, 0 },
             { "wheel centre", &G::frontWheelCenter, 3 },
             { "shock top", &G::frontShockTop, 0 },
-            { "shock bottom", &G::frontShockBottom, 1 },
+            { "shock bottom", &G::frontShockBottom, 5 },
+            { "pushrod, arm", &G::frontPushrodOuter, 1 },
+            { "pushrod, rocker", &G::frontPushrodInner, 5 },
+            { "rocker pivot", &G::frontRockerPivot, 0 },
         };
         static const GeoPoint rear[] =
         {
@@ -3144,18 +3212,21 @@ public:
             { "camber link, hub carrier", &G::rearUpperOuter, 2 },
             { "wheel centre", &G::rearWheelCenter, 3 },
             { "shock top", &G::rearShockTop, 0 },
-            { "shock bottom", &G::rearShockBottom, 1 },
+            { "shock bottom", &G::rearShockBottom, 5 },
             { "driveshaft inner", &G::driveshaftInner, 0 },
+            { "pushrod, arm", &G::rearPushrodOuter, 1 },
+            { "pushrod, rocker", &G::rearPushrodInner, 5 },
+            { "rocker pivot", &G::rearRockerPivot, 0 },
         };
-        count = end == 0 ? IM_ARRAYSIZE(front) : IM_ARRAYSIZE(rear);
+        count = (end == 0 ? IM_ARRAYSIZE(front) : IM_ARRAYSIZE(rear)) - (RCBuggy::HasRocker(g, end) ? 0 : 3);
         return end == 0 ? front : rear;
     }
 
     // Design -> shown pose, per group. Identity (the stored design pose) when the car is not built.
     struct GeoPose
     {
-        RCKin::Q q[5];
-        RCKin::V3 t[5];
+        RCKin::Q q[6];
+        RCKin::V3 t[6];
         RCKin::V3 tieInner;     // group 4: the bellcrank turns it (live steering)
         double wheelY = 0.0;    // wheel centre height in this pose
         bool posed = false;
@@ -3192,6 +3263,7 @@ public:
         p.q[1] = L.armQ;     p.t[1] = L.armT;
         p.q[2] = L.carrierQ; p.t[2] = L.carrierT;
         p.q[3] = L.knuckleQ; p.t[3] = L.knuckleT;
+        p.q[5] = L.shockCarrierQ; p.t[5] = L.shockCarrierT;
         p.tieInner = L.tieInner;
         p.wheelY = L.wheel.y;
         p.posed = true;
@@ -3247,17 +3319,17 @@ public:
             {
                 const Components::RCBuggyGeometry ref = RCBuggyReferenceGeometry();
                 int count;
-                const GeoPoint* pts = GeoPoints(end, count);
+                const GeoPoint* pts = GeoPoints(g, end, count);
                 for (int i = 0; i < count; i++)
                     g.*(pts[i].member) = ref.*(pts[i].member);
                 if (end == 0)
                 {
-                    g.frontLowerAxis = ref.frontLowerAxis; g.frontAxle = ref.frontAxle; g.frontBellcrankAxis = ref.frontBellcrankAxis;
+                    g.frontLowerAxis = ref.frontLowerAxis; g.frontAxle = ref.frontAxle; g.frontBellcrankAxis = ref.frontBellcrankAxis; g.frontRockerAxis = ref.frontRockerAxis;
                     g.wheelRadiusFront = ref.wheelRadiusFront; g.wheelWidthFront = ref.wheelWidthFront;
                 }
                 else
                 {
-                    g.rearLowerAxis = ref.rearLowerAxis; g.rearAxle = ref.rearAxle;
+                    g.rearLowerAxis = ref.rearLowerAxis; g.rearAxle = ref.rearAxle; g.rearRockerAxis = ref.rearRockerAxis;
                     g.wheelRadiusRear = ref.wheelRadiusRear; g.wheelWidthRear = ref.wheelWidthRear;
                 }
                 changed = 2;
@@ -3282,6 +3354,9 @@ public:
             changed = changed > 1 ? changed : 1;
         if (AxisAngles(end == 0 ? g.frontLowerAxis : g.rearLowerAxis, 2, 1, 0, end == 0 ? "kick-up" : "anti-squat", "pin yaw",
             "Inner hinge pin direction (the outer pin is parallel).\npitch: its front end up -- kick-up at the front, anti-squat at the rear.\nyaw: its front end outboard (- at the rear = toe-in)."))
+            changed = changed > 1 ? changed : 1;
+        if (RCBuggy::HasRocker(g, end) && AxisAngles(end == 0 ? g.frontRockerAxis : g.rearRockerAxis, 0, 1, 2, "rocker post up", "rocker post fwd",
+            "Rocker post lean: its outboard end up / forward."))
             changed = changed > 1 ? changed : 1;
         if (end == 0)
         {
@@ -3317,17 +3392,20 @@ public:
     // car (RCBuggyDrawGeometry3D): the same points, posed the same way, the same segments
     static constexpr ImU32 cWhite = IM_COL32(230, 230, 230, 255), cCyan = IM_COL32(90, 200, 255, 255), cShock = IM_COL32(255, 170, 60, 255);
     static constexpr ImU32 cSteer = IM_COL32(120, 230, 120, 255), cCrank = IM_COL32(200, 140, 255, 255), cWheel = IM_COL32(150, 150, 160, 200);
+    static constexpr ImU32 cPushrod = IM_COL32(255, 110, 110, 255);
     static constexpr ImU32 cGrey = IM_COL32(170, 170, 175, 255);
 
     using GeoMember = float3 Components::RCBuggyGeometry::*;
-    struct EndDef { GeoMember lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom; };
+    struct EndDef { GeoMember lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom, pushrodOuter, pushrodInner, rockerPivot, rockerAxis; };
     static const EndDef* Ends()
     {
         using G = Components::RCBuggyGeometry;
         static const EndDef ends[2] =
         {
-            { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom },
-            { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom },
+            { &G::frontLowerInner, &G::frontLowerOuter, &G::frontUpperInner, &G::frontUpperOuter, &G::frontWheelCenter, &G::frontShockTop, &G::frontShockBottom,
+              &G::frontPushrodOuter, &G::frontPushrodInner, &G::frontRockerPivot, &G::frontRockerAxis },
+            { &G::rearLowerInner, &G::rearLowerOuter, &G::rearUpperInner, &G::rearUpperOuter, &G::rearWheelCenter, &G::rearShockTop, &G::rearShockBottom,
+              &G::rearPushrodOuter, &G::rearPushrodInner, &G::rearRockerPivot, &G::rearRockerAxis },
         };
         return ends;
     }
@@ -3338,6 +3416,8 @@ public:
         RCKin::V3 lowerInner, lowerOuter, upperInner, upperOuter, wheel, shockTop, shockBottom;
         RCKin::V3 axle, hinge, hingeOuter, patch;
         RCKin::V3 kpTop, kpBottom, tieInner, tieOuter, crank, crankAxis, driveshaft;
+        bool rocker = false;
+        RCKin::V3 pushrodOuter, pushrodInner, rockerPivot, rockerAxis;
     };
 
     // the setup's tire (width, diameter), not the 3D model's
@@ -3386,7 +3466,12 @@ public:
             k.upperOuter = CP(c, d.upperOuter, 2);
             k.wheel = CP(c, d.wheel, 3);
             k.shockTop = CP(c, d.shockTop, 0);
-            k.shockBottom = CP(c, d.shockBottom, 1);
+            k.shockBottom = CP(c, d.shockBottom, 5);
+            k.rocker = RCBuggy::HasRocker(g, e);
+            k.pushrodOuter = CP(c, d.pushrodOuter, 1);
+            k.pushrodInner = CP(c, d.pushrodInner, 5);
+            k.rockerPivot = CP(c, d.rockerPivot, 0);
+            k.rockerAxis = Mirror(RCKin::Normalize(RCBuggy::ToV3(g.*d.rockerAxis)), side);
             k.axle = Mirror(RCKin::Normalize(pose[c].q[3].Rotate(axleDesign)), side);
             k.hinge = Mirror(hingeDesign, side);
             k.hingeOuter = Mirror(pose[c].q[1].Rotate(hingeDesign), side);
@@ -3422,6 +3507,14 @@ public:
         seg(k.lowerOuter, k.upperOuter, cGrey, 1.5f);
         seg(k.upperInner, k.upperOuter, cCyan, 2.0f);
         seg(k.shockTop, k.shockBottom, cShock, 4.0f);
+        if (k.rocker)
+        {
+            seg(k.pushrodOuter, k.pushrodInner, cPushrod, 2.0f);
+            seg(k.rockerPivot, k.pushrodInner, cCrank, 2.0f);
+            seg(k.rockerPivot, k.shockBottom, cCrank, 2.0f);
+            seg(k.pushrodInner, k.shockBottom, cCrank, 1.0f);
+            seg(k.rockerPivot - k.rockerAxis * 0.008, k.rockerPivot + k.rockerAxis * 0.008, cCrank, 1.0f);
+        }
         if (e == 0)
         {
             seg(k.kpTop, k.kpBottom, cGrey, 2.0f);
@@ -3526,7 +3619,7 @@ public:
 
         // the edited end's handles: the right corner
         int count = 0;
-        const GeoPoint* pts = editEnd ? GeoPoints(mode, count) : nullptr;
+        const GeoPoint* pts = editEnd ? GeoPoints(g, mode, count) : nullptr;
         const int editCorner = editEnd ? mode * 2 + 1 : -1;
         if (geoSelected >= 2 * count || geoFrameEnd != mode) { geoSelected = -1; geoConsSelected = -1; }
         geoFrameEnd = mode;
@@ -3679,7 +3772,8 @@ public:
             key(cCyan, "camber link");
             key(cShock, "shock");
             key(cSteer, "steering link");
-            key(cCrank, "bellcrank");
+            key(cCrank, "bellcrank, rocker");
+            key(cPushrod, "pushrod");
             key(cGrey, "kingpin, axle, shaft");
             key(cRC, "roll centre");
             if (editEnd) key(IM_COL32(235, 60, 60, 255), "constraint");
@@ -3711,7 +3805,7 @@ public:
                 {
                     GeoPose f = PoseOf(rt, e, travel, false);
                     int n;
-                    const GeoPoint* p = GeoPoints(e, n);
+                    const GeoPoint* p = GeoPoints(g, e, n);
                     for (int i = 0; i < n; i++)
                         grow(f.Apply(p[i].group, RCBuggy::ToV3(g.*(p[i].member))));
                     V3 w = f.Apply(3, RCBuggy::ToV3(g.*ends[e].wheel));
@@ -5024,6 +5118,9 @@ public:
                     changed |= Combo("wing angle", s.wingAngle, wings, wingNames, 3);
                     changed |= SliderStep("unsprung front", s.unsprungMassFront, 30.0f, 120.0f, 1.0f, "%.0f g");
                     changed |= SliderStep("unsprung rear", s.unsprungMassRear, 30.0f, 140.0f, 1.0f, "%.0f g");
+                    changed |= SliderStep("front shock mass", s.shockMassFront, 5.0f, 40.0f, 1.0f, "%.0f g");
+                    ImGui::SetItemTooltip("One shock with its spring and oil. It counts where the shock sits:\nlaid inboard, the car yaws and pitches easier. Half of it is in the unsprung mass.");
+                    changed |= SliderStep("rear shock mass", s.shockMassRear, 5.0f, 40.0f, 1.0f, "%.0f g");
                 }
                 if (setupTab == 5)
                     CollisionSection(car);
@@ -5130,6 +5227,9 @@ bool RCBuggyDrawGeometry3D(World::Entity selected)
         RCBuggy::RCSetupWindow::CornerLines(k, end, radius[end], width[end], seg);
         for (const V3* p : { &k.lowerInner, &k.lowerOuter, &k.upperInner, &k.upperOuter, &k.wheel, &k.shockTop, &k.shockBottom })
             cross(*p);
+        if (k.rocker)
+            for (const V3* p : { &k.pushrodOuter, &k.pushrodInner, &k.rockerPivot })
+                cross(*p);
         if (end == 0)
             for (const V3* p : { &k.kpTop, &k.kpBottom, &k.tieInner, &k.tieOuter, &k.crank })
                 cross(*p);
@@ -5146,7 +5246,7 @@ bool RCBuggyDrawGeometry3D(World::Entity selected)
 // "New Entity > RC Buggy": the chassis plus every moving part as a child entity, ready for the
 // in-place meshes. fourWD picks the B84.1 numbers over the B7.1 ones.
 Components::RCBuggyGeometry RCBuggyReferenceGeometry();
-void MakeRCBuggyParts(World::Entity chassis, bool fourWD);
+void MakeRCBuggyParts(World::Entity chassis);
 World::Entity MakeRCBuggyPart(World::Entity chassis, uint corner, uint part);
 
 void MakeRCBuggy(bool fourWD)
@@ -5210,7 +5310,7 @@ void MakeRCBuggy(bool fourWD)
         g.wheelRadiusFront = 0.0430f;
     }
     chassis.Get<Components::RCBuggyGeometry>() = g;
-    MakeRCBuggyParts(chassis, fourWD);
+    MakeRCBuggyParts(chassis);
 }
 
 // Measured off BuggyRef.blend (Team Associated B5M), converted from Blender (+X left, -Y forward,
@@ -5252,20 +5352,12 @@ Components::RCBuggyGeometry RCBuggyReferenceGeometry()
 }
 
 // Moving parts. Names follow the corner, so the hierarchy reads like the setup sheet.
-void MakeRCBuggyParts(World::Entity chassis, bool fourWD)
+void MakeRCBuggyParts(World::Entity chassis)
 {
     for (uint corner = 0; corner < 4; corner++)
-    {
-        bool front = corner < 2;
-        for (uint part = 0; part < 10; part++)
-        {
-            if (!front && (part == 3 || part == 5 || part == 8))
-                continue;                                   // no kingpin, steering link or bellcrank at the rear
-            if (front && part == 7 && !fourWD)
-                continue;                                   // 2WD: no front driveshafts
-            MakeRCBuggyPart(chassis, corner, part);
-        }
-    }
+        for (uint part = 0; part < RCBuggyPartCount; part++)
+            if (RCBuggyHasPart(chassis, corner, part))
+                MakeRCBuggyPart(chassis, corner, part);
 
     editorState.selectedObject = chassis;
     world.StructureChanged();

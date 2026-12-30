@@ -413,6 +413,8 @@ knownComponents.push_back(
 			{ "escPunch", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, escPunch), sizeof(Components::RCBuggy::escPunch), "s for the ESC to ramp from neutral to full throttle, 0 = instant" },
 			{ "tireDiameterFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireDiameterFront), sizeof(Components::RCBuggy::tireDiameterFront), "mm, outside diameter of wheel + tire (the sim's rolling radius; the 3D wheel is scaled to it)" },
 			{ "tireDiameterRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, tireDiameterRear), sizeof(Components::RCBuggy::tireDiameterRear), "mm" },
+			{ "shockMassFront", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, shockMassFront), sizeof(Components::RCBuggy::shockMassFront), "g, each: body, shaft, spring and oil. Counted where the shock sits, for the car's inertia" },
+			{ "shockMassRear", PropertyTypes::_float, NULL, 1, offsetof(Components::RCBuggy, shockMassRear), sizeof(Components::RCBuggy::shockMassRear) },
 		}
  	}); 
 // RCBuggy.h
@@ -468,6 +470,14 @@ knownComponents.push_back(
 			{ "constraints", PropertyTypes::_float4, NULL, 32, offsetof(Components::RCBuggyGeometry, constraints), sizeof(Components::RCBuggyGeometry::constraints), "@hidden" },
 			{ "onboardCameraPosition", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, onboardCameraPosition), sizeof(Components::RCBuggyGeometry::onboardCameraPosition), "metres" },
 			{ "onboardCameraAngles", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, onboardCameraAngles), sizeof(Components::RCBuggyGeometry::onboardCameraAngles), "pitch (+ looks down), yaw, roll, degrees" },
+			{ "frontPushrodOuter", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, frontPushrodOuter), sizeof(Components::RCBuggyGeometry::frontPushrodOuter), "pushrod ball on the arm" },
+			{ "frontPushrodInner", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, frontPushrodInner), sizeof(Components::RCBuggyGeometry::frontPushrodInner), "pushrod ball on the rocker" },
+			{ "frontRockerPivot", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, frontRockerPivot), sizeof(Components::RCBuggyGeometry::frontRockerPivot) },
+			{ "frontRockerAxis", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, frontRockerAxis), sizeof(Components::RCBuggyGeometry::frontRockerAxis), "rocker post direction, zero = no rocker" },
+			{ "rearPushrodOuter", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, rearPushrodOuter), sizeof(Components::RCBuggyGeometry::rearPushrodOuter) },
+			{ "rearPushrodInner", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, rearPushrodInner), sizeof(Components::RCBuggyGeometry::rearPushrodInner) },
+			{ "rearRockerPivot", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, rearRockerPivot), sizeof(Components::RCBuggyGeometry::rearRockerPivot) },
+			{ "rearRockerAxis", PropertyTypes::_float3, NULL, 1, offsetof(Components::RCBuggyGeometry, rearRockerAxis), sizeof(Components::RCBuggyGeometry::rearRockerAxis), "zero = no rocker" },
 		}
  	}); 
 // RCBuggy.h

@@ -58,6 +58,7 @@ CASTER = 25.0
 FRONT_AXLE, REAR_AXLE = POINTS["frontWheelCenter"], POINTS["rearWheelCenter"]
 FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM = POINTS["frontShockTop"], POINTS["frontShockBottom"]
 REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM = POINTS["rearShockTop"], POINTS["rearShockBottom"]
+FRONT_SHOCK, REAR_SHOCK = (23, 5), (27.5, 6)  # body length, coils of the spring
 FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER = POINTS["frontUpperInner"], POINTS["frontUpperOuter"]
 REAR_CAMBER_INNER, REAR_CAMBER_OUTER = POINTS["rearUpperInner"], POINTS["rearUpperOuter"]
 STEER_INNER, STEER_OUTER = POINTS["frontTieInner"], POINTS["frontTieOuter"]
@@ -118,6 +119,7 @@ def chassis():
                 side_rail()
         front_brace()
         bulkhead()
+        front_tower()
 
 
 def side_rail():
@@ -180,7 +182,6 @@ def bulkhead():
             for x in (-19, 19)])
         for s in (-1, 1):
             steering_bellcrank(s)
-        front_tower()
 
 
 # ---------------------------------------------------------------- steering
@@ -233,14 +234,14 @@ def servo():
 # ---------------------------------------------------------------- front end
 
 def front_tower():
-    """In the front frame, a carbon plate standing perpendicular to the kicked chassis."""
+    """A carbon plate standing perpendicular to the kicked chassis."""
     half = [(0, 57), (12, 57, 5), (26.5, 64.5, 4), (33.5, 64, 4), (34.7, 57, 4), (22, 46, 7), (18.5, 38, 6), (20.5, 24, 5),
             (19.5, 8, 4), (12, 7, 4), (9.5, 13, 3), (6, 24, 5), (0, 25.5)]
     window = [(-6, 50, 2), (6, 50, 2), (6.5, 44, 3), (3, 39.5, 3), (-3, 39.5, 3), (-6.5, 44, 3)]
     cover = [(0, 58), (12, 58, 5), (26.5, 66, 4), (35, 65.5, 4), (36, 57, 4), (28.5, 52.5, 4), (15, 48.5, 5), (8, 51, 3),
              (0, 51)]
     top = FRONT.inverted() @ FRONT_SHOCK_TOP
-    with at(move(0, -52.3, top.z - 60) @ rot('X', 90)):  # the outline has its shock hole at 60
+    with at(FRONT @ move(0, -52.3, top.z - 60) @ rot('X', 90)):  # the outline has its shock hole at 60
         plate("ShockTower", "CarbonFibre", symmetric(half), 4, [window], .3, 1)
         with at(move(0, 0, 4.2)):
             plate("TowerCover", "NylonBlack", symmetric(cover), 4.4, [], 1.2, 3)
@@ -440,6 +441,12 @@ def rear_mounts():
 
 
 def rear_arm():
+    with at(REAR_ARM):
+        rear_arm_body()
+    rear_shock_mount()
+
+
+def rear_arm_body():
     """Left arm 92408, in the frame of its pins."""
     black = "NylonBlack"
     beam("Arm", black, [(19.5, 128, 21.5), (38, 129.5, 22), (56, 131, 23), (76, 131, 25), (95, 131, 28)], 6, 9)
@@ -453,6 +460,14 @@ def rear_arm():
         cyl("Arm", black, (95, y0, 28), (95, y1, 28), 4.6, .8)
     cyl("Hardware", "Steel", (95, 125, 28), (95, 161, 28), 1.5)
     socket_screw('B', (95, 126.5, 28), (0, -1, 0), 4)
+
+
+def rear_hub():
+    carried = move(*(REAR_PIN - Vector((95, 143, 28))))  # b7's hub sits on that pin
+    with at(carried):
+        b7.rear_hub(*(carried.inverted() @ p for p in (REAR_AXLE, REAR_CAMBER_OUTER, DIFF_JOINT)), 6)
+    x, y, z = REAR_CAMBER_OUTER
+    box("LinkMount", "Anodized", (x - .5, y + 1.5, z - 7), (8, 11, 4), .8)
 
 
 def rear_shock_mount():
@@ -494,15 +509,14 @@ def rear_tower():
 BATTERY_Y = 10.0
 
 
-def electronics():
+def electronics(wireX=47):
+    """wireX: how far out the motor wires pass the battery."""
     base = RIDE_HEIGHT + 2.5
     with group("Electronics"):
         with at(move(0, BATTERY_Y, base)):
             battery()
         with at(frame((-20.5, *MOTOR), (31, *MOTOR), (0, 0, 1))):
             motor()
-        with at(move(40, 59, 41.5) @ rot('Z', -80) @ rot('X', 90)):
-            fan()
     with group("Electronics"), at(move(0, -17.5, 0)):
         # Weight plate, ESC, receiver
         box("WeightPlate", "ChassisHardAnodized", (0, -35, base + .8), (74, 35, 1.5), .3)
@@ -523,13 +537,18 @@ def electronics():
         box("Receiver", "ElectronicsBlack", (-18, -35, base + 6.5), (18, 33, 10), 1.2)
         for i in range(4):
             box("Receiver", "Gold", (-24 + i * 4, -45, base + 11.7), (2.6, 7, .4), .1)
-        wires(base)
+        wires(base, wireX)
 
 
-def wires(base):
+def motor_fan():
+    with group("Electronics"), at(move(40, 59, 41.5) @ rot('Z', -80) @ rot('X', 90)):
+        fan()
+
+
+def wires(base, outer):
     for i, (x, bend) in enumerate(((3, -4), (8, -1), (13, 2))):
-        tube("Wires", "ElectronicsBlack", [(x, -14, base + 11), (x + bend, -5, base + 14), (x + bend + 32, 3, base + 25),
-                                           (47 - i * 1.5, 25, base + 25 + i), (43 - i, 54, base + 24 + i), (30, 70, base + 34),
+        tube("Wires", "ElectronicsBlack", [(x, -14, base + 11), (x + bend, -5, base + 14), (x + bend + outer - 15, 3, base + 25),
+                                           (outer - i * 1.5, 25, base + 25 + i), (outer - 4 - i, 54, base + 24 + i), (30, 70, base + 34),
                                            (16 + i * 4.5, 81.3, base + 39.2)], 1.7, 10, 6)
     tube("Wires", "ElectronicsBlack", [(15, -68, base + 12), (22, -57, base + 6.5), (-6, -54, base + 6.5), (-18, -52, base + 10)], 1.1, 8, 6)
 
@@ -589,6 +608,7 @@ def build():
     chassis()
     servo()
     electronics()
+    motor_fan()
     gearbox()
     rear_tower()
     with group("RearWing"), at(move(0, TOWER_Y - 138, 4)):
@@ -609,24 +629,18 @@ def build():
             with group(f"FrontKnuckle_{suffix}"):
                 steering_block()
             with group(f"FrontShock_{suffix}"):
-                shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, 23, False, 5)
+                shock(FRONT_SHOCK_TOP, FRONT_SHOCK_BOTTOM, *FRONT_SHOCK, False)
             with group(f"FrontCamberLink_{suffix}"):
                 turnbuckle(FRONT_CAMBER_INNER, FRONT_CAMBER_OUTER, 25.7)
             with group(f"SteeringLink_{suffix}"):
                 turnbuckle(STEER_INNER, STEER_OUTER, 27.0)
                 ball_stud(STEER_INNER, KICK.to_3x3() @ Vector((0, 1, 0)), .7, 4)
             with group(f"RearArm_{suffix}"):
-                with at(REAR_ARM):
-                    rear_arm()
-                rear_shock_mount()
+                rear_arm()
             with group(f"RearHub_{suffix}"):
-                carried = move(*(REAR_PIN - Vector((95, 143, 28))))  # b7's hub sits on that pin
-                with at(carried):
-                    b7.rear_hub(*(carried.inverted() @ p for p in (REAR_AXLE, REAR_CAMBER_OUTER, DIFF_JOINT)), 6)
-                x, y, z = REAR_CAMBER_OUTER
-                box("LinkMount", "Anodized", (x - .5, y + 1.5, z - 7), (8, 11, 4), .8)
+                rear_hub()
             with group(f"RearShock_{suffix}"):
-                shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, 27.5, True, 6)
+                shock(REAR_SHOCK_TOP, REAR_SHOCK_BOTTOM, *REAR_SHOCK, True)
             with group(f"RearCamberLink_{suffix}"):
                 turnbuckle(REAR_CAMBER_INNER, REAR_CAMBER_OUTER, 27.2)
             with group(f"FrontWheel_{suffix}"):
