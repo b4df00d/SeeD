@@ -166,7 +166,8 @@ namespace RCBuggy
         bool hasStartLine = false;
         LapGate startGate;                          // when there is one
         bool resetInPlace = false;                  // the StartLine's
-        uint checkpointCount = 0;                   // as of this frame's Update, for the HUD
+        std::vector<std::pair<uint, LapGate>> checkpoints;  // index and gate, in lap order; refilled by each Update
+        float nextGateOpacity = 0.0f;               // of the line the HUD draws across the gate the player's car goes to next, 0 = none
         bool wasPlaying = false;
 
         // The HUD, owned and fed by the system.
@@ -250,6 +251,13 @@ namespace RCBuggy
             return found != cars.end() && found->second.car.rev == vehicle.rev ? &found->second : nullptr;
         }
 
+        // The gate `car` has to go through next: the lap's next checkpoint, else the start line.
+        const LapGate& NextGate(const CarLaps& car) const
+        {
+            bool onLap = car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size();
+            return onLap ? checkpoints[car.nextCheckpoint].second : startGate;
+        }
+
         void Update(World* world) override
         {
             ZoneScoped;
@@ -275,7 +283,7 @@ namespace RCBuggy
             }
 
             // The checkpoints, in lap order.
-            std::vector<std::pair<uint, LapGate>> checkpoints;
+            checkpoints.clear();
             World::EntityList checkpointEntities = world->Query(Components::Checkpoint::mask, 0, true);
             for (World::Entity& ent : checkpointEntities)
             {
@@ -283,8 +291,7 @@ namespace RCBuggy
                 const Components::Checkpoint& cp = e.Get<Components::Checkpoint>();
                 checkpoints.push_back({ cp.index, LapGate(e, cp.width, cp.height, cp.below) });
             }
-            std::stable_sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            checkpointCount = (uint)checkpoints.size();
+            std::sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 
             // Every car (RC buggy chassis).
             World::EntityList vehicles = world->Query(Components::RCBuggy::mask);
@@ -395,9 +402,18 @@ static void FormatLapTime(double seconds, char* out, size_t size)
 
 void RCBuggy::LapTimer::Window::Update()
 {
-    const CarLaps* car = world.GetSystem<RCBuggy::LapTimer>().PlayerCar();
-    if (!world.GetSystem<RCBuggy::LapTimer>().hasStartLine && (car == nullptr || car->count == 0))
+    LapTimer& timer = world.GetSystem<RCBuggy::LapTimer>();
+    const CarLaps* car = timer.PlayerCar();
+    if (!timer.hasStartLine && (car == nullptr || car->count == 0))
         return;     // nothing to time on this track
+
+    if (timer.nextGateOpacity > 0.0f && timer.hasStartLine && car != nullptr)
+    {
+        const LapGate& gate = timer.NextGate(*car);
+        ImVec4 color = GameStyle::green;
+        color.w = timer.nextGateOpacity;
+        DrawWorldLine(gate.origin - gate.x * gate.halfWidth, gate.origin + gate.x * gate.halfWidth, ImGui::GetColorU32(color), 4.0f);
+    }
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 24.0f, viewport->WorkPos.y + 24.0f),
@@ -429,7 +445,7 @@ void RCBuggy::LapTimer::Window::Update()
 
     bool smallFont = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
 
-    if (!world.GetSystem<RCBuggy::LapTimer>().hasStartLine)
+    if (!timer.hasStartLine)
         ImGui::TextColored(GameStyle::red, "No start line");
     else if (car == nullptr)
         ImGui::TextColored(GameStyle::dim, "No car");
@@ -437,8 +453,8 @@ void RCBuggy::LapTimer::Window::Update()
         ImGui::TextColored(GameStyle::dim, "Cross the line to start");
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
-    else if (world.GetSystem<RCBuggy::LapTimer>().checkpointCount > 0)
-        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, world.GetSystem<RCBuggy::LapTimer>().checkpointCount);
+    else if (!timer.checkpoints.empty())
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, (uint)timer.checkpoints.size());
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
     if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
@@ -501,7 +517,7 @@ void RCBuggy::LapTimer::Window::Update()
 
     ImGui::Spacing();
     if (ImGui::Button("Reset"))
-        world.GetSystem<RCBuggy::LapTimer>().Reset();
+        timer.Reset();
 
     GameStyle::PopFont(smallFont);
     ImGui::End();

@@ -20,6 +20,26 @@ struct EditorState
 };
 EditorState editorState ;
 
+// The pixel a world position shows at in the main view; false when it is behind the camera.
+static bool WorldToScreen(float3 p, ImVec2& out)
+{
+    float4 clip = mul(float4(p, 1.0f), mainViewCamera.viewProj);
+    float w = (float)clip.w;
+    if (w <= 1e-4f)
+        return false;
+    ImVec2 display = ImGui::GetIO().DisplaySize;
+    out = ImVec2(((float)clip.x / w * 0.5f + 0.5f) * display.x, (0.5f - (float)clip.y / w * 0.5f) * display.y);
+    return true;
+}
+
+// A world-space line over the scene and under every window; skipped when an end is behind the camera.
+static void DrawWorldLine(float3 a, float3 b, ImU32 col, float thickness = 1.5f)
+{
+    ImVec2 sa, sb;
+    if (WorldToScreen(a, sa) && WorldToScreen(b, sb))
+        ImGui::GetBackgroundDrawList()->AddLine(sa, sb, col, thickness);
+}
+
 class EditorWindow
 {
 public:

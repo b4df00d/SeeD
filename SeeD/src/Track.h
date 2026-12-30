@@ -3197,11 +3197,12 @@ namespace RCBuggy
         }
 
         // Unique ids name the generated mesh assets: a duplicated owner would share, and fight over, them.
-        uint UniqueId(uint id, std::unordered_set<uint>& ids)
+        std::vector<uint> usedIds;      // given so far to this Update's owners of one kind
+        uint UniqueId(uint id)
         {
-            while (id == 0 || ids.count(id))
+            while (id == 0 || std::find(usedIds.begin(), usedIds.end(), id) != usedIds.end())
                 id = (uint)rng();
-            ids.insert(id);
+            usedIds.push_back(id);
             return id;
         }
 
@@ -3231,22 +3232,22 @@ namespace RCBuggy
                     ++it;
             }
 
-            std::unordered_set<uint> ids;
+            usedIds.clear();
             for (EntityBase base : tracks)
             {
                 World::Entity owner = base;
                 Components::Track& t = owner.Get<Components::Track>();
-                t.trackId = UniqueId(t.trackId, ids);
+                t.trackId = UniqueId(t.trackId);
                 Process(world, owner, false, ComponentHash(t), now);
             }
-            ids.clear();
+            usedIds.clear();
             for (EntityBase base : gyms)
             {
                 World::Entity owner = base;
                 if (NeedsGymMaterials(owner.Get<Components::Gym>()))
                     MakeGymMaterials(owner);
                 Components::Gym& g = owner.Get<Components::Gym>();
-                g.gymId = UniqueId(g.gymId, ids);
+                g.gymId = UniqueId(g.gymId);
                 Process(world, owner, true, ComponentHash(g), now);
             }
             interacting = false;
@@ -4980,19 +4981,9 @@ struct TrackGizmo3D
         float4x4 viewProj = mainViewCamera.viewProj;
         ImVec2 disp = io.DisplaySize;
         auto toWorld = [&](V2 p, float h) { float4 w = mul(float4(p.x, h, p.y, 1.0f), W); return float3(w.xyz); };
-        auto W2S = [&](float3 p, ImVec2& out) -> bool
-        {
-            float4 cp = mul(float4(p, 1.0f), viewProj);
-            float w = (float)cp.w;
-            if (w <= 1e-4f) return false;
-            out = ImVec2(((float)cp.x / w * 0.5f + 0.5f) * disp.x, (1.0f - ((float)cp.y / w * 0.5f + 0.5f)) * disp.y);
-            return true;
-        };
         auto line = [&](V2 a, V2 b, float h, ImU32 col, float thick)
         {
-            ImVec2 sa, sb;
-            if (W2S(toWorld(a, h), sa) && W2S(toWorld(b, h), sb))
-                dl->AddLine(sa, sb, col, thick);
+            DrawWorldLine(toWorld(a, h), toWorld(b, h), col, thick);
         };
 
         // the last built layout: road edges
@@ -5052,7 +5043,7 @@ struct TrackGizmo3D
             for (uint i = 0; i < count; i++)
             {
                 ImVec2 s;
-                if (!W2S(toWorld(P(i), h), s)) continue;
+                if (!WorldToScreen(toWorld(P(i), h), s)) continue;
                 float dx = s.x - io.MousePos.x, dy = s.y - io.MousePos.y;
                 if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; hoverPoint = (int)i; }
             }
@@ -5063,7 +5054,7 @@ struct TrackGizmo3D
                 for (uint i = 0; i < segsP; i++)
                 {
                     ImVec2 sa, sb;
-                    if (!W2S(toWorld(P(i), h), sa) || !W2S(toWorld(P((i + 1) % count), h), sb)) continue;
+                    if (!WorldToScreen(toWorld(P(i), h), sa) || !WorldToScreen(toWorld(P((i + 1) % count), h), sb)) continue;
                     float ex = sb.x - sa.x, ey = sb.y - sa.y;
                     float L2 = ex * ex + ey * ey;
                     if (L2 < 1.0f) continue;
@@ -5078,7 +5069,7 @@ struct TrackGizmo3D
         for (uint i = 0; i < count; i++)
         {
             ImVec2 s;
-            if (!W2S(toWorld(P(i), h), s)) continue;
+            if (!WorldToScreen(toWorld(P(i), h), s)) continue;
             bool hot = (int)i == hoverPoint || (int)i == dragPoint;
             dl->AddCircleFilled(s, hot ? 7.0f : 5.0f, i == 0 ? IM_COL32(90, 255, 120, 255) : IM_COL32(50, 200, 255, 255));
             dl->AddCircle(s, hot ? 7.0f : 5.0f, IM_COL32(0, 0, 0, 200), 12, 1.0f);
@@ -5086,7 +5077,7 @@ struct TrackGizmo3D
         if (hoverSegment >= 0)
         {
             ImVec2 s;
-            if (W2S(toWorld(hoverSegmentPoint, h), s))
+            if (WorldToScreen(toWorld(hoverSegmentPoint, h), s))
                 dl->AddCircle(s, 6.0f, IM_COL32(50, 200, 255, 220), 12, 2.0f);
         }
 

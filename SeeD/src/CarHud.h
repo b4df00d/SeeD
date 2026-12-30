@@ -56,6 +56,7 @@ public:
 
         bool smallFont = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
         const float width = std::max(ImGui::GetContentRegionAvail().x, 260.0f);
+        char text[32];
 
         // ---- 2. motor
         if (mode >= Motor)
@@ -63,14 +64,15 @@ public:
             ImGui::Separator();
             float maxRPM = (float)(P.kvRad * P.batteryVoltage * 60.0 / (2.0 * RCBuggy::pi));
             float rpm = fabsf(rt->motorRPM);
-            Bar("RPM", rpm / std::max(maxRPM, 1.0f), Rgba(GameStyle::gold), std::format("{:.0f}", rpm).c_str(), width);
+            snprintf(text, sizeof(text), "%.0f", rpm);
+            Bar("RPM", rpm / std::max(maxRPM, 1.0f), Rgba(GameStyle::gold), text, width);
 
             // drive current to the right in green, braking current in red
             float limit = (float)std::max(P.currentLimit, 1.0);
             float amps = rt->motorCurrent;
             bool braking = amps * (rt->motorRPM >= 0 ? 1.0f : -1.0f) < 0;
-            Bar("AMP", fabsf(amps) / limit, Rgba(braking ? GameStyle::red : GameStyle::green),
-                std::format("{:.0f} A", amps).c_str(), width);
+            snprintf(text, sizeof(text), "%.0f A", amps);
+            Bar("AMP", fabsf(amps) / limit, Rgba(braking ? GameStyle::red : GameStyle::green), text, width);
         }
 
         // ---- 3. slipper + tires
@@ -86,8 +88,8 @@ public:
                 // how much the motor side runs ahead of (or behind) the drivetrain: 0 = gripping
                 double motor = rt->motorOmega, wheels = P.gearTotal * rt->carrierOmega;
                 float slip = rt->slipping && fabs(motor) > 1.0 ? (float)std::min(fabs(motor - wheels) / fabs(motor), 1.0) : 0.0f;
-                Bar("SLIP", slip, Rgba(rt->slipping ? GameStyle::gold : GameStyle::green),
-                    rt->slipping ? std::format("{:.0f}%", slip * 100.0f).c_str() : "grip", width);
+                snprintf(text, sizeof(text), "%.0f%%", slip * 100.0f);
+                Bar("SLIP", slip, Rgba(rt->slipping ? GameStyle::gold : GameStyle::green), rt->slipping ? text : "grip", width);
             }
             ImGui::Spacing();
             Tires(*rt, width);

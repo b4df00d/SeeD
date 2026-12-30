@@ -2962,27 +2962,6 @@ public:
 
     }
 
-    // World-space line drawn always-on-top (ImGui background list), projected with the editor camera;
-    // skipped when an end is behind the camera
-    void DrawWorldLine(float3 a, float3 b, ImU32 col)
-    {
-        float4x4 viewProj = mainViewCamera.viewProj;
-        ImVec2 disp = ImGui::GetIO().DisplaySize;
-        auto W2S = [&](float3 p, ImVec2& out) -> bool
-            {
-                float4 cp = mul(float4(p, 1), viewProj); // row-vector convention (engine uses mul(vec, mat))
-                float w = (float)cp.w;
-                if (w <= 1e-4f) return false;
-                float nx = (float)cp.x / w;
-                float ny = (float)cp.y / w;
-                out = ImVec2((nx * 0.5f + 0.5f) * disp.x, (1.0f - (ny * 0.5f + 0.5f)) * disp.y);
-                return true;
-            };
-        ImVec2 sa, sb;
-        if (W2S(a, sa) && W2S(b, sb))
-            ImGui::GetBackgroundDrawList()->AddLine(sa, sb, col, 1.5f);
-    }
-
     // Three axis-aligned great circles
     void DrawWireSphere(float3 center, float r, ImU32 col)
     {
@@ -3073,7 +3052,7 @@ public:
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::FogVolume>())
             DrawFogVolumeGizmo(editorState.selectedObject);
         if (editorState.selectedObject.IsValid() && (editorState.selectedObject.Has<Components::StartLine>() || editorState.selectedObject.Has<Components::Checkpoint>()))
-            StartLineGizmo(editorState.selectedObject, [&](float3 a, float3 b, ImU32 col) { DrawWorldLine(a, b, col); });
+            StartLineGizmo(editorState.selectedObject, [](float3 a, float3 b, ImU32 col) { DrawWorldLine(a, b, col); });
         // the selected track's points, editable in the viewport (Track.h)
         if (editorState.selectedObject.IsValid() && editorState.selectedObject.Has<Components::Track>())
             trackGizmo3D.Update(editorState.selectedObject, ImGuizmo::IsOver());

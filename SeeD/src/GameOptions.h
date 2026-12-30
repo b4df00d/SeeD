@@ -29,6 +29,8 @@ public:
     float keyThrottleRamp = 0.25f;
     float keySteeringRamp = 0.15f;
 
+    float nextCheckpointOpacity = 0.0f;     // of the green line across the next checkpoint (RCBuggy::LapTimer). 0 is off
+
     void Load(String path)
     {
         filePath = path;
@@ -67,6 +69,8 @@ public:
             driver.keyThrottleRampTime = keyThrottleRamp;
             driver.keySteeringRampTime = keySteeringRamp;
         }
+        if (world.HasSystem<RCBuggy::LapTimer>())
+            world.GetSystem<RCBuggy::LapTimer>().nextGateOpacity = nextCheckpointOpacity;
         World::Entity cam = world.HasSystem<Systems::FlyCamera>() ? world.GetSystem<Systems::FlyCamera>().camera : World::Entity();
         if (!cam.IsValid() || !cam.Has<Components::FollowCamera>())
             return;
@@ -99,7 +103,7 @@ public:
 
 private:
     struct Option { const char* key; float* value; };
-    const Option options[13] =
+    const Option options[14] =
     {
         { "chaseDistanceNear", &chaseNear.distance },
         { "chaseFovNear", &chaseNear.fov },
@@ -114,6 +118,7 @@ private:
         { "chaseDistancePower", &chaseDistancePower },
         { "keyThrottleRamp", &keyThrottleRamp },
         { "keySteeringRamp", &keySteeringRamp },
+        { "nextCheckpointOpacity", &nextCheckpointOpacity },
     };
     String filePath;
 };

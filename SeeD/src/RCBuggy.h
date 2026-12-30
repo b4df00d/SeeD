@@ -755,6 +755,7 @@ namespace RCBuggy
     public:
         JPH::BodyID body;
         uint entityRev = 0;
+        uint syncedFrame = 0;       // Manager::frame of the last Sync that saw its chassis
         Params P;
         Corner corner[4];
 
@@ -2089,24 +2090,28 @@ namespace RCBuggy
     struct Manager : Systems::SystemBase
     {
         Manager(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, Systems::SystemTypeId<Manager>(), runAfter) {}
-        std::unordered_map<uint, Runtime*> cars;           // key = chassis entity id
-        // key = chassis BodyID, for the contact filter on Jolt's workers. Rebuilt at the end of Sync;
-        // only read during the step, so no lock.
-        std::unordered_map<JPH::uint32, Runtime*> byBody;
+        // key = chassis entity id. Only Sync changes it, so Jolt's workers read it without a lock.
+        std::unordered_map<uint, Runtime*> cars;
 
+        const Runtime* FindByBody(const JPH::Body& b) const
+        {
+            for (auto& [id, rt] : cars)
+                if (rt->body == b.GetID())
+                    return rt;
+            return nullptr;
+        }
         bool ChassisCollidersOn(const JPH::Body& b) const
         {
-            auto it = byBody.find(b.GetID().GetIndexAndSequenceNumber());
-            return it == byBody.end() || it->second->chassisColliders.load(std::memory_order_relaxed);
+            const Runtime* rt = FindByBody(b);
+            return rt == nullptr || rt->chassisColliders.load(std::memory_order_relaxed);
         }
         // Whether the tire model found ground to hold this wheel on, this step.
         bool TireHasGround(const JPH::Body& b, int corner) const
         {
-            auto it = byBody.find(b.GetID().GetIndexAndSequenceNumber());
-            return it == byBody.end() || it->second->corner[corner].hasGround;
+            const Runtime* rt = FindByBody(b);
+            return rt == nullptr || rt->corner[corner].hasGround;
         }
         std::unordered_set<uint> warned;
-        std::unordered_map<uint, std::vector<World::Entity>> partsByChassis;
         uint frame = 0;
 
         Runtime* Find(World::Entity ent)
@@ -2132,7 +2137,6 @@ namespace RCBuggy
             for (auto it = cars.begin(); it != cars.end(); ++it)
                 Remove(it);
             cars.clear();
-            partsByChassis.clear();
             warned.clear();
         }
 
@@ -2210,25 +2214,10 @@ namespace RCBuggy
             frame++;
             collisionDebug.EndFrame();      // the step that just ran filled the counters
 
-            partsByChassis.clear();
-            World::EntityList partResult = world->Query(Components::RCBuggyPart::mask, 0, true);
-            for (uint i = 0; i < (uint)partResult.size(); i++)
-            {
-                World::Entity part = partResult[i];
-                if (!part.Has<Components::Parent>())
-                    continue;
-                World::Entity chassis = World::Entity(part.Get<Components::Parent>().entity);
-                if (chassis.id == entityInvalid.id || !chassis.IsValid())
-                    continue;
-                partsByChassis[chassis.id].push_back(part);
-            }
-
-            std::unordered_set<uint> seen;
             World::EntityList result = world->Query(Components::RCBuggy::mask | Components::RCBuggyGeometry::mask, 0, true);
             for (uint i = 0; i < (uint)result.size(); i++)
             {
                 World::Entity ent = result[i];
-                seen.insert(ent.id);
 
                 auto bodyRecord = world->GetSystem<Physics>().bodies.find(ent.id);
                 bool hasBody = bodyRecord != world->GetSystem<Physics>().bodies.end() && bodyRecord->second.rev == ent.rev;
@@ -2283,13 +2272,12 @@ namespace RCBuggy
                 if (ent.Has<Components::CollisionShape>())
                     rt->SetChassisProbes(ResolveColliderLayout(ent.Get<Components::CollisionShape>(), ent.Get<Components::RCBuggyGeometry>()));
                 UpdateWheelColliders(*rt);
-                WriteParts(ent, *rt);
+                rt->syncedFrame = frame;
             }
-            SwitchWheelMeshes(world);
 
             for (auto it = cars.begin(); it != cars.end();)
             {
-                if (!seen.contains(it->first))
+                if (it->second->syncedFrame != frame)
                 {
                     Remove(it);
                     it = cars.erase(it);
@@ -2300,17 +2288,17 @@ namespace RCBuggy
                 }
             }
 
+            World::EntityList parts = world->Query(Components::RCBuggyPart::mask | Components::Parent::mask, 0, true);
+            for (World::Entity part : parts)
+                if (const Runtime* rt = Find(World::Entity(part.Get<Components::Parent>().entity)))
+                    WritePart(part, *rt);
+            SwitchWheelMeshes(world);
+
             // Collider gate: a pair whose chassis contacts were just switched on / off must not keep
             // reusing its cached manifolds (Jolt skips the contact filter while a pair barely moves).
-            byBody.clear();
             for (auto& [id, rt] : cars)
-            {
-                if (!rt->built)
-                    continue;
-                byBody[rt->body.GetIndexAndSequenceNumber()] = rt;
                 if (rt->gateChanged.exchange(false, std::memory_order_relaxed))
                     world->GetSystem<Physics>().physicsSystem.GetBodyInterface().InvalidateContactCache(rt->body);
-            }
         }
 
         // ---- chassis inertia -----------------------------------------------------------------------
@@ -2433,79 +2421,73 @@ namespace RCBuggy
             }
         }
 
-        void WriteParts(World::Entity ent, Runtime& rt)
+        void WritePart(World::Entity part, const Runtime& rt)
         {
-            auto found = partsByChassis.find(ent.id);
-            if (found == partsByChassis.end())
-                return;
-            for (World::Entity part : found->second)
+            const auto& info = part.Get<Components::RCBuggyPart>();
+            uint ci = info.corner < 4 ? info.corner : 0;
+            const Corner& c = rt.corner[ci];
+            const EndParams& E = rt.P.end[c.end];
+            const RCKin::EndGeometry& G = E.geometry;
+            int side = c.side;
+            auto S = [&](const V3& v) { return side > 0 ? v : RCKin::MirrorX(v); };
+
+            Lookup L;
+            ReadSide(E.table, c.theta, rt.beta, side, L);
+
+            Q q; V3 t;
+            double scaleX = 1.0, scaleYZ = 1.0;
+            switch (info.part)
             {
-                const auto& info = part.Get<Components::RCBuggyPart>();
-                uint ci = info.corner < 4 ? info.corner : 0;
-                const Corner& c = rt.corner[ci];
-                const EndParams& E = rt.P.end[c.end];
-                const RCKin::EndGeometry& G = E.geometry;
-                int side = c.side;
-                auto S = [&](const V3& v) { return side > 0 ? v : RCKin::MirrorX(v); };
-
-                Lookup L;
-                ReadSide(E.table, c.theta, rt.beta, side, L);
-
-                Q q; V3 t;
-                double scaleX = 1.0, scaleYZ = 1.0;
-                switch (info.part)
-                {
-                case 0:     // wheel: spin about its own design axle, then the steering block's pose
-                {
-                    V3 wheelDesign = S(G.wheelCenter);
-                    V3 axleDesign = RCKin::Normalize(S(G.axle));        // outward on this side
-                    Q spin = Q::AxisAngle(axleDesign * (double)side, c.spin);   // + about the chassis' right = rolling forward
-                    q = (L.knuckleQ * spin).Normalized();
-                    t = L.knuckleQ.Rotate(wheelDesign - spin.Rotate(wheelDesign)) + L.knuckleT;
-                    // The 3D wheel scaled to the setup's tire (width, diameter), about the wheel centre.
-                    // The part's local X is the design frame's, within a few degrees of the axle (hub
-                    // toe/camber): X stands in for "along the axle", Y and Z for "across" it.
-                    scaleX = Clamp(E.visualWidthScale, 0.2, 5.0);
-                    scaleYZ = Clamp(E.visualRadialScale, 0.3, 3.0);
-                    t = t + q.Rotate(V3((1.0 - scaleX) * wheelDesign.x, (1.0 - scaleYZ) * wheelDesign.y, (1.0 - scaleYZ) * wheelDesign.z));
-                    break;
-                }
-                case 1: q = L.armQ; t = L.armT; break;
-                case 2: q = L.carrierQ; t = L.carrierT; break;
-                case 3: q = L.knuckleQ; t = L.knuckleT; break;
-                case 4: Aim(S(G.upperInner), S(G.upperOuter), S(G.upperInner), L.upperOuter, q, t); break;
-                case 5:
-                    if (!G.steered) { q = Q(); t = V3(); break; }
-                    Aim(S(G.tieInner), S(G.tieOuter), L.tieInner, L.tieOuter, q, t);
-                    break;
-                case 6: Aim(S(G.shockTop), S(G.shockBottom), S(G.shockTop), L.shockBottom, q, t); break;
-                case 9: Aim(S(G.shockBottom), S(G.shockTop), L.shockBottom, S(G.shockTop), q, t); break;
-                case 7:
-                {
-                    V3 inner = S(rt.P.driveshaftInner);
-                    if (c.end == 0) inner.z = -inner.z;     // the front gearbox, mirrored fore/aft
-                    Aim(inner, S(G.wheelCenter), inner, L.wheel, q, t);
-                    break;
-                }
-                case 8:
-                {
-                    if (!G.steered) { q = Q(); t = V3(); break; }
-                    double angle = (side > 0 ? rt.beta : -rt.beta) * E.table.bellcrankSign;
-                    Q r = Q::AxisAngle(RCKin::Normalize(G.bellcrankAxis), angle);
-                    if (side < 0) r = r.MirrorX();
-                    V3 pivot = S(G.bellcrankPivot);
-                    q = r;
-                    t = pivot - r.Rotate(pivot);
-                    break;
-                }
-                case 10: q = L.shockCarrierQ; t = L.shockCarrierT; break;
-                case 11:
-                    Aim(S(G.pushrodOuter), S(G.pushrodInner), L.armQ.Rotate(S(G.pushrodOuter)) + L.armT, L.shockCarrierQ.Rotate(S(G.pushrodInner)) + L.shockCarrierT, q, t);
-                    break;
-                default: q = Q(); t = V3(); break;
-                }
-                SetTransform(part, q, t, (float)scaleX, (float)scaleYZ);
+            case 0:     // wheel: spin about its own design axle, then the steering block's pose
+            {
+                V3 wheelDesign = S(G.wheelCenter);
+                V3 axleDesign = RCKin::Normalize(S(G.axle));        // outward on this side
+                Q spin = Q::AxisAngle(axleDesign * (double)side, c.spin);   // + about the chassis' right = rolling forward
+                q = (L.knuckleQ * spin).Normalized();
+                t = L.knuckleQ.Rotate(wheelDesign - spin.Rotate(wheelDesign)) + L.knuckleT;
+                // The 3D wheel scaled to the setup's tire (width, diameter), about the wheel centre.
+                // The part's local X is the design frame's, within a few degrees of the axle (hub
+                // toe/camber): X stands in for "along the axle", Y and Z for "across" it.
+                scaleX = Clamp(E.visualWidthScale, 0.2, 5.0);
+                scaleYZ = Clamp(E.visualRadialScale, 0.3, 3.0);
+                t = t + q.Rotate(V3((1.0 - scaleX) * wheelDesign.x, (1.0 - scaleYZ) * wheelDesign.y, (1.0 - scaleYZ) * wheelDesign.z));
+                break;
             }
+            case 1: q = L.armQ; t = L.armT; break;
+            case 2: q = L.carrierQ; t = L.carrierT; break;
+            case 3: q = L.knuckleQ; t = L.knuckleT; break;
+            case 4: Aim(S(G.upperInner), S(G.upperOuter), S(G.upperInner), L.upperOuter, q, t); break;
+            case 5:
+                if (!G.steered) { q = Q(); t = V3(); break; }
+                Aim(S(G.tieInner), S(G.tieOuter), L.tieInner, L.tieOuter, q, t);
+                break;
+            case 6: Aim(S(G.shockTop), S(G.shockBottom), S(G.shockTop), L.shockBottom, q, t); break;
+            case 9: Aim(S(G.shockBottom), S(G.shockTop), L.shockBottom, S(G.shockTop), q, t); break;
+            case 7:
+            {
+                V3 inner = S(rt.P.driveshaftInner);
+                if (c.end == 0) inner.z = -inner.z;     // the front gearbox, mirrored fore/aft
+                Aim(inner, S(G.wheelCenter), inner, L.wheel, q, t);
+                break;
+            }
+            case 8:
+            {
+                if (!G.steered) { q = Q(); t = V3(); break; }
+                double angle = (side > 0 ? rt.beta : -rt.beta) * E.table.bellcrankSign;
+                Q r = Q::AxisAngle(RCKin::Normalize(G.bellcrankAxis), angle);
+                if (side < 0) r = r.MirrorX();
+                V3 pivot = S(G.bellcrankPivot);
+                q = r;
+                t = pivot - r.Rotate(pivot);
+                break;
+            }
+            case 10: q = L.shockCarrierQ; t = L.shockCarrierT; break;
+            case 11:
+                Aim(S(G.pushrodOuter), S(G.pushrodInner), L.armQ.Rotate(S(G.pushrodOuter)) + L.armT, L.shockCarrierQ.Rotate(S(G.pushrodInner)) + L.shockCarrierT, q, t);
+                break;
+            default: q = Q(); t = V3(); break;
+            }
+            SetTransform(part, q, t, (float)scaleX, (float)scaleYZ);
         }
     };
 }
@@ -5160,7 +5142,7 @@ RCSetupWindow rcSetupWindow;
 
 // The selected car's suspension geometry over the 3D view: the RC Setup views' lines (the same
 // points through the same pose, the same segments -- RCSetupWindow::CornerPoints / CornerLines), in
-// the LIVE pose, i.e. where WriteParts puts the meshes right now, through the chassis' world matrix.
+// the LIVE pose, i.e. where WritePart puts the meshes right now, through the chassis' world matrix.
 // A small cross marks every ball / pin centre, so a link eye off its ballstud, a shock eye off its
 // mount or a wheel off its axle shows on the meshes. Feeds Physics' debug line list (drawn without
 // depth): call it after Physics::DrawDebug cleared the list and before the renderer uploads it -- the

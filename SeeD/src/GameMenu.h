@@ -188,6 +188,9 @@ public:
             Slider("Steering ramp", &gameOptions.keySteeringRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full lock, and to come back to centre. 0 is instant.");
         }
 
+        ImGui::TextColored(GameStyle::dim, "Track");
+        Slider("Next checkpoint line", &gameOptions.nextCheckpointOpacity, 0.0f, 1.0f, "%.2f", "Opacity of the green line across the next checkpoint to go through, then across the start line. 0 is off.");
+
         GameStyle::PopFont(font);
         ImGui::End();
     }
