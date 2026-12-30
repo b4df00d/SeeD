@@ -19,14 +19,16 @@ namespace Components
     };
 
     // A gate a lap must go through, in index order, between two crossings of the StartLine: a lap that
-    // skipped one (a shortcut) does not count. Same shape as a StartLine. The track generator (Track.h)
-    // places them every Track::checkpointSpacing metres. No checkpoint at all = only the start line counts.
+    // skipped one does not count. Those with the same index are different ways to go: any one of them counts.
+    // Same shape as a StartLine. The track generator (Track.h) places them every Track::checkpointSpacing metres.
+    // No checkpoint at all = only the start line counts.
     struct Checkpoint : ComponentBase<Checkpoint>
     {
         uint index = 1;         // order along the lap, 1 = first after the start line @drag(0.1, 1, 10000)
         float width = 4.0f;     // across the track (local X) @drag(0.05, 0.1, 1000) @format(%.2f m)
         float height = 2.0f;    // above the entity origin (local Y) @drag(0.05, 0.1, 1000) @format(%.2f m)
         float below = 0.5f;     // under the entity origin (see StartLine::below) @drag(0.01, 0, 100) @format(%.2f m)
+        bool shortcut = false;  // a car reset after this one goes back to the checkpoint of the same index on the main way
     };
 }
 
@@ -35,6 +37,7 @@ struct LapGate
 {
     float3 origin, x, y, z;     // unit axes
     float halfWidth = 0.0f, height = 0.0f, below = 0.0f;
+    bool shortcut = false;      // Checkpoint::shortcut
 
     LapGate() {}
     LapGate(World::Entity ent, float width, float h, float under)
@@ -117,6 +120,8 @@ static void StartLineGizmo(World::Entity ent, DrawLine drawLine)
 
 namespace RCBuggy
 {
+    bool OnTrackJump(float3 position, float3 forward);      // TrackPath.h, included after this file
+
     // Times every car (RC buggy chassis) across the first StartLine, one record per car
     // so AI opponents / other players get their own. A lap counts when the car crosses the line
     // forward with nothing voiding it since the previous crossing:
@@ -131,7 +136,6 @@ namespace RCBuggy
     {
         LapTimer(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, SystemTypeId<LapTimer>(), runAfter) {}
 
-        using Clock = std::chrono::steady_clock;
         static constexpr uint maxShownLaps = 10;
 
         struct CarLaps
@@ -143,11 +147,12 @@ namespace RCBuggy
             uint count = 0;                 // valid laps since Reset (average = sum / count)
             bool lapRunning = false;        // crossed the line at least once, a lap is being timed
             bool lapValid = false;          // false once the running lap was voided
-            Clock::time_point lapStart;
+            double lapStart = 0.0;          // on LapTimer::now
             float3 prevPos = float3(0, 0, 0);
             bool prevValid = false;
-            uint nextCheckpoint = 0;        // position in the sorted checkpoint list this lap waits for
-            Clock::time_point missedAt;     // last lap dropped for a missed checkpoint (HUD message)
+            uint nextCheckpoint = 0;        // the checkpoint this lap waits for
+            bool inShortcut = false;        // the last checkpoint validated was a Checkpoint::shortcut
+            double missedAt = 0.0;          // last lap dropped for a missed checkpoint (HUD message)
             bool missed = false;
             // the last gate this car validated (the start line when its lap started, then every
             // checkpoint in order): where Driver::ResetVehicle puts it back
@@ -156,18 +161,16 @@ namespace RCBuggy
             quaternion respawnRot = quaternion::identity();
             bool respawned = false;         // this frame's reset went to respawnPos: the lap goes on
 
-            double CurrentLapSeconds() const
-            {
-                return lapRunning ? std::chrono::duration<double>(Clock::now() - lapStart).count() : 0.0;
-            }
             double Average() const { return count > 0 ? sum / count : 0.0; }
         };
 
+        double now = 0.0;       // seconds played: the simulation's, which a hitch does not advance by its full length
         std::unordered_map<uint, CarLaps> cars;     // by entity id; the stored entity's rev is checked
         bool hasStartLine = false;
         LapGate startGate;                          // when there is one
         bool resetInPlace = false;                  // the StartLine's
-        std::vector<std::pair<uint, LapGate>> checkpoints;  // index and gate, in lap order; refilled by each Update
+        std::vector<std::pair<uint, LapGate>> checkpoints;  // order on the lap (0 first) and gate; refilled by each Update
+        uint checkpointCount = 0;
         float nextGateOpacity = 0.0f;               // of the line the HUD draws across the gate the player's car goes to next, 0 = none
         bool wasPlaying = false;
 
@@ -180,9 +183,9 @@ namespace RCBuggy
 
         void On() override
         {
-            world.GetSystem<RCBuggy::Driver>().resetPose = [this](World::Entity vehicle, float3& position, quaternion& rotation)
+            world.GetSystem<RCBuggy::Driver>().resetPose = [this](World::Entity vehicle, bool toGate, float3& position, quaternion& rotation)
             {
-                return RespawnPose(vehicle, position, rotation);
+                return RespawnPose(vehicle, toGate, position, rotation);
             };
             GameWindow::Register(&window);
         }
@@ -210,8 +213,8 @@ namespace RCBuggy
 
         // Driver::resetPose: the car goes back to the last gate it validated, and its lap stays valid
         // (it lost the time, and skipped nothing). False, to right it where it stands, when it validated none
-        // yet or on a StartLine::resetInPlace. A car that fell off the world goes to its gate or the start line.
-        bool RespawnPose(World::Entity vehicle, float3& position, quaternion& rotation)
+        // yet or on a StartLine::resetInPlace (unless toGate or in a shortcut). A car that fell off the world goes to its gate or the start line.
+        bool RespawnPose(World::Entity vehicle, bool toGate, float3& position, quaternion& rotation)
         {
             auto found = cars.find(vehicle.id);
             if (found == cars.end() || found->second.car.rev != vehicle.rev)
@@ -220,8 +223,9 @@ namespace RCBuggy
             car.respawned = car.hasRespawn;
             PhysicsGetWorldPose(vehicle, position, rotation);
             bool fell = (float)position.y < RCBuggy::Driver::fallOffHeight;
-            if (!fell && (resetInPlace || !car.hasRespawn))
+            if (!fell && ((resetInPlace && !toGate && !car.inShortcut) || !car.hasRespawn))
                 return false;
+            car.inShortcut = false;
             if (car.hasRespawn)
             {
                 position = car.respawnPos;
@@ -234,11 +238,23 @@ namespace RCBuggy
 
         // The gate just validated becomes the car's respawn point, at the height the car crossed it
         // (its reference point above the floor, which depends on the car) plus a little.
-        static void SetRespawn(CarLaps& car, const LapGate& gate, float3 position)
+        // Not one on a jump: a car put down there rests on the ramp's edge and cannot leave.
+        static void SetRespawn(CarLaps& car, const LapGate& crossed, const LapGate& gate, float3 position)
         {
-            float height = std::min(std::max((float)dot(position - gate.origin, gate.y), 0.0f), 1.0f);
+            if (OnTrackJump(gate.origin, gate.z))
+                return;
+            float height = std::min(std::max((float)dot(position - crossed.origin, crossed.y), 0.0f), 1.0f);
             gate.ResetPose(height + 0.1f, car.respawnPos, car.respawnRot);
             car.hasRespawn = true;
+        }
+
+        // The checkpoint of the main way for the same step of the lap, `gate` itself when it is on it.
+        const LapGate& MainWay(uint step, const LapGate& gate) const
+        {
+            for (const auto& [order, other] : checkpoints)
+                if (gate.shortcut && order == step && !other.shortcut)
+                    return other;
+            return gate;
         }
 
         // The record of the car the player drives (as of this frame's Update), or null.
@@ -253,10 +269,20 @@ namespace RCBuggy
         }
 
         // The gate `car` has to go through next: the lap's next checkpoint, else the start line.
+        // Where the lap has different ways to go, the closest one.
         const LapGate& NextGate(const CarLaps& car) const
         {
-            bool onLap = car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size();
-            return onLap ? checkpoints[car.nextCheckpoint].second : startGate;
+            const LapGate* next = &startGate;
+            float closest = FLT_MAX;
+            for (const auto& [order, gate] : checkpoints)
+            {
+                float distance = (float)length(gate.origin - car.prevPos);
+                if (!car.lapRunning || !car.lapValid || order != car.nextCheckpoint || distance >= closest)
+                    continue;
+                closest = distance;
+                next = &gate;
+            }
+            return *next;
         }
 
         void Update(World* world) override
@@ -270,6 +296,7 @@ namespace RCBuggy
             }
             bool playStarted = !wasPlaying;
             wasPlaying = true;
+            now += Physics::StepSeconds();
             playerVehicle = world->GetSystem<RCBuggy::Driver>().FindVehicle(world);
 
             // The first StartLine.
@@ -291,8 +318,18 @@ namespace RCBuggy
                 World::Entity e = ent;
                 const Components::Checkpoint& cp = e.Get<Components::Checkpoint>();
                 checkpoints.push_back({ cp.index, LapGate(e, cp.width, cp.height, cp.below) });
+                checkpoints.back().second.shortcut = cp.shortcut;
             }
             std::sort(checkpoints.begin(), checkpoints.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            checkpointCount = 0;
+            uint index = 0;
+            for (auto& [order, gate] : checkpoints)
+            {
+                if (checkpointCount == 0 || order != index)
+                    checkpointCount++;
+                index = order;
+                order = checkpointCount - 1;
+            }
 
             // Every car (RC buggy chassis).
             World::EntityList vehicles = world->Query(Components::RCBuggy::mask);
@@ -306,7 +343,6 @@ namespace RCBuggy
                 it = alive ? std::next(it) : cars.erase(it);
             }
 
-            Clock::time_point now = Clock::now();
             for (World::Entity& vehicle : vehicles)
             {
                 CarLaps& car = cars[vehicle.id];
@@ -343,11 +379,15 @@ namespace RCBuggy
 
                 // the next checkpoint, forward: one more step of the lap (the others are not checked:
                 // driving through a later one first is a shortcut, and the lap will miss this one)
-                if (car.prevValid && car.lapRunning && car.lapValid && car.nextCheckpoint < (uint)checkpoints.size()
-                    && checkpoints[car.nextCheckpoint].second.Crossing(car.prevPos, position, margin) > 0)
+                for (const auto& [order, gate] : checkpoints)
                 {
-                    SetRespawn(car, checkpoints[car.nextCheckpoint].second, position);
+                    if (!car.prevValid || !car.lapRunning || !car.lapValid || order != car.nextCheckpoint
+                        || gate.Crossing(car.prevPos, position, margin) <= 0)
+                        continue;
+                    SetRespawn(car, gate, MainWay(order, gate), position);
+                    car.inShortcut = gate.shortcut;
                     car.nextCheckpoint++;
+                    break;
                 }
 
                 int crossing = hasStartLine && car.prevValid ? startGate.Crossing(car.prevPos, position, &NextGate(car) == &startGate ? margin : 0.0f) : 0;
@@ -355,9 +395,9 @@ namespace RCBuggy
                 {
                     if (car.lapRunning && car.lapValid)
                     {
-                        if (car.nextCheckpoint >= (uint)checkpoints.size())
+                        if (car.nextCheckpoint >= checkpointCount)
                         {
-                            double lap = std::chrono::duration<double>(now - car.lapStart).count();
+                            double lap = now - car.lapStart;
                             car.laps.push_front(lap);
                             if (car.laps.size() > maxShownLaps)
                                 car.laps.pop_back();
@@ -377,7 +417,7 @@ namespace RCBuggy
                     car.lapRunning = true;
                     car.lapValid = true;
                     car.nextCheckpoint = 0;
-                    SetRespawn(car, startGate, position);
+                    SetRespawn(car, startGate, startGate, position);
                 }
                 else if (crossing < 0)
                 {
@@ -442,7 +482,7 @@ void RCBuggy::LapTimer::Window::Update()
         }
         else
         {
-            FormatLapTime(car->CurrentLapSeconds(), buffer, sizeof(buffer));
+            FormatLapTime(timer.now - car->lapStart, buffer, sizeof(buffer));
             ImGui::TextColored(car->lapValid ? GameStyle::text : GameStyle::dim, "%s", buffer);
         }
         GameStyle::PopFont(pushed);
@@ -459,10 +499,10 @@ void RCBuggy::LapTimer::Window::Update()
     else if (!car->lapValid)
         ImGui::TextColored(GameStyle::red, "INVALID - car reset / wrong way");
     else if (!timer.checkpoints.empty())
-        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, (uint)timer.checkpoints.size());
+        ImGui::TextColored(GameStyle::dim, "LAP %u   CP %u/%u", car->count + 1, car->nextCheckpoint, timer.checkpointCount);
     else
         ImGui::TextColored(GameStyle::dim, "LAP %u", car->count + 1);
-    if (car != nullptr && car->missed && std::chrono::duration<double>(LapTimer::Clock::now() - car->missedAt).count() < 3.0)
+    if (car != nullptr && car->missed && timer.now - car->missedAt < 3.0)
         ImGui::TextColored(GameStyle::red, "LAP NOT COUNTED - missed a checkpoint");
 
     ImGui::Separator();

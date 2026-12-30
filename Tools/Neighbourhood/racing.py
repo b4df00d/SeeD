@@ -3,8 +3,8 @@ import math
 import numpy as np
 import colliders, plants, props
 from gltf import Mesh, UP, look, vec
-from layout import (CURB, DECK, DETOUR, DETOUR_HALF, GARDEN_GATEWAY, GARDEN_HALF, GARDEN_JUMPS, GATES, GATEWAYS, GUTTER, KERB_RAMPS, POOL, ROAD, START, STREET_JUMPS, TWIN, WALK, corners,
-                    decks, detour, garden, garden_half, height, line_offset, slope, street, surface)
+from layout import (COURSE, CURB, DECK, DETOUR, DETOUR_HALF, GARDEN_HALF, GARDEN_JUMPS, GATES, GUTTER, KERB_RAMPS, POOL, ROAD, START, STREET_JUMPS, JUMPS, TWIN, WALK, Path, corners,
+                    course_checkpoints, decks, detour, garden, garden_half, height, line_offset, slope, street, trail, surface)
 from yards import around, hoops, mouths
 from world import add, frame, ground, kerb_is_whole, loose, on_path, on_street, put, rng, scene, shared, unseen, verge_is_free
 
@@ -28,9 +28,21 @@ def gate_node(name, components, path, s, offset=0.0, sink=0.0):
 
 def lap():
     gate_node("Start", "[StartLine]\nwidth = %.1f\nresetInPlace = 1" % (2 * ROAD), street, START, line_offset(START))
-    for k, (s, offset, width) in enumerate(GATEWAYS):
-        gate_node("Checkpoint%d" % (k + 1), "[Checkpoint]\nindex = %d\nwidth = %.1f\nheight = 4" % (k + 1, width), street, s, offset)
-    gate_node("Checkpoint%d" % (len(GATEWAYS) + 1), "[Checkpoint]\nindex = %d\nwidth = %.1f\nheight = 4" % (len(GATEWAYS) + 1, GARDEN_GATEWAY[1]), garden, GARDEN_GATEWAY[0])
+    for number, path, s, half in course_checkpoints():
+        gate_node("Checkpoint%d" % number, "[Checkpoint]\nindex = %d\nwidth = %.1f\nheight = 4\nshortcut = %d" % (number, 2 * half, path is trail), path, s)
+    racing_points(Path(COURSE[:, :2], True))
+
+
+def racing_points(course):
+    """The line for the cars the computer drives, and where it jumps."""
+    texts = ["[RacingPoint]\nindex = %d\nwidth = %.2f" % (k, 2 * lane) for k, lane in enumerate(COURSE[:, 2])]
+    for path, s, offset, start, end in JUMPS:
+        middle = float(course.nearest(*path.at(s, offset)[0])[1])
+        k = int(middle / course.length * len(COURSE))
+        before = middle - k * course.length / len(COURSE)
+        texts[k] += "\njumpFrom = %.2f\njumpTo = %.2f" % (before + start, before + end)
+    for (x, z, _, _), text in zip(COURSE, texts):
+        scene.node(scene.group("RacingLine")["children"], "point", text, translation=[float(x), float(surface(x, z)), float(z)])
 
 
 # ---------------------------------------------------------------- jumps

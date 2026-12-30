@@ -47,9 +47,9 @@ namespace RCBuggy
         // Where a reset puts a car when some system knows better than "where it stands": the lap timer
         // answers with the last gate the car validated (LapTimer.h, included after this file). Returns
         // false to fall back to the default reset below.
-        std::function<bool(World::Entity vehicle, float3& position, quaternion& rotation)> resetPose;
+        std::function<bool(World::Entity vehicle, bool toGate, float3& position, quaternion& rotation)> resetPose;
 
-        // A scripted driver (the RC test bench, RCTestBench.h) takes the car while it returns true:
+        // A scripted driver (the RC test bench, RCTestBench.h, or an AI, AIDriver.h) takes the car while it returns true:
         // it sets the inputs itself, and the player's keys, pad and resets are ignored.
         std::function<bool(World::Entity vehicle, float dt)> autopilot;
 
@@ -116,7 +116,8 @@ namespace RCBuggy
         // optional here: see Physics::StopBody.
         static constexpr float fallOffHeight = -1.0f;      // m; below this the car is reset automatically
 
-        void ResetVehicle(World::Entity vehicle)
+        // toGate: back to the last gate even on a StartLine::resetInPlace. The AI cannot tell what it is stuck on.
+        void ResetVehicle(World::Entity vehicle, bool toGate = false)
         {
             if (!vehicle.Has<Components::Transform>())
                 return;
@@ -125,7 +126,7 @@ namespace RCBuggy
             quaternion rotation;
 
             // back to the last validated checkpoint / start line, when there is one
-            if (resetPose && resetPose(vehicle, position, rotation))
+            if (resetPose && resetPose(vehicle, toGate, position, rotation))
             {
                 PhysicsSetWorldPose(vehicle, position, rotation);
                 world.GetSystem<Physics>().StopBody(vehicle);

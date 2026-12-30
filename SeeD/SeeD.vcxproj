@@ -238,6 +238,8 @@ xcopy /Y /I /Q "src\Shaders\*.*" "$(OutDir)shaders\"</Command>
     <ClInclude Include="src\ImportUSD.h" />
     <ClInclude Include="src\LapTimer.h" />
     <ClInclude Include="src\AIDriver.h" />
+    <ClInclude Include="src\Opponents.h" />
+    <ClInclude Include="src\TrackPath.h" />
     <ClInclude Include="src\CarHud.h" />
     <ClInclude Include="src\CarPicker.h" />
     <ClInclude Include="src\GameMenu.h" />

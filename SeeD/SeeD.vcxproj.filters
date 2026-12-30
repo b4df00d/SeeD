@@ -107,6 +107,12 @@
     <ClInclude Include="src\AIDriver.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\Opponents.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\TrackPath.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\CarHud.h">
       <Filter>Source Files</Filter>
     </ClInclude>

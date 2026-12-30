@@ -886,7 +886,8 @@ public:
     // On battery the main view renders the albedo fallback, and goes back to RT once plugged in
     // (Renderer::ApplyPendingViewChange). BLAS and RT pipelines are kept. -keepRT: RT on battery too.
     bool keepRaytracing = false;
-    bool SavesBattery() const { return ios.onBattery && !keepRaytracing; }
+    bool pauseRaytracing = false;   // the same fallback, asked for by whoever wants the frames faster than nice
+    bool RestsRaytracing() const { return pauseRaytracing || (ios.onBattery && !keepRaytracing); }
     // -noDLSS on the command line: skip NGX init, as on a non-NVIDIA GPU (DLSS::CreateDLSS)
     bool forceNoDLSS = false;
     // compute passes on their own queue, overlapping graphics. Off: one queue, each pass timed alone
@@ -1297,7 +1298,7 @@ public:
                 {
                     uint completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
                     IOs::Log("DRED command list '{}': {} ops queued, {} completed",
-                             node->pCommandListDebugNameA ? node->pCommandListDebugNameA : "?",
+                             node->pCommandListDebugNameW ? WCharToString((wchar_t*)node->pCommandListDebugNameW).c_str() : "?",
                              node->BreadcrumbCount, completed);
                     // op codes are D3D12_AUTO_BREADCRUMB_OP (d3d12.h) -- the op AFTER the last
                     // completed one is the one that hung/faulted.

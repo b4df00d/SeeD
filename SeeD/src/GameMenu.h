@@ -3,7 +3,7 @@
 namespace RCBuggy
 {
 // The game's icons, drawn with ImDrawList (no icon font) in a GameStyle::Icon: they scale with its r.
-enum class GameIcon { MainMenu, Exit, Cars, Options, Street, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
+enum class GameIcon { MainMenu, Exit, Cars, Options, Street, Learning, CarSetup, TrackSetup, ChaseView, DriverView, OnboardView };
 
 static void DrawGameIcon(GameIcon icon, const GameStyle::Icon& b)
 {
@@ -76,6 +76,16 @@ static void DrawGameIcon(GameIcon icon, const GameStyle::Icon& b)
             dl->PathArcTo(c, road, a, a + pi / dashes, 6);
             dl->PathStroke(dark, ImDrawFlags_None, 1.5f);
         }
+        break;
+    }
+    case GameIcon::Learning:
+    {
+        // a graduate's cap: the board, the cap under it and the tassel
+        const float w = r * 1.3f, h = r * 0.6f, y = c.y - r * 0.25f;
+        dl->AddQuadFilled(ImVec2(c.x - w * 0.55f, y + h * 0.5f), ImVec2(c.x + w * 0.55f, y + h * 0.5f), ImVec2(c.x + w * 0.55f, y + r * 0.95f), ImVec2(c.x - w * 0.55f, y + r * 0.95f), col);
+        dl->AddQuadFilled(ImVec2(c.x - w, y), ImVec2(c.x, y - h), ImVec2(c.x + w, y), ImVec2(c.x, y + h), col);
+        dl->AddQuad(ImVec2(c.x - w, y), ImVec2(c.x, y - h), ImVec2(c.x + w, y), ImVec2(c.x, y + h), IM_COL32(40, 40, 40, 255), 1.5f);
+        dl->AddLine(ImVec2(c.x + w * 0.85f, y), ImVec2(c.x + w * 0.85f, y + r * 0.95f), col, t * 0.7f);
         break;
     }
     case GameIcon::Options:
@@ -188,6 +198,10 @@ public:
             Slider("Steering ramp", &gameOptions.keySteeringRamp, 0.0f, 1.0f, "%.2f s", "Time for the arrow keys to reach full lock, and to come back to centre. 0 is instant.");
         }
 
+        ImGui::TextColored(GameStyle::dim, "Opponents");
+        Slider("AI cars", &gameOptions.opponents, 0.0f, (float)Opponents::maxCount, "%.0f", "Cars driven by the AI to race against, on a track with a start line.");
+        Level();
+
         ImGui::TextColored(GameStyle::dim, "Track");
         Slider("Next checkpoint line", &gameOptions.nextCheckpointOpacity, 0.0f, 1.0f, "%.2f", "Opacity of the green line across the next checkpoint to go through, then across the start line. 0 is off.");
 
@@ -200,6 +214,27 @@ private:
     static constexpr float columnGap = 14.0f;
     static constexpr float fullWidth = columnWidth * 2.0f + columnGap;
     static constexpr float iconWidth = 104.0f;
+
+    // The power on the opponents' speeds (AIDriver.h), by name.
+    static void Level()
+    {
+        static constexpr struct { const char* name; float level; } levels[] = { { "Easy", 1.6f }, { "Medium", 1.35f }, { "Hard", 1.15f }, { "Expert", 1.0f } };
+        ImGui::SetNextItemWidth(fullWidth);
+        int current = 0;
+        for (int i = 1; i < IM_ARRAYSIZE(levels); i++)
+            if (fabsf(levels[i].level - gameOptions.opponentLevel) < fabsf(levels[current].level - gameOptions.opponentLevel))
+                current = i;
+        if (!ImGui::BeginCombo("Difficulty", levels[current].name))
+            return;
+        for (int i = 0; i < IM_ARRAYSIZE(levels); i++)
+            if (ImGui::Selectable(levels[i].name, i == current))
+            {
+                gameOptions.opponentLevel = levels[i].level;
+                gameOptions.Save();
+            }
+        ImGui::EndCombo();
+    }
+
     static constexpr float iconHeight = 40.0f;
 
     static void Slider(const char* label, float* value, float min, float max, const char* format, const char* tooltip, float width = fullWidth, ImGuiSliderFlags flags = 0)
@@ -256,14 +291,13 @@ private:
 };
 GameOptionsWindow gameOptionsWindow;
 
-#ifndef SEED_DEPLOY
 void OpenCricketHollow();       // CricketHollow.h
-#endif
 
 // In-game HUD (a GameWindow, UI.h), top left: a row of icon buttons.
 //   Main menu   drops a list of labelled entries:
 //     Options       opens / closes the game options (GameOptionsWindow above)
 //     Street level  loads the RC neighbourhood in place of the world (CricketHollow.h)
+//     AI learning   starts or stops an AI learning session on this track (AIDriver.h)
 //     Car setup     shows the editor with the RC Setup window (RCBuggy.h) open
 //     Exit          quits the game
 //   Cars        opens / closes the car picker (CarPicker.h)
@@ -351,10 +385,12 @@ private:
                 carPicker.Toggle();
             gameOptionsWindow.isOpen = !gameOptionsWindow.isOpen;
         }
-#ifndef SEED_DEPLOY
         if (MenuEntry(GameIcon::Street, "Street level", "Cricket Hollow: race in the neighbourhood"))
             OpenCricketHollow();
-#endif
+        AIDriver& ai = world.GetSystem<AIDriver>();
+        const char* missing = ai.MissingToLearn();
+        if (MenuEntry(GameIcon::Learning, ai.session.on ? "Stop learning" : "AI learning", missing ? missing : ai.session.on ? "The cars go back to racing" : AIDriver::learningTooltip))
+            ai.session.on ? ai.StopLearning() : ai.StartLearning();
         // the two setup windows share the middle of the screen: opening one closes the other
         if (MenuEntry(GameIcon::CarSetup, "Car setup", "Open the editor on the car's setup"))
         {

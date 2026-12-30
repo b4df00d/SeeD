@@ -6,6 +6,8 @@
     Output layout:
         <Output>\<Name>.exe
         <Output>\<Name> noRT noDLSS.lnk   the same exe, without raytracing and DLSS
+        <Output>\*.dll           Visual C++ and OpenMP runtimes: the exe needs them before it can look in bin\
+        <Output>\README.txt      the player's guide (Tools\Deploy\README.txt), in English and French
         <Output>\bin\            runtime DLLs, bin\D3D12\ = Agility SDK
         <Output>\shaders\        SeeD\src\Shaders (compiled at startup, phase 1)
         <Output>\project\        the project: .seedproj, .seed scenes, setups, imgui.ini, Cache\
@@ -48,12 +50,13 @@ $exeName = if ($Name) { "$Name.exe" } else { 'SeeD.exe' }
 
 # ---- build ----
 $buildDir = Join-Path $repo 'x64\Deploy'
+$visualStudio = 'C:\Program Files\Microsoft Visual Studio\18\Insiders'
+if (-not (Test-Path $visualStudio)) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $visualStudio = & $vswhere -latest -prerelease -requires Microsoft.Component.MSBuild -property installationPath
+}
 if (-not $NoBuild) {
-    $msbuild = 'C:\Program Files\Microsoft Visual Studio\18\Insiders\MSBuild\Current\Bin\MSBuild.exe'
-    if (-not (Test-Path $msbuild)) {
-        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        $msbuild = & $vswhere -latest -prerelease -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
-    }
+    $msbuild = Join-Path $visualStudio 'MSBuild\Current\Bin\MSBuild.exe'
     # DirectXTex's pre-build step runs a .cmd from its own dir, which this variable forbids
     Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
     & $msbuild (Join-Path $repo 'SeeD.sln') -m -nologo -v:minimal -p:Configuration=Deploy -p:Platform=x64
@@ -61,6 +64,12 @@ if (-not $NoBuild) {
 }
 foreach ($required in 'SeeD.exe', 'bin\D3D12\D3D12Core.dll', 'shaders') {
     if (-not (Test-Path (Join-Path $buildDir $required))) { throw "Missing $buildDir\$required : build the Deploy|x64 configuration." }
+}
+$redistVersion = (Get-Content (Join-Path $visualStudio 'VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt') -TotalCount 1).Trim()
+$redist = Join-Path $visualStudio "VC\Redist\MSVC\$redistVersion\x64"
+$runtimeDlls = @(Get-ChildItem "$redist\Microsoft.VC*.CRT\*.dll", "$redist\Microsoft.VC*.OpenMP\*.dll" | ForEach-Object FullName)
+foreach ($required in 'msvcp140.dll', 'vcruntime140.dll', 'vcomp140.dll') {
+    if (-not ($runtimeDlls -like "*\$required")) { throw "Missing $required in $redist." }
 }
 
 # ---- output folder ----
@@ -87,6 +96,8 @@ $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(($exe -replace 
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = '-noRT -noDLSS'
 $shortcut.Save()
+Copy-Item (Join-Path $PSScriptRoot 'README.txt') $Output
+Copy-Item $runtimeDlls $Output
 Copy-Tree (Join-Path $buildDir 'bin') (Join-Path $Output 'bin') -excludeFiles '*.pdb', '*.ilk'
 Copy-Tree (Join-Path $buildDir 'shaders') (Join-Path $Output 'shaders')
 & (Join-Path $repo 'Tools\CleanCache\CleanCache.ps1') -Project $Project -Delete

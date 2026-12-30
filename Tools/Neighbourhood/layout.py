@@ -172,8 +172,8 @@ def off_the_lanes(x, z):
     return np.min([off - half(along) for path, half in LANES for off, along in [path.nearest(x, z)]], axis=0)
 
 
-GATEWAYS = [(120, 0, 13.0), (188, -8.0, 30.0), (262, 0, 13.0), (POOL, -8.8, 2.3), (354, 0, 13.0)]      # checkpoints: (metres along the street, offset, width)
-GARDEN_GATEWAY = (35, 5.0)              # the last one: (metres along the garden, width)
+CHECKPOINT_SPACING = 10.0
+POOL_GATE = 1.15                        # half the width of the checkpoint above the water: no way around
 
 
 def corners(radius=19.0, shortest=6.0):
@@ -188,6 +188,43 @@ def corners(radius=19.0, shortest=6.0):
 def racing_line():
     """The whole lap, from the start of the street."""
     return np.concatenate([[street.at(s, line_offset(s))[0] for s in street.s], garden.points[1:-1]])
+
+
+COURSE_STEP = 2.0
+
+
+def course_points():
+    """The racing line from the start line on, every COURSE_STEP metres: x, z, how far a car can leave it to
+    either side, and half the width of a checkpoint there."""
+    s, off = street.s, np.abs(line_offset(street.s))
+    detoured = (s > DETOUR[0][0]) & (s < DETOUR[-1][0])
+    lane = np.concatenate([np.where(detoured, DETOUR_HALF, GUTTER - off), garden_half(garden.s[1:-1])])
+    gate = np.concatenate([np.where(detoured, DETOUR_HALF + 0.8, WALK + off), garden_half(garden.s[1:-1]) + 0.8])
+    line = np.roll(np.column_stack([racing_line(), lane, gate]), -int(np.searchsorted(s, START)), 0)
+    line = np.concatenate([line, line[:1]])
+    along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line[:, :2], axis=0).T))])
+    return np.stack([np.interp(np.linspace(0, along[-1], round(along[-1] / COURSE_STEP) + 1)[:-1], along, line[:, k]) for k in range(4)], 1)
+
+
+def course_checkpoints():
+    """Every CHECKPOINT_SPACING metres of the course: (number, path, metres along it, half the width). One of them above the
+    pool. The footpath through the park has the same ones as the stretch of street it cuts: either way counts."""
+    course, half = Path(COURSE[:, :2], True), COURSE[:, 3]
+    count = round(course.length / CHECKPOINT_SPACING)
+    gates = [(k * course.length / count, float(np.interp(k * len(half) / count, np.arange(len(half)), half))) for k in range(1, count)]
+    pool = float(course.nearest(*street.at(POOL, line_offset(POOL))[0])[1])
+    nearest = min(range(len(gates)), key=lambda k: abs(gates[k][0] - pool))
+    gates[nearest] = (pool, POOL_GATE)
+    leaves, joins = (float(course.nearest(*trail.points[end])[1]) for end in (0, -1))
+    street_way = [(k + 1, course, s, width) for k, (s, width) in enumerate(gates)]
+    cut = [number for number, _, s, _ in street_way if leaves < s < joins]
+    return street_way + [(number, trail, trail.length * (k + 1) / (len(cut) + 1), TRAIL_HALF + 0.8) for k, number in enumerate(cut)]
+
+
+# What is jumped on the course: (path, metres along it, offset, from, to), its first ramp to the end of its landing
+JUMPS = [(street, 30, line_offset(30), -0.75, TWIN + 0.75), (street, 212, line_offset(212), -3.3, 3.3), (street, POOL, line_offset(POOL), -3.15, 3.35),
+         (street, 338, line_offset(338), -0.65, 0.65), (garden, SANDBOX, 0, -4.1, 1.6), (garden, 52, 0, -1.1, 1.1)]
+COURSE = course_points()
 
 
 def lap_time(points, slow=(), top=10.3, grip=7.0, drive=4.0, brake=7.0):
@@ -425,6 +462,7 @@ def jump_places():
 
 
 def report():
+    print("course: %d points, checkpoints at %s m" % (len(COURSE), " ".join("%.0f" % gate[2] for gate in course_checkpoints())))
     line = racing_line()
     length, time, v = lap_time(line, jump_places())
     y = hill(*line.T)

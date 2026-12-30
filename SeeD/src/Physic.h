@@ -413,6 +413,8 @@ struct Physics : Systems::SystemBase
         // than 1 mm, so the cost of a step came and went with the car's speed.
         JPH::PhysicsSettings settings = physicsSystem.GetPhysicsSettings();
         settings.mUseBodyPairContactCache = false;
+        // A step listener is a whole car (RCBuggy::Runtime): one job each, not eight cars in a row on one.
+        settings.mStepListenersBatchSize = 1;
         physicsSystem.SetPhysicsSettings(settings);
 
 #ifdef JPH_DEBUG_RENDERER
@@ -603,10 +605,12 @@ struct Physics : Systems::SystemBase
             return;
 
         // The same number of sub-steps every frame, only their length follows the frame time: adding one
-        // on a long frame made that frame longer still. A hitch (shader compile, loading) is clamped.
-        float stepSeconds = std::min(engineTime.deltaSeconds, maxStepSeconds);
-        physicsSystem.Update(stepSeconds, subSteps, tempAllocator, jobSystem);
+        // on a long frame made that frame longer still.
+        physicsSystem.Update(StepSeconds(), subSteps, tempAllocator, jobSystem);
     }
+
+    // What a frame simulates: a hitch (shader compile, loading) is clamped.
+    static float StepSeconds() { return std::min(engineTime.deltaSeconds, maxStepSeconds); }
 
     // Kill a body's linear and angular velocity. Anything that repositions an entity from outside
     // physics has to come here too: the teleport Sync does for an outside Transform edit is a

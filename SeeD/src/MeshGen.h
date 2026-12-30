@@ -323,6 +323,7 @@ namespace TrackGen
         // resampled centerline
         std::vector<V2> pts, tans, nors;
         std::vector<float> hws, curv;
+        std::vector<float> heights;         // of the samples, above the track's plane. Empty: a flat track
         std::vector<float> pointArc;        // per clicked point: arc length where the centerline passes it
         bool cyclic = false;
         float ds = 0.0f;

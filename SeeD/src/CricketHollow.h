@@ -3,6 +3,7 @@
 // The main menu's "Street level" entry (GameMenu.h): clears the world, loads the scene of
 // Tools\Neighbourhood\build.py with its colliders, puts an RC car behind the starting line and plays.
 // Each glTF is imported once, then read back from a .seed in the project's Generated folder until build.py writes a new one.
+// A deployed game only has these .seed files.
 // -cricketHollow on the command line presses it.
 namespace RCBuggy
 {
@@ -12,12 +13,12 @@ struct CricketHollow : SystemBase
 
     void Open()
     {
-        folder = std::filesystem::absolute("..\\..\\Tools\\Neighbourhood\\Source\\CricketHollow");
-        if (!std::filesystem::exists(folder / "CricketHollow.gltf"))
-        {
-            IOs::Log("Cricket Hollow: {} is empty, run Tools\\Neighbourhood\\build.py", folder.string());
-            return;
-        }
+        for (const char* part : { scenePart, collidersPart })
+            if (!std::filesystem::exists(SeedOf(part)) && !std::filesystem::exists(SourceOf(part)))
+            {
+                IOs::Log("Cricket Hollow: no {}, run Tools\\Neighbourhood\\build.py", part);
+                return;
+            }
         engine.Play(false);
         editorState.selectedObject = {};
         editorState.currentWorldPath = "";      // Save World must not write over the world just closed
@@ -43,18 +44,33 @@ private:
     static constexpr uint projectFrames = 60;       // the project opens its own world first
     static constexpr float behindLine = 0.5f;       // the lap starts when the car crosses the line
     static constexpr float lift = 0.03f;
-    std::filesystem::path folder;
+    static constexpr const char* scenePart = "CricketHollow";
+    static constexpr const char* collidersPart = "CricketHollowColliders";
     uint framesToOpen = projectFrames, framesToLoad = 0, framesToPlay = 0;
+
+    static std::filesystem::path SeedOf(const std::string& part)
+    {
+        return std::filesystem::path(project.GeneratedDirAbs().c_str()) / (part + ".seed");
+    }
+
+    static std::filesystem::path SourceOf(const std::string& part)
+    {
+#ifdef SEED_DEPLOY
+        return {};      // a deployed game has no import sources
+#else
+        return std::filesystem::absolute("..\\..\\Tools\\Neighbourhood\\Source\\CricketHollow") / (part + ".gltf");
+#endif
+    }
 
     bool Load()
     {
-        World::Entity start = Find(LoadPart("CricketHollow", SolidScene), "Start");
+        World::Entity start = Find(LoadPart(scenePart, SolidScene), "Start");
         if (!start.IsValid() || !start.Has<Components::StartLine>())
         {
-            IOs::Log("Cricket Hollow: no Start node in {}", folder.string());
+            IOs::Log("Cricket Hollow: no Start node in {}", scenePart);
             return false;
         }
-        LoadPart("CricketHollowColliders", HiddenColliders);
+        LoadPart(collidersPart, HiddenColliders);
         const Components::StartLine& line = start.Get<Components::StartLine>();
         PlaceCar(LapGate(start, line.width, line.height, line.below));
         editorState.selectedObject = {};
@@ -62,15 +78,15 @@ private:
         return true;
     }
 
-    World::Entity LoadPart(const std::string& name, void (*prepare)(World::Entity root))
+    World::Entity LoadPart(const char* part, void (*prepare)(World::Entity root))
     {
-        std::filesystem::path source = folder / (name + ".gltf");
-        String seed = project.GeneratedDirAbs() + String((name + ".seed").c_str());
-        std::error_code missing;
-        if (std::filesystem::last_write_time(seed.c_str(), missing) > std::filesystem::last_write_time(source) && !missing)
+        std::filesystem::path source = SourceOf(part);
+        String seed = String(SeedOf(part).string());
+        std::error_code missing;        // a missing file is older than any other
+        if (std::filesystem::last_write_time(seed.c_str(), missing) > std::filesystem::last_write_time(source, missing))
         {
             World::LoadResult loaded = world.Load(seed);
-            if (assetLibrary.HasMeshes(loaded))
+            if (assetLibrary.HasMeshes(loaded) || !std::filesystem::exists(source))
                 return loaded.root;
             world.Unload(loaded);
         }

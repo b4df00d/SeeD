@@ -364,11 +364,6 @@ namespace RCBuggy
         JPH::uint lastKept[partCount] = {}, lastDropped[partCount] = {}, lastTouching[partCount] = {};
         float lastDeepest[partCount] = {}, peakDeepest[partCount] = {};
         float lastGap[partCount] = {};                          // +inf = no speculative contact
-        // the same, floor contacts left out (Record)
-        std::atomic<JPH::uint> wallTouching[partCount] = {};
-        std::atomic<JPH::uint> wallNearest[partCount] = { noGap, noGap, noGap, noGap, noGap };
-        JPH::uint lastWallTouching[partCount] = {};
-        float lastWallGap[partCount] = {};
 
         // The kept contact that most opposes the car's motion this frame: closing =
         // push-out . chassis velocity (m/s, < 0 = pushes against the motion). A floor contact under
@@ -383,25 +378,18 @@ namespace RCBuggy
         }
         JPH::uint peakTouching[partCount] = {};
 
-        // floor: the touched surface is ground relative to the chassis (groundMinUp), the car resting
-        // or landing on it. The wall counters leave those out.
-        void Record(int part, bool keep, bool floor, float depth)
+        void Record(int part, bool keep, float depth)
         {
             (keep ? kept : dropped)[part].fetch_add(1, std::memory_order_relaxed);
             if (!keep || !(depth > -1.0f))
                 return;
             if (depth > 0.0f)
+            {
                 StoreMax(deepest[part], depth);
-            RecordContact(touching[part], nearest[part], depth);
-            if (!floor)
-                RecordContact(wallTouching[part], wallNearest[part], depth);
-        }
-        static void RecordContact(std::atomic<JPH::uint>& touchCount, std::atomic<JPH::uint>& gapBits, float depth)
-        {
-            if (depth > 0.0f)
-                touchCount.fetch_add(1, std::memory_order_relaxed);
+                touching[part].fetch_add(1, std::memory_order_relaxed);
+            }
             else
-                StoreMin(gapBits, -depth);
+                StoreMin(nearest[part], -depth);
         }
         static void StoreMin(std::atomic<JPH::uint>& v, float f)
         {
@@ -428,9 +416,6 @@ namespace RCBuggy
                 memcpy(&lastDeepest[p], &bits, 4);
                 bits = nearest[p].exchange(noGap, std::memory_order_relaxed);
                 memcpy(&lastGap[p], &bits, 4);
-                lastWallTouching[p] = wallTouching[p].exchange(0, std::memory_order_relaxed);
-                bits = wallNearest[p].exchange(noGap, std::memory_order_relaxed);
-                memcpy(&lastWallGap[p], &bits, 4);
                 if (lastDeepest[p] > peakDeepest[p]) peakDeepest[p] = lastDeepest[p];
                 if (lastTouching[p] > peakTouching[p]) peakTouching[p] = lastTouching[p];
             }
@@ -590,6 +575,14 @@ namespace RCBuggy
             return nullptr;
         return c;
     }
+
+    // Cars pass through each other: neither their colliders (RCBuggyShapeFilter) nor their tires' casts meet
+    // another car. Until the AI can really avoid one.
+    class NoCarFilter : public JPH::BodyFilter
+    {
+    public:
+        bool ShouldCollideLocked(const JPH::Body& body) const override { return ChassisCompound(body.GetShape()) == nullptr; }
+    };
 
     // Interpolated table read. Linear in theta and beta; quaternions nlerp'd (the steps are tiny).
     struct Lookup
@@ -783,6 +776,18 @@ namespace RCBuggy
 
         // inputs, copied in by Sync while the step is not running
         double throttle = 0, steering = 0;
+
+        // Whether the last frame's steps hit a wall, for the AI driver. `hittingWall` is filled by the
+        // workers, Sync turns it into `hitWall`.
+        // Speculative contacts within hitGap count: Jolt often stops a hit before the shapes overlap.
+        static constexpr float hitGap = 0.002f;     // m
+        std::atomic<bool> hittingWall = false, hitWall = false;
+        void RecordHit(const JPH::Body& other, float depth)
+        {
+            if (depth > -hitGap && other.IsStatic())
+                hittingWall.store(true, std::memory_order_relaxed);
+        }
+        void PublishHits() { hitWall = hittingWall.exchange(false); }
         // Set by anything that teleports the car and wants it to start from rest (the test bench);
         // Sync calls Reset, so no other system touches the running state.
         std::atomic<bool> resetRequested = false;
@@ -1182,7 +1187,7 @@ namespace RCBuggy
         // is now (predicted chassis), down the chassis' own down axis far enough to cover full droop. The
         // hit is then treated as a plane until the next cast: 6 mm of road at 9 m/s. Cast once per Jolt step, one
         // step per frame ran a tire 15 cm into a ramp or a kerb it had not seen (cars flipped on the track).
-        const JPH::IgnoreSingleBodyFilter bodyFilter(body);
+        const NoCarFilter bodyFilter;
         const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
         const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
         const double groundCastSeconds = 0.0007;
@@ -1708,7 +1713,7 @@ namespace RCBuggy
         {
             const double kProbe = 30000.0, cProbe = 60.0;   // per probe: N/m, N/(m/s)
             float skidMu = collisionDebug.friction[partSkid].load(std::memory_order_relaxed);
-            const JPH::IgnoreSingleBodyFilter bodyFilter(body);
+            const NoCarFilter bodyFilter;
             const JPH::DefaultBroadPhaseLayerFilter bpFilter = ctx.mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(PhysicsLayers::moving);
             const JPH::DefaultObjectLayerFilter objFilter = ctx.mPhysicsSystem->GetDefaultLayerFilter(PhysicsLayers::moving);
             JPH::SphereShape sphere(0.002f);
@@ -2145,7 +2150,7 @@ namespace RCBuggy
         // key = chassis entity id. Only Sync changes it, so Jolt's workers read it without a lock.
         std::unordered_map<uint, Runtime*> cars;
 
-        const Runtime* FindByBody(const JPH::Body& b) const
+        Runtime* FindByBody(const JPH::Body& b) const
         {
             for (auto& [id, rt] : cars)
                 if (rt->body == b.GetID())
@@ -2314,6 +2319,7 @@ namespace RCBuggy
 
                 if (rt->resetRequested.exchange(false))
                     rt->Reset();
+                rt->PublishHits();
 
                 // Inputs in (the step is not running while systems and this sync do).
                 auto& setup = ent.Get<Components::RCBuggy>();
@@ -2917,9 +2923,15 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
     int part1 = judge(body1, result.mSubShapeID1, result.mContactPointOn1, -axis, body2, result.mSubShapeID2, result.mContactPointOn2, reject1, floor1);
     int part2 = judge(body2, result.mSubShapeID2, result.mContactPointOn2, axis, body1, result.mSubShapeID1, result.mContactPointOn1, reject2, floor2);
     bool reject = reject1 || reject2;
-    if (part1 >= 0) dbg.Record(part1, !reject, floor1, result.mPenetrationDepth);
-    if (part2 >= 0) dbg.Record(part2, !reject, floor2, result.mPenetrationDepth);
+    if (part1 >= 0) dbg.Record(part1, !reject, result.mPenetrationDepth);
+    if (part2 >= 0) dbg.Record(part2, !reject, result.mPenetrationDepth);
     if (!reject)
+    {
+        Manager& manager = world.GetSystem<Manager>();
+        Runtime* car1 = part1 >= 0 && !floor1 ? manager.FindByBody(body1) : nullptr;
+        Runtime* car2 = part2 >= 0 && !floor2 ? manager.FindByBody(body2) : nullptr;
+        if (car1) car1->RecordHit(body2, result.mPenetrationDepth);
+        if (car2) car2->RecordHit(body1, result.mPenetrationDepth);
         for (int side = 0; side < 2; side++)
         {
             int part = side == 0 ? part1 : part2;
@@ -2941,6 +2953,7 @@ JPH::ValidateResult RCBuggyValidateContact(const JPH::Body& body1, const JPH::Bo
             w.point[0] = pt.GetX(); w.point[1] = pt.GetY(); w.point[2] = pt.GetZ();
             dbg.RecordWorst(w);
         }
+    }
     return reject ? JPH::ValidateResult::RejectContact : JPH::ValidateResult::AcceptContact;
 }
 
@@ -3004,7 +3017,8 @@ public:
     bool ShouldCollide(const JPH::Body& body1, const JPH::Shape* shape1, const JPH::SubShapeID&,
                        const JPH::Body& body2, const JPH::Shape* shape2, const JPH::SubShapeID&) const override
     {
-        return Wanted(body1, shape1) && Wanted(body2, shape2);
+        const bool twoCars = RCBuggy::ChassisCompound(body1.GetShape()) != nullptr && RCBuggy::ChassisCompound(body2.GetShape()) != nullptr;
+        return !twoCars && Wanted(body1, shape1) && Wanted(body2, shape2);
     }
 
 private:

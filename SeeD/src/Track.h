@@ -3935,6 +3935,8 @@ public:
 
 namespace RCBuggy
 {
+void LearningButton();      // AIDriver.h: starts or stops an AI learning session on this scene's track
+
 class TrackEditorWindow : public EditorWindow
 {
 public:
@@ -4238,6 +4240,7 @@ void RCBuggy::TrackEditorWindow::Update()
         return;
     }
     DrawNewTrackDialog();
+    RCBuggy::LearningButton();      // the scene may have a racing line and no Track
     if (track == nullptr)
     {
         ImGui::TextDisabled("Select a Track entity, or create one with New > Track.");

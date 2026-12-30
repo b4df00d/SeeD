@@ -82,6 +82,17 @@ public:
         ImGui::End();
     }
 
+    // The car prefabs out of any subfolder, absolute paths.
+    std::vector<String> TopPrefabs()
+    {
+        Scan();
+        std::vector<String> files;
+        for (const Car& c : cars)
+            if (c.section.empty() && !c.prefab.empty())
+                files.push_back(project.SceneAbs(c.prefab));
+        return files;
+    }
+
     // Picks the car named `name` for the driven car, as a click in the window does.
     bool Pick(const String& name)
     {

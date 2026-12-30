@@ -26,14 +26,17 @@ prints the length, the ideal time and the slopes when run, and `map.py` draws th
 
 1. **Start**, then a slalom between rows of cones that leave open only the side of the line.
 2. **Climb**, with a car trailer at the kerb to jump from, then a hairpin around a small park and
-   pallets on the way up. The footpath through the park is a short cut of some 3 s, over a humped bridge: the
-   checkpoint of the hairpin spans both ways.
+   pallets on the way up. The footpath through the park is a short cut of some 3 s, over a humped bridge. It
+   has the same checkpoints as the street it cuts, so either way counts; a car reset there goes back to the street.
 3. **Pool jump**: the street is closed for works, the only way on is through a front garden and over
    the paddling pool, on a level wooden deck. A checkpoint stands above the water.
 4. **Down the hill** over a skateboard kicker.
 5. **Garden**: the street ends, a wide gravel path crosses a garden with a sandbox to jump or to go around and a club ramp,
    and brings the cars back to the street.
 6. **Last straight**: over plywood on bricks to the finish line.
+
+There is a checkpoint every 10 m. `racing.py` also writes the racing line and its jumps (`COURSE` in `layout.py`) as
+`RacingPoint` nodes: that is what the AI drivers follow, as there is no Track here.
 
 On the ground, all in children's chalk (`chalk.py`): lines at the borders, arrows, chevrons before the
 corners, SLOW and JUMP before what they announce, and a few drawings. Red and white kerbs and chevron

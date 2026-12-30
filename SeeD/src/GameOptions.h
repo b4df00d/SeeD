@@ -29,6 +29,9 @@ public:
     float keyThrottleRamp = 0.25f;
     float keySteeringRamp = 0.15f;
 
+    float opponents = 0.0f;         // AI cars to race against (RCBuggy::Opponents), a whole number
+    float opponentLevel = 1.15f;    // AIDriver::opponentLevel: 1 is the fastest, higher is slower
+
     float nextCheckpointOpacity = 0.0f;     // of the green line across the next checkpoint (RCBuggy::LapTimer). 0 is off
 
     void Load(String path)
@@ -41,9 +44,13 @@ public:
         float value;
         while (f >> key >> value)
         {
-            bool known = key == "keyboardDrive";
-            if (known)
-                keyboardDrive = value != 0.0f;
+            bool known = false;
+            for (const Switch& option : switches)
+                if (key == option.key)
+                {
+                    *option.value = value != 0.0f;
+                    known = true;
+                }
             for (const Option& option : options)
             {
                 // a key saved before the near and far sets were split sets both
@@ -71,6 +78,12 @@ public:
         }
         if (world.HasSystem<RCBuggy::LapTimer>())
             world.GetSystem<RCBuggy::LapTimer>().nextGateOpacity = nextCheckpointOpacity;
+        // the command line wins, for scripted runs
+        const char* count = commandLine.Get("aiOpponents");
+        const char* level = commandLine.Get("aiLevel");
+        bool learning = world.GetSystem<AIDriver>().session.on;     // with all the cars there are
+        world.GetSystem<Opponents>().wanted = count ? atoi(count) : learning ? Opponents::maxCount : (uint)opponents;
+        world.GetSystem<AIDriver>().opponentLevel = level ? (float)atof(level) : opponentLevel;
         World::Entity cam = world.HasSystem<Systems::FlyCamera>() ? world.GetSystem<Systems::FlyCamera>().camera : World::Entity();
         if (!cam.IsValid() || !cam.Has<Components::FollowCamera>())
             return;
@@ -98,12 +111,13 @@ public:
         }
         for (const Option& option : options)
             f << option.key << " " << *option.value << "\n";
-        f << "keyboardDrive " << (keyboardDrive ? 1 : 0) << "\n";
+        for (const Switch& option : switches)
+            f << option.key << " " << (*option.value ? 1 : 0) << "\n";
     }
 
 private:
     struct Option { const char* key; float* value; };
-    const Option options[14] =
+    const Option options[16] =
     {
         { "chaseDistanceNear", &chaseNear.distance },
         { "chaseFovNear", &chaseNear.fov },
@@ -119,6 +133,13 @@ private:
         { "keyThrottleRamp", &keyThrottleRamp },
         { "keySteeringRamp", &keySteeringRamp },
         { "nextCheckpointOpacity", &nextCheckpointOpacity },
+        { "opponents", &opponents },
+        { "opponentLevel", &opponentLevel },
+    };
+    struct Switch { const char* key; bool* value; };
+    const Switch switches[1] =
+    {
+        { "keyboardDrive", &keyboardDrive },
     };
     String filePath;
 };

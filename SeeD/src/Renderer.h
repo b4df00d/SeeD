@@ -760,6 +760,7 @@ struct RayTracingContext
 
     void On()
     {
+        instancesRayTracing.CreateBuffer(1);
         instancesRayTracingCount.CreateBuffer(1, D3D12_RESOURCE_STATE_COMMON);
         EnsureTLASCapacity(1024);
         emissiveCounter.CreateBuffer(3);
@@ -987,7 +988,7 @@ public:
     uint2 renderResolution;
     uint2 displayResolution;
     HLSL::Upscaling upscaling;
-    // No raytracing or no DLSS on this GPU, or running on battery: the RT passes are neither created
+    // No raytracing or no DLSS on this GPU, or RT is resting (GPU::RestsRaytracing): the RT passes are neither created
     // nor scheduled, LightingFallback draws the material base color instead (set by MainView::On)
     bool albedoFallback = false;
     bool hasValidCamera = false;
@@ -1571,13 +1572,7 @@ public:
     {
         ZoneScoped;
         Open();
-        uint instanceCount = view->viewWorld.instances.Size();
-
-        if (instanceCount == 0)
-        {
-            Close();
-            return;
-        }
+        uint instanceCount = view->viewWorld.instances.Size(); // an empty scene too: the passes after this one trace it
 
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags = RayTracingContext::tlasFlags;
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = RayTracingContext::TLASPrebuildInfo(instanceCount);
@@ -3892,10 +3887,10 @@ public:
         // here, before any pass is created: the RT passes are then neither created nor scheduled.
         if (!dlss.initialized)
             gpu.features.raytracing = gpu.features.raytracingTier12 = false; // RT never used: no BLAS builds, no RT state objects
-        albedoFallback = !gpu.features.raytracing || gpu.SavesBattery();
+        albedoFallback = !gpu.features.raytracing || gpu.RestsRaytracing();
         if (!albedoFallback)
             _renderResolution = dlss.inputResolution; // the fallback has no upscaler: display resolution
-        IOs::Log("Main view: {}", albedoFallback ? (gpu.features.raytracing ? "albedo only, on battery" : "albedo only") : "raytraced");
+        IOs::Log("Main view: {}", albedoFallback ? (gpu.features.raytracing ? "albedo only, raytracing rests" : "albedo only") : "raytraced");
 
         View::On(_displayResolution, _renderResolution);
 
@@ -5079,12 +5074,12 @@ public:
         }
     }
 
-    // The DLSS quality was edited, or the power cable came or went: the views are rebuilt. Without
+    // The DLSS quality was edited, or raytracing starts or stops resting (the power cable came or went): the views are rebuilt. Without
     // DLSS neither changes anything.
     void ApplyPendingViewChange()
     {
         DLSS& dlss = mainView.dlss;
-        if (!dlss.initialized || (renderSettings.dlssQuality == dlss.perf_quality && gpu.SavesBattery() == mainView.albedoFallback))
+        if (!dlss.initialized || (renderSettings.dlssQuality == dlss.perf_quality && gpu.RestsRaytracing() == mainView.albedoFallback))
             return;
 
         Flush();
