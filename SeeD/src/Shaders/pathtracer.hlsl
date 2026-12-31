@@ -157,7 +157,7 @@ void PathTraceRays()
     }
 
     // the lights around the pixel (lightList.hlsl): they only stand for the surface it shows
-    const uint primaryTile = isUpdatePass ? HLSL::invalidUINT : LightTile(pixel);
+    const uint primaryTile = LightTile(pixel);
 
     RaytracingAccelerationStructure AccelerationStructure = ResourceDescriptorHeap[rtParameters.BVH];
 

@@ -248,6 +248,7 @@ https://github.com/NVIDIA-RTX/RTXPT (our own version of its algorithm, not a por
 - [X] Follow a light between frames (this frame's index -> last frame's): instances and lights change slots.
 - [X] Per-pixel feedback: the light that reached the pixel, blended with the power to weigh the lights.
 - [X] Per-tile light lists built from the reprojected feedback, for the primary hit.
+- [X] The same tiles for the first hit of the SHARC update paths (the tiles are now built in LightingProbes).
 - Baseline, 2026-12-27, RTX 4050 Laptop, 742x418, 1 spp, average of 3 glTF runs and 1 USD run:
   relMSE before DLSS 24.7 direct, 4.1 full; lighting 1.83 ms direct, 1.84 ms full (min), emissiveTriangles 0.05 ms.
 - With the single list: 33.6 direct, 4.9 full; lighting 1.87 ms direct. Worse on purpose-built ground: the sealed
@@ -258,6 +259,20 @@ https://github.com/NVIDIA-RTX/RTXPT (our own version of its algorithm, not a por
 - With the tile lists: 2.8 direct, 0.68 full; lighting 2.00 ms direct, lightList 0.10 ms. Fewer candidates are
   better now (4 instead of 8): they are compared unshadowed, which drowns what the tiles know of the shadows.
   Not fewer than 4: 2 is noisier on Cricket Hollow, 1 explodes.
+- Tiles in the SHARC update, 2026-12-31, RTX 4080, many_lights full, variance of the cache between runs (32 frames
+  window): direct light alone -27%, whole cache -9% (0.0067 -> 0.0062), final image unchanged, probes +0.005 ms.
+  Tiles for the later bounces too (hit projected on the screen, depth and facing tested): -20%, final image
+  unchanged. Tried, not kept: most of the cache's noise is not in the light picks.
+- SHARCAccumulationFrameNum is what sets the response, 2026-12-31, many_lights, all lights off, indirect light left in
+  the image (share of the lit image, about 60% at the switch) after 250 / 500 frames, and moving camera (cameraSpeed 0.02,
+  120 frames: block error against the path tracer without the cache / noise after DLSS):
+  128: 32% / 17%, 5.8% / 2.9%.  64: 20% / 7%, 4.7% / 2.7%.  32: 8% / 1%, 2.7% / 2.2%.  16: 2% / 0%, 2.4% / 1.7%.
+  Moving in classroom, the four windows can't be told apart (7.1 to 7.3% error, 5.6% of it the reference's own noise).
+  Still camera, change per frame after DLSS: 0.25% from 128 to 32, 0.28% at 16. The fade is 3 to 4 times longer than
+  the window because the cache feeds itself through the later bounces. No GPU cost either way.
+  Default 32 since (was 128). Calibration scores are the same at both, glTF and USD, except classroom's first capture
+  after launch: brighter, so closer to Cycles, and more so at 128 (0.6 to 1.2 stops, against 0.9 to 1.2 at 32). From
+  the second capture on both read 1.15 (glTF) and 1.28 stops (USD): those are the numbers to trust.
 - The mean must stay where it is: 1.04 direct, 1.05 full. That offset is not the sampler's: cornell, with its
   single bulb, reads 1.045 too (against Blender 5.3).
 

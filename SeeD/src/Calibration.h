@@ -107,6 +107,7 @@ public:
             if (loadedScene == entry.scene)
             {
                 PlaceCamera(entry);
+                MoveCameras(-entry.cameraSpeed * (entry.warmupFrames + 1)); // the warmup brings it back to the view
                 Enter(State::Warmup);
                 break;
             }
@@ -129,6 +130,7 @@ public:
             }
             loadedScene = entry.scene;
             PlaceCamera(entry);
+            MoveCameras(-entry.cameraSpeed * (entry.warmupFrames + 1)); // the warmup brings it back to the view
             renderer.mainView.raytracingContext.rtParameters.directOnly = entry.directOnly;
             idleFrames = 0;
             Enter(State::WaitAssets);
@@ -158,8 +160,7 @@ public:
             break;
 
         case State::Warmup:
-            if (captures[entryIndex].cameraSpeed != 0.0f)
-                MoveCameras(captures[entryIndex].cameraSpeed);
+            MoveCameras(captures[entryIndex].cameraSpeed);
             if (framesInState > captures[entryIndex].warmupFrames)
                 Enter(State::Capture);
             break;
@@ -239,13 +240,15 @@ private:
 
     // Slides every camera along world X; the renderer rebuilds the camera matrix from the Transform
     // each frame, so the motion vectors and DLSS-RR history all see the move.
-    void MoveCameras(float speed)
+    void MoveCameras(float distance)
     {
+        if (distance == 0.0f)
+            return;
         World::EntityList cameras = world.Query(Components::Camera::mask | Components::Transform::mask, 0, false);
         for (uint i = 0; i < (uint)cameras.size(); i++)
         {
             auto& t = cameras[i].Get<Components::Transform>();
-            t.position = t.position + float3(speed, 0.0f, 0.0f);
+            t.position = t.position + float3(distance, 0.0f, 0.0f);
             t.version++;
         }
     }

@@ -101,7 +101,7 @@ public:
         String output;       // .exr / .hdr / .dds / .png
         bool directOnly = false;
         uint warmupFrames = 120;
-        float cameraSpeed = 0.0f; // m per frame along world X during warmup: exercises motion vectors / temporal reuse
+        float cameraSpeed = 0.0f; // m per frame along world X during warmup, ending on the view: exercises motion vectors / temporal reuse
         bool hasView = false;     // the camera to use instead of the scene's. Consecutive entries of one scene load it once
         float view[7] = {};       // position, target, vertical field of view in degrees
     };

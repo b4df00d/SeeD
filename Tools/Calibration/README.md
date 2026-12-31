@@ -175,8 +175,9 @@ Every capture also writes DLSS-RR's inputs at render resolution, never scored:
 A 6th `capture` field, `cameraSpeed` (m per frame along world X), slides the
 camera during warmup, so motion vectors and the DLSS-RR
 history all see a moving view (motion should then be positive in x, 0 in y,
-larger on closer surfaces). Use it in a scratch project: a moved camera no
-longer matches the reference.
+larger on closer surfaces). The slide starts to the side and ends on the scene's
+view: what it reveals is what the reference shows, so the capture is still scored.
+Pick the sign that starts inside the scene.
 
 ## Why the project turns the player off
 

@@ -129,7 +129,7 @@ struct RenderSettings
     float SHARCRadianceScale = 1000.0f;     // SHARC's fixed-point accumulation factor (NVIDIA's suggested start): at 1, cached radiance below 1 truncates to 0
     float SHARCRoughnessThreshold = 0.33f;
     uint SHARCSamplesPerPixel = 1;
-    uint SHARCAccumulationFrameNum = 128;
+    uint SHARCAccumulationFrameNum = 32;
     float specularHitTRayRoughnessMax = 0.7f;
     bool specularHitTRayOpaque = true;      // RAY_FLAG_FORCE_OPAQUE on that ray: skip alpha-test any-hit
     bool responsivityMask = true;       // DLSS-RR pInResponsivityMask from moving-object shadows (DLSS::Render; Preset F only)
@@ -2352,7 +2352,9 @@ class LightingProbes : public Pass
 {
     RayShader rayDispatchShader;
     Components::Handle<Components::Shader> resolveShader;
+    Components::Handle<Components::Shader> lightTilesShader;
     ViewResource depth{ this, "depth" };
+    ViewResource lightTiles{ this, "lightTiles" }; // read by the probes here, then by Lighting
 
 public:
     void On(View* view, ID3D12CommandQueue* queue, String _name, PerFrame<CommandBuffer>* _dependency, PerFrame<CommandBuffer>* _dependency2) override
@@ -2360,6 +2362,8 @@ public:
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
 
+        lightTiles.Get().CreateBuffer<uint>(HLSL::LightTileCount(view->renderResolution.x) * HLSL::LightTileCount(view->renderResolution.y) * HLSL::LightTileEntries, "lightTiles");
+        lightTilesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Tiles");
         rayDispatchShader.On("src\\Shaders\\pathtracer.hlsl|Update");
         resolveShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\SHARCResolve.hlsl|sharcResolve");
 
@@ -2382,6 +2386,15 @@ public:
         // so this is NON_PIXEL_SHADER_RESOURCE alone, unlike the DEPTH_READ-combined bracket used for
         // this same resource in the graphics-queue passes (Lighting, PostProcessHalfRes, GPUDebug, DLSS).
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // The lights of each tile of the screen, from last frame's feedback, which Lighting then replaces
+        {
+            GPUMarker marker(commandBuffer.Get(), "lightTiles");
+            Shader& tiles = *assetLibrary.Get<Shader>(lightTilesShader, 0, lightTilesShader.Get().id, true);
+            commandBuffer->SetCompute(tiles, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
+            commandBuffer->cmd->Dispatch(HLSL::LightTileCount(view->renderResolution.x), HLSL::LightTileCount(view->renderResolution.y), 1);
+        }
+        lightTiles.Get().Barrier(commandBuffer.Get());
 
         // Trace rays with updatte defined (very low resolution, only for SHARC update)
         Shader& rayDispatch = rayDispatchShader.Get();
@@ -2428,8 +2441,6 @@ class Lighting : public Pass
     ViewResource responsivityHistory1{ this, "responsivityHistory1", ViewTexture::Texture(DXGI_FORMAT_R16_FLOAT) };
     ViewResource lightFeedback{ this, "lightFeedback", ViewTexture::Texture(DXGI_FORMAT_R32_UINT) }; // read by the next frame's LightList
     ViewResource depth{ this, "depth" };
-    ViewResource lightTiles{ this, "lightTiles" };
-    Components::Handle<Components::Shader> lightTilesShader;
     RayShader rayDispatchShader;
     Components::Handle<Components::Shader> responsivityShader;
 
@@ -2438,8 +2449,6 @@ public:
     {
         Pass::On(view, queue, _name, _dependency, _dependency2);
         ZoneScoped;
-        lightTiles.Get().CreateBuffer<uint>(HLSL::LightTileCount(view->renderResolution.x) * HLSL::LightTileCount(view->renderResolution.y) * HLSL::LightTileEntries, "lightTiles");
-        lightTilesShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\lightList.hlsl|Tiles");
         rayDispatchShader.On("src\\Shaders\\pathtracer.hlsl|Query");
         responsivityShader.GetPermanent().id = assetLibrary.AddHardCoded("src\\Shaders\\responsivity.hlsl|Responsivity");
 
@@ -2470,15 +2479,7 @@ public:
 
         depth.Get().Transition(commandBuffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        // The lights of each tile of the screen, from last frame's feedback, which the path tracer then replaces
-        {
-            GPUMarker marker(commandBuffer.Get(), "lightTiles");
-            Shader& tiles = *assetLibrary.Get<Shader>(lightTilesShader, 0, lightTilesShader.Get().id, true);
-            commandBuffer->SetCompute(tiles, commonResourcesIndicesAddress, viewContextAddress, editorContextAddress, raytracingContextAddress);
-            commandBuffer->cmd->Dispatch(HLSL::LightTileCount(view->renderResolution.x), HLSL::LightTileCount(view->renderResolution.y), 1);
-        }
-        lightTiles.Get().Barrier(commandBuffer.Get());
-        lightFeedback.Get().Barrier(commandBuffer.Get());
+        lightFeedback.Get().Barrier(commandBuffer.Get()); // LightingProbes read it to build the light tiles
 
         // Path trace: direct + indirect light into lighted
         Shader& rayDispatch = rayDispatchShader.Get();

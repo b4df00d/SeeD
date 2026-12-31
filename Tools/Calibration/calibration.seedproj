@@ -38,3 +38,5 @@ capture many_lights_direct Source\many_lights\many_lights.gltf out\many_lights_d
 capture many_lights_full Source\many_lights\many_lights.gltf out\many_lights_full.exr 0 120
 capture many_lights_usd_direct Source\many_lights\many_lights.usda out\many_lights_usd_direct.exr 1 120
 capture many_lights_usd_full Source\many_lights\many_lights.usda out\many_lights_usd_full.exr 0 120
+[uilayout]
+Rendering 0
