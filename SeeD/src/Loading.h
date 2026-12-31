@@ -98,7 +98,7 @@ struct AssetCatalog
     }
 
     // The cache file behind `id` was rewritten (re-import): AssetLibrary reloads it, if loaded,
-    // into its own storage index (MeshStorage::SlotFor), at the next sync point.
+    // into its own storage index, at the next sync point.
     void Rewritten(assetID id)
     {
         std::lock_guard<std::mutex> guard(rewrittenLock);
@@ -335,13 +335,17 @@ public:
         return fence->GetCompletedValue() >= ((PreparedTexture&)prepared).written;
     }
 
+    // A reload goes into the texture's own slot.
     std::vector<uint> Commit(std::vector<Prepared*>& batch, CommandBuffer&) override
     {
         std::vector<uint> indices;
         for (Prepared* prepared : batch)
         {
-            uint index;
-            store.Claim(index) = std::move(((PreparedTexture*)prepared)->texture);
+            uint index = prepared->storageIndex;
+            LoadedTexture* live = store.Find(index);
+            if (live == nullptr)
+                live = &store.Claim(index);
+            *live = std::move(((PreparedTexture*)prepared)->texture);
             indices.push_back(index);
         }
         return indices;
@@ -953,7 +957,9 @@ public:
         }
 
         path = std::format("{}{}.tex", catalog.assetsPath.c_str(), id.hash);
-        return catalog.Add(path, name, id);
+        catalog.Add(path, name, id);
+        catalog.Rewritten(id);
+        return id;
     }
 
     // Generic "import this file (by name, resolved via FindInImportPath) as a texture asset"
@@ -3763,7 +3769,7 @@ private:
         return true;
     }
 
-    // Every reloadCheckSeconds: assets whose source file changed are queued again (shader hot reload).
+    // An asset still streaming in may hold the old file: it waits here, to be loaded again after.
     void ReloadRewritten()
     {
         std::vector<assetID> ids;
@@ -3774,11 +3780,14 @@ private:
         for (assetID id : ids)
         {
             Asset& asset = *Find(id);
-            if (asset.Resident())
+            if (asset.queued)
+                Rewritten(id);
+            else if (asset.Resident())
                 Queue(asset, id, 0);
         }
     }
 
+    // Every reloadCheckSeconds: assets whose source file changed are queued again (shader hot reload).
     void CheckReloads()
     {
         auto now = std::chrono::steady_clock::now();
