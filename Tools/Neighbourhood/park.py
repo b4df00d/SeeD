@@ -5,7 +5,7 @@ import plants, props, roots
 from gltf import Mesh, UP, vec
 from layout import BRIDGE, POND, WALK, brook, dug, height, street, trail, trail_half
 from world import frame, ground, lane, off_the_street, on_path, on_street, put, rng, scene, shared, slab
-from yards import BENCHES, KINDS, PICNIC, SEESAW
+from yards import BENCH, KINDS, PICNIC
 
 TREES = [(14.8, 0.2, "oak"), (37.5, 3.6, "maple"), (44.0, -0.8, "honey_locust"), (28.8, -7.2, "maple")]
 
@@ -19,7 +19,7 @@ def trees():
 def build():
     lane("trail", "gravel", trail, trail_half, 0.022)
     x, z, yaw = on_path(trail, BRIDGE)
-    put(props.footbridge("footbridge"), x, z, yaw, lift=float(dug(x, z)) + 0.01)
+    put(shared(props.footbridge, "footbridge"), x, z, yaw, lift=float(dug(x, z)) + 0.01)
     water()
     banks()
     mud()
@@ -42,7 +42,7 @@ def water():
     m.grid("pond_water", [[(p[0] + n[0] * o, h, p[1] + n[1] * o) for p, n, h in zip(P[::4], side[::4], y[::4])] for o in (-0.62, 0, 0.62)])
     scene.add("Detail", m)
     x, z = P[-1]
-    put(props.culvert("culvert"), x - 0.15, z, math.atan2(*-T[-1]), lift=float(dug(x, z)) - 0.30)
+    put(shared(props.culvert, "culvert"), x - 0.15, z, math.atan2(*-T[-1]), lift=float(dug(x, z)) - 0.30)
     for u, v, turn in ((-1.4, 0.5, 0.6), (-0.6, -0.3, 1.1), (1.2, 0.6, 3.9)):
         scene.add("Detail", shared(props.duck, "duck"), px + u, level - 0.022, pz + v, turn)
 
@@ -110,15 +110,13 @@ def afloat():
 
 
 def furniture():
-    pads = Mesh("bench_pads")
-    for x, z, yaw in BENCHES:               # on a level slab, the bin beside it
-        slab(pads, "concrete", x, z, yaw, -1.0, 1.55, -0.45, 0.45)
-        put(shared(props.park_bench, "park_bench"), x, z, yaw, lift=0.02, clear=0.9)
-        right, _ = frame(yaw)
-        put(shared(props.litter_bin, "litter_bin"), x + 1.2 * right[0], z + 1.2 * right[1], lift=0.02, clear=0.4)
-    scene.add("Solid", pads)
+    pad, (x, z, yaw) = Mesh("bench_pad"), BENCH          # on a level slab, the bin beside it
+    slab(pad, "concrete", x, z, yaw, -1.0, 1.55, -0.45, 0.45)
+    scene.add("Solid", pad)
+    put(shared(props.park_bench, "park_bench"), x, z, yaw, lift=0.02, clear=0.9)
+    right, _ = frame(yaw)
+    put(shared(props.litter_bin, "litter_bin"), x + 1.2 * right[0], z + 1.2 * right[1], lift=0.02, clear=0.4)
     put(shared(props.picnic_table, "picnic_table"), *PICNIC, 0.4, clear=1.3)
-    put(props.seesaw("seesaw"), *SEESAW, clear=1.7)
     put(shared(props.street_lamp, "street_lamp"), *trail.at(BRIDGE + 4.0, trail_half(0) + 0.7)[0], clear=0.3)
-    on_street(props.park_sign("park_sign"), 154.6, -WALK - 1.0, math.pi + 0.35)
-    on_street(props.arrow_sign("short_cut", "sign_short_cut"), 148.6, -WALK - 0.4, math.pi + 0.2)
+    on_street(shared(props.park_sign, "park_sign"), 160.4, -WALK - 1.2, math.pi / 2)
+    on_street(shared(props.arrow_sign, "short_cut", "sign_short_cut"), 148.6, -WALK - 0.4, math.pi + 0.2)

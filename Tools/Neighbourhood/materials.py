@@ -1,8 +1,8 @@
-# Every material of the scene, and the textures they use, all generated: tileable noise, no photo.
+# Every material of the scene, and the textures they use, all generated: tileable noise, no photo but those of scans.py.
 import math, os, struct, zlib
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-import chalk
+import chalk, scans
 
 SIZE = 1024
 
@@ -565,6 +565,7 @@ def stencil(lines, ink, seed):
 
 def write_textures(folder):
     os.makedirs(folder, exist_ok=True)
+    scans.copy_textures(folder)
     pairs = {"asphalt": asphalt(), "concrete": concrete(), "sidewalk": sidewalk(), "shingles": shingles(), "grass": grass_ground(),
              "soil": soil(), "gravel": gravel(), "mulch": mulch(), "bark": bark(), "bark_smooth": bark_smooth(), "stucco": stucco(),
              "brick_red": bricks(8, 24, (0.42, 0.17, 0.11), (0.26, 0.10, 0.075), (0.50, 0.47, 0.42)),
@@ -589,7 +590,6 @@ def write_textures(folder):
             "board_chevron": boards((0.90, 0.33, 0.04), (0.04, 0.04, 0.045), chevron),
             "barricade": stripes((0.88, 0.27, 0.03), (0.90, 0.88, 0.84), 8, 1.0), "tape": stripes((0.75, 0.05, 0.04), (0.92, 0.91, 0.88), 2),
             "sign_detour": sign(["DETOUR"], (0.03, 0.03, 0.03), (0.92, 0.40, 0.04)), "sign_closed": sign(["ROAD", "CLOSED"], (0.03, 0.03, 0.03), (0.93, 0.92, 0.88)),
-            "sign_jump": sign(["JUMP!"], (0.93, 0.92, 0.88), (0.05, 0.20, 0.50)),
             "stripes_red": stripes((0.70, 0.08, 0.06), (0.90, 0.88, 0.82), 8), "stripes_blue": stripes((0.08, 0.28, 0.55), (0.90, 0.88, 0.82), 8),
             "sign_street": sign(["CRICKET HOLLOW LN"], (0.9, 0.9, 0.9), (0.02, 0.22, 0.10)),
             "sign_stop": sign(["STOP"], (0.92, 0.92, 0.92), (0.62, 0.03, 0.03)),
@@ -617,6 +617,10 @@ def surface(name, tile, rough, color=(1, 1, 1)):
     return dict(map=name, bump=name, tile=tile, rough=rough, color=color)
 
 
+GROUND_HAZE = 1                             # the HazeLayer (build.py) over the lawns, the gravel and what covers them
+HAZY = ("grass", "grass_blade", "blade", "blade_lush", "blade_dry", "straw", "earth", "rut", "soil", "dirt", "mud", "mulch", "gravel", "pebbles", "sand", "sand_wet")
+
+
 MATERIALS = {
     "asphalt": surface("asphalt", 2.0, 0.9, (1.36, 1.36, 1.36)), "concrete": surface("concrete", 2.5, 0.85), "sidewalk": surface("sidewalk", 1.5, 0.85),
     "grass": surface("grass", 2.0, 0.95, (1.25, 1.2, 1.0)), "soil": surface("soil", 1.2, 1.0), "gravel": surface("gravel", 0.55, 0.95),
@@ -626,7 +630,10 @@ MATERIALS = {
     "sand": surface("stucco", 0.35, 0.95, (0.86, 0.66, 0.40)), "sand_wet": surface("stucco", 0.35, 0.9, (0.70, 0.50, 0.29)),
     "terracotta": dict(color=(0.52, 0.24, 0.13), rough=0.8),
     "stone": surface("concrete", 0.8, 0.8, (0.75, 0.72, 0.68)), "stone_warm": surface("concrete", 0.7, 0.85, (0.78, 0.66, 0.52)), "stone_dark": surface("concrete", 0.9, 0.85, (0.50, 0.49, 0.47)),
-    "mulch": surface("mulch", 0.9, 1.0),
+    "mulch": surface("mulch", 0.9, 1.0), "hay": dict(color=(0.36, 0.26, 0.10), rough=1.0), "hay_stalk": dict(color=(0.66, 0.52, 0.24), rough=0.8), "twine": dict(color=(0.62, 0.22, 0.10), rough=0.7),
+    "sofa_green": surface("stucco", 0.22, 0.95, (0.16, 0.24, 0.13)), "sofa_mustard": surface("stucco", 0.22, 0.95, (0.60, 0.36, 0.07)), "sofa_red": surface("stucco", 0.22, 0.9, (0.40, 0.05, 0.04)),
+    "rug_red": surface("stucco", 0.15, 1.0, (0.34, 0.05, 0.05)), "mattress": surface("stucco", 0.3, 0.95, (0.78, 0.76, 0.70)),
+    "pool_skin": dict(color=(0.035, 0.09, 0.36), rough=0.32), "pool_ring": dict(color=(0.05, 0.16, 0.55), rough=0.25),
     "wood": surface("wood", 1.4, 0.65), "wood_grey": surface("wood_grey", 1.6, 0.85), "wood_dark": surface("wood", 1.4, 0.7, (0.5, 0.42, 0.38)),
     "cardboard": surface("stucco", 1.0, 0.9, (0.55, 0.38, 0.22)), "cardboard_inside": surface("stucco", 1.0, 0.95, (0.44, 0.31, 0.19)), "tape_brown": dict(color=(0.36, 0.20, 0.08), rough=0.25),
     "barrel_orange": surface("scuffed_orange", 1.0, 0.5), "barrel_white": surface("scuffed_white", 1.0, 0.4), "sign_bin": dict(map="sign_bin", rough=0.5), "sign_box": dict(map="sign_box", rough=0.9),
@@ -654,7 +661,7 @@ MATERIALS = {
     "drip": decal("drip", rough=0.7), "grit": surface("stucco", 0.18, 1.0, (0.47, 0.40, 0.31)), "crack": surface("soil", 0.5, 1.0, (0.42, 0.44, 0.48)), "pothole": surface("gravel", 0.7, 1.0, (0.62, 0.62, 0.64)), "concrete_old": surface("concrete", 2.5, 0.9, (0.80, 0.78, 0.74)),
     "sidewalk_old": surface("sidewalk", 1.5, 0.9, (0.82, 0.80, 0.76)), "sidewalk_pale": surface("sidewalk", 1.5, 0.85, (1.10, 1.09, 1.07)),
     "board_chevron": dict(map="board_chevron", rough=0.6), "barricade": dict(map="barricade", rough=0.45), "tape": dict(map="tape", rough=0.5, two_sided=True),
-    "sign_detour": dict(map="sign_detour", rough=0.5), "sign_closed": dict(map="sign_closed", rough=0.5), "sign_jump": dict(map="sign_jump", rough=0.7),
+    "sign_detour": dict(map="sign_detour", rough=0.5), "sign_closed": dict(map="sign_closed", rough=0.5),
     "curtain_lit": dict(color=(0.27, 0.24, 0.17), rough=0.04, glow=2.2, glow_color=(0.99, 0.41, 0.063)), "curtain_lit_fold": dict(color=(0.10, 0.09, 0.07), rough=0.04, glow=2.2, glow_color=(0.54, 0.18, 0.030)),
     "blind_lit": dict(color=(0.46, 0.43, 0.35), rough=0.04, glow=2.2, glow_color=(1.0, 0.70, 0.115)), "blind_lit_gap": dict(color=(0.15, 0.14, 0.12), rough=0.04, glow=2.2, glow_color=(0.74, 0.29, 0.049)),
     "room_lit": dict(color=(0.007, 0.006, 0.005), rough=0.04, glow=2.2, glow_color=(0.175, 0.058, 0.011)), "room_lit_low": dict(color=(0.003, 0.003, 0.002), rough=0.04, glow=2.2, glow_color=(0.031, 0.012, 0.003)),
@@ -682,6 +689,8 @@ MATERIALS = {
 }
 for shingle, tint in {"grey": (0.62, 0.64, 0.68), "brown": (0.72, 0.52, 0.38), "slate": (0.36, 0.38, 0.43), "tan": (0.95, 0.80, 0.62)}.items():
     MATERIALS["roof_" + shingle] = surface("shingles", 2.0, 0.92, tint)
+for name in HAZY:
+    MATERIALS[name]["haze"] = GROUND_HAZE
 for name in [*chalk.DRAWINGS, *chalk.LINES]:
     MATERIALS[name] = decal(name, rough=0.95)
 for paint, color in {
@@ -707,3 +716,4 @@ MATERIALS.update({
     "underbody": dict(color=(0.018, 0.017, 0.016), rough=0.9), "headliner": dict(color=(0.48, 0.45, 0.39), rough=0.9), "carpet": dict(color=(0.06, 0.055, 0.05), rough=1.0),
     "dash": dict(color=(0.05, 0.045, 0.04), rough=0.55), "seat_tan": dict(color=(0.42, 0.27, 0.15), rough=0.5), "seat_blue": dict(color=(0.08, 0.15, 0.26), rough=0.5),
     "trim": dict(color=(0.42, 0.42, 0.43), metal=1.0, rough=0.35), "suitcase": dict(color=(0.30, 0.13, 0.06), rough=0.45)})
+MATERIALS.update(scans.materials())

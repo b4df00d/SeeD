@@ -3,6 +3,7 @@ import math
 import numpy as np
 import plants
 from gltf import Mesh, UP, cross, unit, vec
+from layout import HOP, KICK, LEAP
 
 
 def ring(radius, y=0.0, count=24, phase=0.0):
@@ -1052,30 +1053,28 @@ def slide(name):
     return m
 
 
-def trampoline(name, radius=1.55):
-    m = Mesh(name)
-    m.lathe("plastic_black", [(radius - 0.22, 0.70), (0.01, 0.70)], 32)
-    m.lathe("plastic_black", [(0.01, 0.69), (radius - 0.22, 0.69)], 32)
-    m.lathe("plastic_blue", [(radius, 0.69), (radius, 0.73), (radius - 0.24, 0.73), (radius - 0.24, 0.69), (radius, 0.69)], 32)
-    m.tube("steel", ring(radius - 0.02, 0.67, 32), 0.024, 8, caps=False)
+def trampoline(name):
+    """Cars land on it, or go under it between its feet. Four legs, one of them behind the ramp."""
+    m, (radius, high) = Mesh(name), HOP
+    pad, bed = radius - 0.34, high - 0.02
+    m.lathe("plastic_black", [(pad + 0.02, bed), (0.01, bed)], 48)
+    m.lathe("plastic_black", [(0.01, bed - 0.01), (pad + 0.02, bed - 0.01)], 48)
+    m.lathe("plastic_blue", [(radius - 0.01, high - 0.05), (radius + 0.02, high - 0.035), (radius + 0.02, high + 0.01), (radius - 0.02, high + 0.03), (pad + 0.02, high + 0.03), (pad, high), (pad + 0.02, high - 0.03)], 64)
+    m.tube("steel", ring(radius - 0.05, high - 0.06, 48), 0.028, 10, caps=False)
     for k in range(4):
-        a, b = k * math.pi / 2, k * math.pi / 2 + 0.55
-        p, q = (vec(math.cos(t), 0, math.sin(t)) * (radius - 0.02) for t in (a, b))
-        m.tube("steel_worn", [p + UP * 0.66, p + UP * 0.03, q + UP * 0.03, q + UP * 0.66], 0.022, 10)
+        p, q = (vec(math.cos(t), 0, math.sin(t)) * (radius - 0.05) for t in (k * math.pi / 2 - HOP_LEG, k * math.pi / 2 + HOP_LEG))
+        m.tube("steel_worn", [p + UP * (high - 0.07), p + UP * 0.03, q + UP * 0.03, q + UP * (high - 0.07)], 0.025, 10)
         for leg in (p, q):
-            m.lathe_at("steel", leg + UP * 0.42, [(0.022, 0), (0.027, 0.004), (0.027, 0.10), (0.022, 0.104)], 12)
-    for k in range(64):                     # springs, and the ties of the pad
-        out = vec(math.cos(k * math.pi / 32), 0, math.sin(k * math.pi / 32))
-        m.tube("steel", [out * (radius - 0.23) + UP * 0.692, out * (radius - 0.03) + UP * 0.675], 0.0075, 5, caps=False)
+            m.lathe_at("steel", leg + UP * 0.26, [(0.025, 0), (0.032, 0.004), (0.032, 0.12), (0.025, 0.124)], 12)
+    for k in range(96):                     # springs, and the ties of the pad
+        out = vec(math.cos(k * math.pi / 48), 0, math.sin(k * math.pi / 48))
+        m.tube("steel", [out * pad + UP * (bed - 0.004), out * (radius - 0.06) + UP * (high - 0.055)], 0.009, 5, caps=False)
         if k % 8 == 4:
-            m.tube("plastic_blue", [out * (radius + 0.002) + UP * 0.70, out * (radius + 0.008) + UP * 0.60, out * (radius - 0.01) + UP * 0.56], 0.006, 5)
-    m.lathe("plastic_blue", [(radius + 0.004, 0.655), (radius + 0.010, 0.665), (radius + 0.006, 0.728), (radius - 0.01, 0.734)], 48)
-    for s in (-0.17, 0.17):                 # a ladder to climb on
-        m.tube("steel_worn", [(s, 0, radius + 0.30), (s, 0.70, radius + 0.03), (s, 0.71, radius - 0.03)], 0.014, 8)
-    for y in (0.16, 0.34, 0.52):
-        z = radius + 0.30 - 0.27 * y / 0.70
-        m.box("steel_worn", (-0.17, y, z - 0.03), (0.17, y + 0.012, z + 0.03))
+            m.tube("plastic_blue", [out * (radius + 0.022) + UP * high, out * (radius + 0.026) + UP * (high - 0.10), out * (radius - 0.02) + UP * (high - 0.15)], 0.006, 5)
     return m
+
+
+HOP_LEG = 0.45                              # half the angle between its two feet: a metre stays open beside the ramp
 
 
 def kiddie_pool(name, radius=0.95):
@@ -1218,6 +1217,24 @@ def watering_can(name):
     return m
 
 
+def flamingo(name):
+    """Inflated, as tall as a child: seen over the edge of any pool."""
+    m = Mesh(name)
+    m.lathe("plastic_pink", [(0.36 + 0.15 * math.sin(a), 0.15 - 0.15 * math.cos(a)) for a in np.linspace(0, 2 * math.pi, 17)], 32)
+    neck = [(0, 0.20, 0.42), (0, 0.42, 0.58), (0, 0.66, 0.56), (0, 0.86, 0.42), (0, 1.04, 0.40), (0, 1.14, 0.52)]
+    for (a, b), r in zip(zip(neck, neck[1:]), (0.115, 0.10, 0.09, 0.085, 0.085)):
+        m.tube("plastic_pink", [a, b], r, 14)
+        m.sphere("plastic_pink", b, r, 14)
+    m.sphere("plastic_pink", (0, 1.14, 0.55), (0.105, 0.10, 0.13), 16)
+    m.sphere("plastic_white", (0, 1.10, 0.68), (0.06, 0.055, 0.08), 12)
+    m.sphere("plastic_black", (0, 1.05, 0.75), (0.045, 0.06, 0.05), 12)
+    for s in (-1, 1):
+        m.sphere("plastic_black", (s * 0.095, 1.17, 0.58), 0.018, 8)
+        m.sphere("plastic_pink", (s * 0.42, 0.36, -0.12), (0.07, 0.15, 0.27), 14)
+    m.sphere("plastic_pink", (0, 0.40, -0.50), (0.13, 0.17, 0.10), 14)
+    return m
+
+
 def clothesline(name, span=5.0):
     m = Mesh(name)
     for z in (-span / 2, span / 2):
@@ -1266,6 +1283,44 @@ def rock(name, seed):
     bumps[0], bumps[-1] = bumps[0, 0], bumps[-1, 0]
     m.grid("stone", [[(math.sin(t) * math.cos(-a) * bumps[i, j], 0.35 - math.cos(t) * 0.6 * bumps[i, j], math.sin(t) * math.sin(-a) * bumps[i, j])
                       for j, a in enumerate(np.linspace(0, 2 * math.pi, 10, endpoint=False))] for i, t in enumerate(np.linspace(0.001, math.pi - 0.001, 7))], closed=True)
+    return m
+
+
+BALE = (0.92, 0.36, 0.46)               # long, high, deep
+
+
+def straw_bale(name, seed):
+    m, rng = Mesh(name), np.random.default_rng(seed)
+    half = np.array(BALE) / 2
+    m.box("hay", (-half[0], 0, -half[2]), (half[0], BALE[1], half[2]))
+    for _ in range(1500):                   # stalks, flat on every side but the one below
+        k = rng.choice(3, p=(0.2, 0.4, 0.4))
+        side = 1 if k == 1 else rng.choice((-1, 1))
+        p = rng.uniform(-1, 1, 3) * (half - 0.004)
+        p[k] = side * (half[k] + rng.uniform(-0.002, 0.004))
+        way = rng.normal(size=3) * (1, 0.35, 0.6)
+        way[k] *= 0.12
+        way *= rng.uniform(0.02, 0.055) / np.linalg.norm(way)
+        a, b = (np.clip(p + s * way, (-9, -half[1] + 0.004, -9), 9) + (0, half[1], 0) for s in (-1, 1))
+        m.tube("hay_stalk", [a, b], rng.uniform(0.0012, 0.0024), 4)
+    for x in (-0.22, 0.22):                 # twine
+        y, z = BALE[1] + 0.003, half[2] + 0.003
+        m.tube("twine", [(x, 0, -z), (x, y, -z), (x, y, z), (x, 0, z)], 0.003, 5)
+    return m
+
+
+def boulder(name, seed):
+    """A block split by frost, a metre in radius: a dozen flat faces, their edges worn."""
+    m, rng = Mesh(name), np.random.default_rng(seed)
+    faces = rng.normal(size=(13, 3))
+    faces /= np.linalg.norm(faces, axis=1)[:, None]
+    away = rng.uniform(0.72, 1.0, len(faces))
+    t, a = np.meshgrid(np.linspace(0.001, math.pi - 0.001, 30), np.linspace(0, 2 * math.pi, 52, endpoint=False), indexing="ij")
+    way = np.stack([np.sin(t) * np.cos(-a), -np.cos(t), np.sin(t) * np.sin(-a)], 2)
+    near = (np.maximum(way @ faces.T / away, 0) ** 45).sum(2) ** (-1 / 45)       # a rounded minimum of the distances to the faces
+    near = np.minimum(near, 1.15) * (1 + 0.02 * np.sin(9 * way[..., 0] + seed) * np.sin(11 * way[..., 1]) + 0.012 * np.sin(23 * way[..., 2] + seed) * np.sin(19 * way[..., 0]))
+    near[0], near[-1] = near[0, 0], near[-1, 0]
+    m.grid("stone", way * near[..., None] * (1, 0.72, 1), closed=True)
     return m
 
 
@@ -1499,12 +1554,12 @@ def screw(m, x, z, run):
     m.face("screw", [(x + 0.0055 * math.sin(a), y + 0.0008 + slope * 0.0055 * math.cos(a), z + 0.0055 * math.cos(a)) for a in np.arange(6) * math.pi / 3])
 
 
-def sheet(m, run, width, grain=(1, 0, 0), tracks=(-0.26, 0.17)):
+def sheet(m, run, width, grain=(1, 0, 0), tracks=(-0.26, 0.17), top="plywood"):
     """Plywood bent over a run of (z, height): its layers on the edges, screwed down, marked by the tires."""
     w = width / 2
     rows = lambda x0, x1, up: [[(x0, y + up, z), (x1, y + up, z)] for z, y in run]
     for (za, ya), (zb, yb) in zip(run, run[1:]):
-        m.face("plywood", [(-w, ya, za), (-w, yb, zb), (w, yb, zb), (w, ya, za)], grain=grain)
+        m.face(top, [(-w, ya, za), (-w, yb, zb), (w, yb, zb), (w, ya, za)], grain=grain)
         m.face("wood_dark", [(w, max(ya - PLY, 0), za), (w, max(yb - PLY, 0), zb), (-w, max(yb - PLY, 0), zb), (-w, max(ya - PLY, 0), za)], grain=grain)
     for k in range(5):
         rib(m, "ply_dark" if k % 2 else "ply_light", -w, w, run, PLY * k / 5, PLY * (k + 1) / 5)
@@ -1555,8 +1610,8 @@ def toe_plate(m, run, width):
         m.cylinder("screw", (x, height(z) - 0.001, z), 0.006, 0.0015, 6)
 
 
-def wooden_ramp(m, run, width, paint="wood"):
-    sheet(m, run, width)
+def wooden_ramp(m, run, width, paint="wood", top="plywood"):
+    sheet(m, run, width, top=top)
     frame_under(m, paint, run, width)
     toe_plate(m, run, width)
 
@@ -1588,7 +1643,7 @@ def pallet_table(name):
     return m
 
 
-def loading_ramp(name, length=6.0, height=0.72, width=1.9):
+def loading_ramp(name, length=6.0, height=0.72, width=2.3):
     """A steel yard ramp on wheels, up towards +Z and off the end."""
     m = Mesh(name)
     slope, run = math.atan2(height, length), math.hypot(length, height)
@@ -1608,56 +1663,55 @@ def loading_ramp(name, length=6.0, height=0.72, width=1.9):
             for x in (-0.55, 0.0, 0.55):
                 m.face("rubber_marks", [(x + s * 0.09 - 0.03, 0.0135, 0), (x + s * 0.09 - 0.03, 0.0135, run), (x + s * 0.09 + 0.03, 0.0135, run), (x + s * 0.09 + 0.03, 0.0135, 0)], uv=[(0, 0), (0, run), (1, run), (1, 0)])
     for s in (-1, 1):
-        a, b = sorted((s * 0.80, s * 0.72))
+        a, b = sorted((s * 1.00, s * 0.92))
         m.box("paint_chipped_orange", (a, 0.012, length / 2 - 0.30), (b, height - 0.08, length / 2 - 0.22))
         m.box("steel_worn", (a - 0.04, 0, length / 2 - 0.36), (b + 0.04, 0.012, length / 2 - 0.16))
-        wheel(m, s * 0.72, 0.17, 0.6, 0.17, 0.10, "steel_worn")
-    m.beam("iron", (-0.78, 0.17, 0.6), (0.78, 0.17, 0.6), 0.05)
-    m.beam("paint_chipped_orange", (-0.76, 0.10, length / 2 - 0.26), (0.76, height - 0.16, length / 2 - 0.26), 0.035)
+        wheel(m, s * 0.92, 0.17, 0.6, 0.17, 0.10, "steel_worn")
+    m.beam("iron", (-0.98, 0.17, 0.6), (0.98, 0.17, 0.6), 0.05)
+    m.beam("paint_chipped_orange", (-0.96, 0.10, length / 2 - 0.26), (0.96, height - 0.16, length / 2 - 0.26), 0.035)
     return m
 
 
 def kicker(name):
     m = Mesh(name)
-    wooden_ramp(m, curve(-0.65, 0.65, 0.004, 0.36, 0.8, 12), 1.2)
-    m.beam("steel_worn", (-0.6, 0.350, 0.655), (0.6, 0.350, 0.655), 0.028)
+    wooden_ramp(m, curve(-0.65, 0.65, 0.004, 0.24, 0.8, 12), 2.6)      # most of the lane: cars come out of the hairpin on its outside
+    m.beam("steel_worn", (-1.3, 0.230, 0.655), (1.3, 0.230, 0.655), 0.028)
     return m
 
 
-def kerb_ramp(name, side, back=0.03, height=0.165, run=1.1, half=0.9, lead=2.2, flare=0.6):
-    """From the gutter up over the kerb, towards +X. Its origin is on the road, x = 0.6 being the kerb. The cars come along it: a long flare leads up, from -Z for
-    side 1, from +Z for side -1. back: the run of the drop behind."""
-    m = Mesh(name)
-    with m.at(x=0.6):
-        foot, top = [vec(-run, -0.004, z) for z in (half, -half)], [vec(0, height, z) for z in (half, -half)]
-        low = [vec(0, -0.004, z) for z in (half + (flare if side > 0 else lead), -half - (lead if side > 0 else flare))]
-        behind = [vec(back, 0.115, z) for z in (half, -half)]
-        kerb = [vec(back, 0.115, z) for z in (half + 0.1, -half - 0.1)]
-        m.face("wood", [foot[0], top[0], top[1], foot[1]], grain=(1, 0, 0))
-        m.face("wood_dark", [foot[0], low[0], top[0]], grain=(1, 0, 0))
-        m.face("wood_dark", [foot[1], top[1], low[1]], grain=(1, 0, 0))
-        m.face("wood_dark", [top[0], behind[0], behind[1], top[1]], grain=(0, 0, 1))
-        m.face("wood_dark", [top[0], low[0], kerb[0], behind[0]], grain=(1, 0, 0))
-        m.face("wood_dark", [top[1], behind[1], kerb[1], low[1]], grain=(1, 0, 0))
-        if back < 0.1:
-            for z in (-0.5, 0.5):               # painted for the drivers
-                a, b, w, up = vec(-run + 0.02, 0.003, z), vec(-0.01, height, z), vec(0, 0, 0.05), vec(-0.0007, 0.003, 0)
-                m.face("plastic_red", [a + w + up, b + w + up, b - w + up, a - w + up], grain=(1, 0, 0))
-    return m
-
-
-SAND = (1.45, 1.60)                         # half the sandbox, across and along
+SAND = (2.10, 1.60)                         # half the sandbox, across and along
 
 
 def sand_height(x, z):
-    """The sand as it was left: heaped towards the corners, dug in the middle."""
-    return 0.085 + 0.022 * math.sin(2.1 * x + 0.6) * math.cos(1.7 * z - 0.4) + 0.011 * (x * x + z * z)
+    """The sand as it was left: heaped against both ends up to the frame, dug in the middle."""
+    heap = min(max((abs(z) - 0.75) / (SAND[1] - 0.85), 0.0), 1.0)
+    left = 0.085 + 0.022 * math.sin(2.1 * x + 0.6) * math.cos(1.7 * z - 0.4) + 0.011 * (x * x + z * z)
+    return left + (0.163 - left) * heap * heap * (3 - 2 * heap)
+
+
+def wheel_marks(x, z, tracks):
+    """How deep wheels dug in the sand, and what they pushed up on both sides, here more and there less. tracks: (x at the lip, slope, wave, phase)."""
+    y = 0.0
+    for at, slope, wave, phase in tracks:
+        d = abs(x - at - slope * z - wave * math.sin(2.6 * z + phase))
+        if d < 0.13:
+            deep = 0.65 + 0.35 * math.sin(3.7 * z + 5 * phase) * math.sin(1.9 * z + phase)
+            tread = 0.70 + 0.30 * math.sin(z * 150 + 60 * d)
+            crumbs = 0.6 + 0.4 * math.sin(37 * z + 11 * phase) * math.sin(23 * z)
+            y += deep * (0.008 * crumbs * math.exp(-((d - 0.058) / 0.018) ** 2) - 0.028 * tread * math.exp(-(d / 0.036) ** 4))
+    return y
+
+
+both_wheels = lambda cars: [(o + side, *way) for o, *way in cars for side in (-0.125, 0.125)]
+TAKEOFFS = both_wheels([(-0.42, 0.16, 0.05, 0.4), (0.02, -0.10, 0.07, 2.0), (0.50, 0.09, 0.05, 4.1)])
+LANDINGS = both_wheels([(-0.50, 0.16, 0.06, 1.0), (0.12, -0.10, 0.07, 3.0), (0.62, 0.05, 0.04, 0.2)])
 
 
 def sandbox(name):
     m, (w, d) = Mesh(name), SAND
     ripple = lambda x, z: 0.0075 * (1 - abs(math.sin(24 * (z + 0.05 * math.sin(3.1 * x) + 0.03 * math.sin(7.3 * x + 2 * z))))) ** 0.8 * (0.6 + 0.4 * math.sin(2.3 * x - 1.1 * z))
-    m.grid("sand", [[(x, sand_height(x, z) + ripple(x, z), z) for x in np.linspace(-w, w, 73)] for z in np.linspace(d, -d, 161)])
+    marks = lambda x, z: 0.8 * wheel_marks(x, z, LANDINGS) * min(max((z + 0.55) / 0.5, 0.0), 1.0)        # where they come down
+    m.grid("sand", [[(x, sand_height(x, z) + ripple(x, z) + marks(x, z), z) for x in np.linspace(-w, w, 181)] for z in np.linspace(d, -d, 161)])
     for k, s in enumerate((-1, 1)):
         m.box("wood", (s * w, -0.12, -d - 0.05), (s * (w + 0.05), 0.165, d + 0.05))
         m.box("wood", (-w, -0.12, s * d), (w, 0.165, s * (d + 0.05)))
@@ -1672,11 +1726,31 @@ def sandbox(name):
     return m
 
 
-def sandbox_takeoff(name, width=1.5):
+HEAP = 0.30                                 # high
+
+
+def sandbox_takeoff(name, half=0.9):
+    """Sand shovelled out of the box and patted into a ramp, dug up by the wheels since: who jumps it knows what comes. Its lip is at the origin."""
+    m, bend = Mesh(name), lambda t: HEAP * min(max(t, 0.0), 1.0) ** 1.4
+
+    def y(x, z):
+        spill = 0.06 * math.sin(5.1 * z + 1.0) + 0.05 * math.sin(9.7 * z)
+        flank = min(max((half + 0.42 + spill * math.copysign(1, x) - abs(x)) / 0.42, 0.0), 1.0)
+        foot = 1.55 + 0.05 * math.sin(6 * x)
+        along = bend((z + foot) / 1.55) if z < 0 else HEAP - 0.20 * min(z / 0.35, 1.0)
+        thrown = 0.022 * math.exp(-(x / 0.75) ** 2) * min(max((z + foot + 0.42 + 0.10 * math.sin(7 * x) + 0.05 * math.sin(17 * x)) / 0.30, 0.0), 1.0) * min(max(-z / 0.6, 0.0), 1.0)      # back onto the lane, by the wheels
+        lumps = 0.007 * math.sin(11 * x + 2 * math.sin(5 * z)) * math.sin(9 * z + 1.5 * math.sin(4 * x)) + 0.004 * math.sin(23 * x + 3 * math.sin(4 * z)) * math.sin(19 * z) + 0.003 * math.sin(61 * x + 5 * math.sin(9 * z)) * math.sin(53 * z + 2 * math.sin(13 * x))
+        marks = wheel_marks(x, z, TAKEOFFS) * min(max((z + foot + 0.45) / 0.35, 0.0), 1.0)
+        return max(along, thrown) * flank * flank * (3 - 2 * flank) - 0.012 + (lumps + marks) * flank
+    m.grid("sand", [[(x, y(x, z), z) for x in np.linspace(-half - 0.5, half + 0.5, 155)] for z in np.linspace(0.38, -2.10, 170)])
+    return m
+
+
+def lawn_ramp(name):
+    """Plywood on a frame, narrower than what it is for."""
     m = Mesh(name)
-    wooden_ramp(m, curve(-0.75, 0.75, 0.004, 0.36, 0.4, 12), width, "paint_chipped_red")
-    for x in (-0.45, 0.0, 0.45):
-        m.box("plastic_yellow", (x - 0.05, 0.352, 0.70), (x + 0.05, 0.366, 0.75))
+    half = (LEAP[1] - LEAP[0]) / 2
+    wooden_ramp(m, curve(-half, half, 0.004, LEAP[2], steps=4), 2.8)
     return m
 
 
@@ -1768,72 +1842,11 @@ def toy_truck(name, color):
     return m
 
 
-def grass_ramp(name):
-    """Low club ramp: a blue mat over a wedge up, a flat, a wedge down."""
-    m = Mesh(name)
-    run = np.array([(-1.1, 0.004), (-0.25, 0.15), (0.25, 0.15), (1.1, 0.004)])
-    rib(m, "rubber", -0.85, 0.85, run, 0.0, 1.0)
-    for (za, ya), (zb, yb) in zip(run, run[1:]):
-        m.face("mat_blue", [(-0.85, ya, za), (-0.85, yb, zb), (0.85, yb, zb), (0.85, ya, za)], grain=(1, 0, 0))
-    lines = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(run, axis=0).T))])
-    for x in (-0.36, -0.19, 0.10, 0.27):
-        m.grid("rubber_marks", [[(x + 0.03, y + 0.0015, z), (x - 0.03, y + 0.0015, z)] for z, y in run], uv=[[(0, s + x), (1, s + x)] for s in lines])
-    for x in (-0.835, 0.835):
-        rib(m, "tape_grey", x - 0.022, x + 0.022, run + (0, 0.0012), 0.0, 0.0012)
-        for (za, ya), (zb, yb) in zip(run, run[1:]):
-            m.face("tape_grey", [(x - 0.022, ya + 0.0015, za), (x - 0.022, yb + 0.0015, zb), (x + 0.022, yb + 0.0015, zb), (x + 0.022, ya + 0.0015, za)], grain=(0, 0, 1))
-    return m
-
-
 def pool_takeoff(name, width=2.2):
-    m = Mesh(name)
-    wooden_ramp(m, curve(-0.9, 0.9, 0.004, 0.36, 0.5, 12), width, "paint_chipped_blue")
-    m.beam("steel_worn", (-width / 2, 0.350, 0.905), (width / 2, 0.350, 0.905), 0.028)
-    return m
-
-
-def pool_landing(name, width=2.4):
-    """Down towards +Z."""
-    m = Mesh(name)
-    wooden_ramp(m, curve(-1.1, 1.1, 0.27, 0.004, steps=4), width, "paint_chipped_blue")
-    return m
-
-
-def pool_deck(name, size, top, under):
-    """Boards across, skirts and posts down to the ground. top, under: heights at (x, z)."""
-    m = Mesh(name)
-    start, _, end, half = size
-    down = vec(0, 0.035, 0)
-    for z in np.arange(start, end - 0.1, 0.15):
-        a, b = z + 0.005, min(z + 0.143, end)
-        p = [vec(x, float(top(x, k)), k) for x, k in ((-half, b), (half, b), (half, a), (-half, a))]
-        m.face("wood_grey", p, grain=vec(1, 0, 0))
-        m.face("wood_grey", [p[0] - down, p[1] - down, p[1], p[0]], grain=vec(1, 0, 0))
-        m.face("wood_grey", [p[2] - down, p[3] - down, p[3], p[2]], grain=vec(1, 0, 0))
-        for s in (-1, 1):
-            foot, head = under(s * half, z + 0.07) - 0.1, float(top(s * half, z + 0.07)) - 0.03
-            if head - foot > 0.14:
-                m.box("wood", (s * half - 0.012, foot, z + 0.006), (s * half + 0.012, head, z + 0.142))
-    for s in (-1, 1):
-        x = s * (half + 0.045)
-        stops = np.linspace(start, end, 10)
-        rail = [vec(x, float(top(s * half, z)) + 0.05, z) for z in stops]
-        for a, b in zip(rail, rail[1:]):
-            m.beam("paint_white", a, b, 0.06, 0.11)
-        for p in rail[:-1]:
-            m.box("wood", (p[0] - 0.045 + s * 0.05, under(p[0], p[2]) - 0.15, p[2] - 0.045), (p[0] + 0.045 + s * 0.05, p[1] + 0.10, p[2] + 0.045))
-    return m
-
-
-def jump_banner(name, span, material="sign_jump"):
-    """Two poles and a banner over the lane, read by who comes along +Z."""
-    m = Mesh(name)
-    for s in (-1, 1):
-        m.tube("paint_white", [(s * span / 2, -0.2, 0), (s * span / 2, 2.35, 0)], 0.035, 10)
-        m.sphere("plastic_yellow", (s * span / 2, 2.38, 0), 0.06, 10)
-    for turn in (0, math.pi):
-        with m.at(yaw=turn):
-            flat_sign(m, material, -span / 2 + 0.06, span / 2 - 0.06, 1.62, 2.22, 0.006, "fabric_blue")
+    m, (start, end, height) = Mesh(name), KICK
+    half = (end - start) / 2
+    wooden_ramp(m, curve(-half, half, 0.004, height, 0.4, 14), width, "paint_chipped_red", "paint_chipped_red")
+    m.beam("steel_worn", (-width / 2, height - 0.010, half + 0.005), (width / 2, height - 0.010, half + 0.005), 0.028)
     return m
 
 

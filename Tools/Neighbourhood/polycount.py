@@ -22,7 +22,7 @@ def main(reach):
     known = list(meshes(scene))
     placed = [(n["mesh"], *n.get("translation", (0, 0, 0))) for n in scene["nodes"] if "mesh" in n]
     index = np.array([p[0] for p in placed])
-    where = np.array([(p[1], -p[3]) for p in placed])       # the file's Z is the layout's, mirrored
+    where = np.array([(p[1], p[3]) for p in placed])
     triangles = np.array([m[1] for m in known])
     family = np.array([re.sub(r"(_\d+)+$", "", m[0]) for m in known])
 

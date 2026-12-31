@@ -7,7 +7,7 @@ from layout import DETOUR_HALF, TRAIL_HALF, WALK, detour, dug, trail, garden, he
 from world import frame, off_the_street
 
 STEP = 0.25
-LIMITS = {"driveway": (0.14, 0.10, 0.12), "front path": (0.14, 0.10, 0.12), "sidewalk": (0.16, 0.06, 0.10), "garden lane": (0.14, 0.07, 0.10), "pool lane": (0.14, 0.07, 0.10), "trail": (0.18, 0.10, 0.14)}      # along, across, change in half a metre
+LIMITS = {"driveway": (0.14, 0.10, 0.12), "front path": (0.14, 0.10, 0.12), "sidewalk": (0.16, 0.06, 0.10), "garden lane": (0.14, 0.07, 0.10), "drive": (0.14, 0.07, 0.10), "trail": (0.18, 0.10, 0.14)}      # along, across, change in half a metre
 
 
 def report(kind, name, P, half):
@@ -38,7 +38,7 @@ def main():
             report(kind, "at %.0f m" % s, strip(at, half, v0, v1 - 0.05), half)
     for side in (-1, 1):
         report("sidewalk", "left" if side > 0 else "right", strip(lambda s, o: street.at(s, side * (5.8 + o))[0], 0.6, 2, street.length - 2), 0.6)
-    for kind, path, half in (("garden lane", garden, 1.6), ("pool lane", detour, DETOUR_HALF - 0.1), ("trail", trail, TRAIL_HALF - 0.1)):
+    for kind, path, half in (("garden lane", garden, 1.6), ("drive", detour, DETOUR_HALF - 0.1), ("trail", trail, TRAIL_HALF - 0.1)):
         report(kind, "", strip(lambda s, o: path.at(s, o)[0], half, *off_the_street(path, 0.0, 0.2)), half)
 
 

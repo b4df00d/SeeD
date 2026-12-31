@@ -3,7 +3,7 @@ import math
 import numpy as np
 import colliders, props
 from gltf import Mesh, Scene, UP, unit, vec
-from layout import CURB, EDGE_X, EDGE_Z, FELT, GUTTER, VERGE, WALK, dug, height, off_the_lanes, rough, street, surface
+from layout import LAWNS, garden, CURB, EDGE_X, EDGE_Z, FELT, GUTTER, VERGE, WALK, dug, height, off_the_lanes, outside, rough, street, surface
 from materials import MATERIALS
 
 
@@ -47,14 +47,16 @@ stand_ins = colliders.jumps(props)                      # prop -> its collider
 eased = Mesh("collider_edges")                          # driveways, lanes and the sidewalks' far edge, eased into the lawn
 rng = np.random.default_rng(7)
 kerbside = []                               # (s, side) of what stands on the verge
+paved = []                                  # (x, z, yaw, x0, x1, z0, z1) of the driveways and the deck: a lane stops at their edge
 lowered = []                                # (x, z, half width) of the lowered kerbs, at the gutter
 meshes = {}
 
 
 def shared(function, name, *args):
-    """One mesh per name, however many times it is placed."""
+    """One mesh per name, however many times it is placed, in this scene and in the others."""
     if name not in meshes:
         meshes[name] = function(name, *args)
+        meshes[name].prop = True
     return meshes[name]
 
 
@@ -137,47 +139,72 @@ def lawn_height(x, z, up=0.0):
     return np.where(distance > WALK - 0.35, height(x, z, distance) + up, surface(x, z) - 0.10)
 
 
+def to_the_sidewalk(x, z, yaw, u, z0, z1):
+    """Where the lines u of a slab from z0 to z1 reach the sidewalk, or its end."""
+    right, ahead = frame(yaw)
+    v = np.linspace(z0, z1, 400)[:, None]
+    there = street.nearest(x + u * right[0] + v * ahead[0], z + u * right[1] + v * ahead[1])[0] < WALK + 0.004
+    return np.where(there.any(0), v[there.argmax(0), 0], z1)
+
+
 def slab(m, material, x, z, yaw, x0, x1, z0, z1, lift=0.02):
     """A driveway or path following the ground, in the frame of a house."""
     right, ahead = frame(yaw)
 
-    def points(us, vs, up):
-        u, v = np.meshgrid(us, vs)
+    def points(u, share, up, out=0.0):
+        """share: 0 at z0, 1 at its other end, wherever that is on the line u; out: metres further."""
+        u = np.asarray(u, float)
+        v = z0 + (to_the_sidewalk(x, z, yaw, u, z0, z1) - z0) * np.asarray(share, float)[:, None] + np.reshape(out, (-1, 1))
+        u = np.broadcast_to(u, v.shape)
         px, pz = x + u * right[0] + v * ahead[0], z + u * right[1] + v * ahead[1]
         return np.stack([px, lawn_height(px, pz, up), pz], 2)
-    us, vs = np.linspace(x0, x1, max(5, int((x1 - x0) / 0.25))), np.linspace(z1, z0, max(2, int(abs(z1 - z0) / 0.25)))
-    m.grid(material, points(us, vs, lift))
+    us, share = np.linspace(x0, x1, max(5, int((x1 - x0) / 0.25))), np.linspace(1, 0, max(2, int(abs(z1 - z0) / 0.25)))
+    m.grid(material, points(us, share, lift))
     for u, order in ((x0, 1), (x1, -1)):    # its edges
-        m.grid(material, np.stack([points([u], vs, up)[:, 0] for up in (lift, -0.05)])[::order])
+        m.grid(material, np.stack([points([u], share, up)[:, 0] for up in (lift, -0.05)])[::order])
     ease = 0.35                             # the collider goes down into the lawn on all sides
-    us, vs = [x0 - ease, *us, x1 + ease], [z1 + ease, *vs, z0 - ease]
-    up = np.full((len(vs), len(us)), -0.012)
+    up = np.full((len(share) + 2, len(us) + 2), -0.012)
     up[1:-1, 1:-1] = lift
-    eased.grid("asphalt", points(us, vs, up))
+    eased.grid("asphalt", points([x0 - ease, *us, x1 + ease], [1, *share, 0], up, [ease, *np.zeros(len(share)), -ease]))
+
+
+def bare(path, offset, margin=0.0):
+    """Where a line beside a path is on open ground, past the sidewalk and off what is paved: [(from, to)] in metres along it."""
+    S = np.arange(0, path.length, 0.05)
+    x, z = np.array([path.at(s, offset)[0] for s in S]).T
+    out = (street.nearest(x, z)[0] > WALK + margin) & np.all([outside(way, x, z) > margin for way in paved], axis=0)
+    cuts = np.flatnonzero(np.diff(np.concatenate([[0], out, [0]])))
+    return [(S[a], S[b - 1]) for a, b in zip(cuts[::2], cuts[1::2]) if S[b - 1] - S[a] > 1.5]
+
+
+def gravel(path, offset, margin=0.0):
+    """The part of it that is gravel: the garden's lane crosses the lawn."""
+    cuts = [0, *np.ravel(LAWNS if path is garden else []), path.length]
+    return [(max(a, start), min(b, end)) for start, end in bare(path, offset, margin) for a, b in zip(cuts[::2], cuts[1::2]) if min(b, end) > max(a, start) + 1.5]
 
 
 def off_the_street(path, offset, margin=0.0):
-    """From and to where a line beside a path is past the sidewalk."""
-    S = np.arange(0, path.length, 0.05)
-    away = street.nearest(*np.array([path.at(s, offset)[0] for s in S]).T)[0]
-    out = S[away > WALK + margin]
-    return out[0], out[-1]
+    """From and to where a line beside a path is on open ground."""
+    stretches = bare(path, offset, margin)
+    return stretches[0][0], stretches[-1][1]
 
 
 def lane(name, material, path, half, lift):
-    """What the cars drive on off the street, from sidewalk to sidewalk. In short pieces, which keep their
+    """What the cars drive on off the street, on the open ground. In short pieces, which keep their
     shape when the engine simplifies them. half: its half width at s metres."""
-    def points(parts, step, reach, sunk, bumps):
+    def points(stretch, parts, step, reach, sunk, bumps):
         edge = (np.abs(parts) < 1)[:, None]
-        S = np.array([np.linspace(*off_the_street(path, o * reach), int(path.length / step)) for o in parts * half(0)])
+        ends = np.array([gravel(path, o * reach)[stretch] for o in parts * half(0)])
+        S = np.linspace(ends[:, 0], ends[:, 1], int(np.ptp(ends[len(ends) // 2]) / step), axis=1)
         across = parts[:, None] * half(S)
         P = np.array([[path.at(s, o * reach)[0] for s, o in zip(*rows)] for rows in zip(S, across)])
         ends = np.clip(np.minimum(S - S[:, :1], S[:, -1:] - S) / 0.4, 0, 1)
         return np.stack([P[..., 0], height(P[..., 0], P[..., 1]) + sunk + (lift - sunk + bumps(P[..., 0], P[..., 1])) * edge * ends, P[..., 1]], 2), np.stack([S, -across], 2)
-    P, uv = points(np.array([-1, -0.93, -0.55, -0.2, 0.2, 0.55, 0.93, 1]), 0.3, 1.0, -0.004, lambda x, z: 0)
-    cuts = np.linspace(0, P.shape[1] - 1, round(path.length / 6) + 1).astype(int)
-    for k, (a, b) in enumerate(zip(cuts, cuts[1:])):
-        m = Mesh("%s_%d" % (name, k))
-        m.grid(material, P[:, a:b + 1], uv[:, a:b + 1])
-        scene.add("Detail", m)
-    eased.grid("asphalt", points(np.array([-1, *np.linspace(-0.93, 0.93, 27), 1]), 0.11, 1.12, -0.012, lambda x, z: rough(x, z) - FELT / 2)[0])
+    for stretch in range(len(gravel(path, 0.0))):
+        P, uv = points(stretch, np.array([-1, -0.93, -0.55, -0.2, 0.2, 0.55, 0.93, 1]), 0.3, 1.0, -0.004, lambda x, z: 0)
+        cuts = np.linspace(0, P.shape[1] - 1, round(P.shape[1] * 0.3 / 6) + 1).astype(int)
+        for k, (a, b) in enumerate(zip(cuts, cuts[1:])):
+            m = Mesh("%s_%d_%d" % (name, stretch, k))
+            m.grid(material, P[:, a:b + 1], uv[:, a:b + 1])
+            scene.add("Detail", m)
+        eased.grid("asphalt", points(stretch, np.array([-1, *np.linspace(-0.93, 0.93, 27), 1]), 0.11, 1.12, -0.012, lambda x, z: rough(x, z) - FELT / 2)[0])

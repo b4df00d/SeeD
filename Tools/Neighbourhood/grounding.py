@@ -5,7 +5,7 @@ import re, sys
 import numpy as np
 import bumps
 
-GROUND = re.compile(r"(street|asphalt|lawn|garden_lane|pool_lane|driveways|patio|pool_deck|fields|terrace|porch|walk)")
+GROUND = re.compile(r"(street|asphalt|lawn|garden_lane|horseshoe_drive|driveways|patio|pool_deck|fields|terrace|porch|walk)")
 SKIP = re.compile(r"(litter|leaf|leaves|grass|verge|road_|lines_|wires|string|hill|collider|light|flag|picket|fence|sandbox|sand_|toy_|ball_pool|Sun|water)")
 
 

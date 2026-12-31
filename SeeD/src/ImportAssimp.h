@@ -52,7 +52,9 @@ namespace ImportAssimp
         {
             const aiMesh* m = scene->mMeshes[i];
             ImportedScene::Mesh mesh;
-            mesh.name = std::format("{}{}", m->mName.C_Str(), i);
+            mesh.name = m->mName.C_Str();
+            if (!ImportedScene::Mesh::IsShared(m->mName.C_Str()))
+                mesh.name = std::format("{}{}", m->mName.C_Str(), i);
             mesh.material = m->mMaterialIndex;
 
             auto& vertices = mesh.geometry.vertices;
@@ -290,15 +292,24 @@ namespace ImportAssimp
             out.materials.push_back(material);
         }
 
-        // Materials left out of ray tracing: names in an extra of the root node, assimp drops a glTF material's own extras
-        aiString noRayTracing;
-        if (scene->mRootNode->mMetaData == nullptr || !scene->mRootNode->mMetaData->Get("seed_no_ray_tracing", noRayTracing))
-            return;
-        std::istringstream names(noRayTracing.C_Str());
-        for (std::string name; names >> name;)
+        // What glTF has no word for is in extras of the root node, by material name: assimp drops a material's own extras
+        auto extra = [scene](const char* key)
+        {
+            aiString text;
+            if (scene->mRootNode->mMetaData != nullptr)
+                scene->mRootNode->mMetaData->Get(key, text);
+            return std::istringstream(text.C_Str());
+        };
+        std::string name;
+        for (std::istringstream names = extra("seed_no_ray_tracing"); names >> name;)
             for (ImportedScene::Material& material : out.materials)
                 if (material.name == name.c_str())
                     material.values.noRayTracing = true;
+        uint layer = 0;                     // "name layer name layer...": see Components::HazeLayer
+        for (std::istringstream names = extra("seed_haze_layers"); names >> name >> layer;)
+            for (ImportedScene::Material& material : out.materials)
+                if (material.name == name.c_str())
+                    material.values.hazeLayer = layer;
     }
 
     inline void ReadLights(const aiScene* scene, const std::unordered_map<const aiNode*, uint>& nodeIndex, ImportedScene& out)

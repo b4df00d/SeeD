@@ -41,6 +41,7 @@ assetLibrary.txt
 # RC neighbourhood: build.py regenerates the scene, run.ps1 the captures.
 /Tools/Neighbourhood/Source/
 /Tools/Neighbourhood/Cache/
+/Tools/Neighbourhood/Scans/
 /Tools/Neighbourhood/calibration.log
 /Tools/Neighbourhood/gpuTimings.csv
 /Tools/Neighbourhood/imgui.ini

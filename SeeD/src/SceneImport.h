@@ -21,9 +21,11 @@ struct ImportedScene
 
     struct Mesh
     {
-        String name;                  // unique in the file: names the cached .mesh
+        String name;                  // unique in the file: names the cached .mesh. "shared:..." is one mesh for every file that has it
         MeshLoader::MeshOriginal geometry;  // triangles; the builder computes the bounding sphere
         uint material = 0;
+
+        static bool IsShared(std::string_view name) { return name.starts_with("shared:"); }
     };
 
     struct Material
@@ -85,7 +87,8 @@ private:
         std::filesystem::path file((std::string)path);
         String fileName = catalog.ImportName(file);
         for (ImportedScene::Mesh& mesh : scene.meshes)
-            mesh.name = std::format("{}|{}", fileName.c_str(), mesh.name.c_str());
+            if (!ImportedScene::Mesh::IsShared(mesh.name.c_str()))
+                mesh.name = std::format("{}|{}", fileName.c_str(), mesh.name.c_str());
         for (ImportedScene::Material& material : scene.materials)
             for (String& texture : material.textures)
             {

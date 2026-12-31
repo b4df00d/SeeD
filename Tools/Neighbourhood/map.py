@@ -1,8 +1,8 @@
 # The plan of the lap as a picture: metres along the street, slopes, jumps.   python map.py out.png
 import sys
 import numpy as np
-from layout import (CURB, GATES, KERB_RAMPS, POOL, ROAD, START, STREET_JUMPS, GARDEN_JUMPS, WALK, garden, garden_half, height, hill, line_offset, pads, racing_line, report,
-                    street)
+from layout import COURSE, CURB, GATES, LANES, ROAD, SALE, START, STREET_JUMPS, GARDEN_JUMPS, WALK, WORKS, course_checkpoints, garden, height, hill, line_offset, on_the_lawn, pads, report, street
+import yards
 from materials import LETTERS, write_png
 
 SCALE, COARSE = 9, 3                        # pixels per metre, pixels per sample of the ground
@@ -20,7 +20,12 @@ def draw(path):
     image = np.array([0.35, 0.5, 0.25]) * (0.75 + 2.0 * (dx - dz))[..., None] * np.where((hill(x, z) * 2) % 1 < 0.05, 0.8, 1)[..., None]
     for limit, color in ((WALK, 0.75), (CURB, 0.6), (ROAD, 0.25)):
         image[d < limit] = color
-    image[(garden.nearest(x, z)[0] < garden_half(garden.nearest(x, z)[1])) & (d > ROAD)] = (0.6, 0.45, 0.3)
+    for way, half in LANES:
+        off, along = way.nearest(x, z)
+        way_there = (off < half(along)) & (d > ROAD)
+        grass = way_there & on_the_lawn(along) & (way is garden)
+        image[way_there & ~grass] = (0.6, 0.45, 0.3)
+        image[grass] = 0.6 * image[grass] + 0.4 * np.array([0.75, 0.9, 0.45])
     for px, pz, yaw, x0, x1, z0, z1, _ in pads:
         u, v = (x - px) * np.cos(yaw) - (z - pz) * np.sin(yaw), (x - px) * np.sin(yaw) + (z - pz) * np.cos(yaw)
         image[(u > x0) & (u < x1) & (v > z0) & (v < z1)] *= (1.0, 0.8, 0.8)
@@ -40,25 +45,31 @@ def draw(path):
                     if bit == "1":
                         j, i = int((p[1] - Z0) * SCALE) + 2 * r, int((p[0] - X0) * SCALE) + 2 * (c + 6 * k)
                         image[j:j + 2, i:i + 2] = 1
-    for p in racing_line():
+    for p in COURSE[:, :2]:
         dot(p, 0.15, (1, 0.8, 0.1))
     for s in range(0, int(street.length), 10):
         dot(street.at(s)[0], 0.3, (1, 1, 1))
         label(street.at(s, -WALK - 2)[0], str(s))
     for s in range(0, int(garden.length), 10):
         label(garden.at(s, 3)[0], str(s))
-    for s, *_ in STREET_JUMPS + [(POOL, "")]:
+    for s, *_ in STREET_JUMPS:
         dot(street.at(s, line_offset(s))[0], 0.9, (0.9, 0.2, 0.9))
     for s, *_ in GARDEN_JUMPS:
         dot(garden.at(s)[0], 0.9, (0.9, 0.2, 0.9))
     for s in GATES:
         dot(street.at(s, -np.sign(line_offset(s)) * 1.7)[0], 0.8, (1, 0.5, 0))
-    for s, side in KERB_RAMPS:
-        dot(street.at(s, side * CURB)[0], 0.6, (0.4, 0.2, 0.9))
+    for s in (*SALE, *WORKS):               # where the road is closed
+        for o in (-2, 0, 2):
+            dot(street.at(s, o)[0], 0.5, (1, 0.2, 0.1))
+    for x, z, _ in yards.TREES:
+        dot((x, z), 0.6, (0.1, 0.8, 0.2))
+    for _, way, s, _ in course_checkpoints():
+        dot(way.at(s)[0], 0.3, (0.2, 0.9, 1))
     dot(street.at(START)[0], 0.9, (1, 0.1, 0.1))
     write_png(path, image)
 
 
 if __name__ == "__main__":
+    yards.plan()
     report()
     draw(sys.argv[1])

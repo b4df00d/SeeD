@@ -3,7 +3,7 @@ import functools, itertools, math
 import numpy as np
 import cracks, paving, plants, props
 from gltf import Mesh, UP, unit
-from layout import CURB, DETOUR, GARDEN_HALF, GATES, GUTTER, ROAD, START, STREET_JUMPS, TRAIL_HALF, VERGE, WALK, corners, trail, detour, garden, height, hill, line_offset, road_height, smooth, street, surface, swell, within_reach
+from layout import CURB, DETOUR_HALF, GARDEN_HALF, GATES, GUTTER, ROAD, START, STREET_JUMPS, TRAIL_HALF, VERGE, WALK, WORKS, corners, trail, detour, garden, height, hill, line_offset, on_a_jump, raced, road_height, smooth, street, surface, swell, within_reach
 from world import ground, lowered, on_path, rng, scene, shared, unseen
 
 
@@ -93,10 +93,12 @@ def the_rail():
 
 
 def lower_kerbs_of_lanes():
-    for path, half in ((garden, GARDEN_HALF + 0.25), (detour, 2.8), (trail, TRAIL_HALF + 0.9)):
-        near = street.nearest(*path.points.T)[0] < GUTTER
-        for i in np.nonzero(np.diff(near.astype(int)))[0]:
-            lowered.append((*path.points[i], half))
+    """Wider where a lane crosses at an angle."""
+    for path, half in ((garden, GARDEN_HALF + 0.25), (detour, DETOUR_HALF + 0.5), (trail, TRAIL_HALF + 0.9)):
+        off, along = street.nearest(*path.points.T)
+        for i in np.nonzero(np.diff((off < GUTTER).astype(int)))[0]:
+            across = abs(float(np.cross(path.tangents[i], street.at(along[i])[1])))
+            lowered.append((*path.points[i], half / max(across, 0.45)))
 
 
 def painted_corners(rail):
@@ -184,7 +186,7 @@ def open_road():
     rng, loose, m = np.random.default_rng(900), np.random.default_rng(901), Mesh("road_repairs")
     for s in np.arange(6, street.length, 14.0):
         patches.append((s, rng.uniform(-1.9, 1.9), rng.uniform(0.5, 1.4), rng.uniform(0.4, 0.8)))
-    patches.extend(((a + b) / 2, o, (b - a) / 2, 0.28) for a, b, o in ((86, 113, -0.8), (198, 219, 2.1), (240, 262, -1.6), (342, 374, 0.7)))      # the water main
+    patches.extend(((a + b) / 2, o, (b - a) / 2, 0.28) for a, b, o in ((86, 113, -0.8), (198, 219, 2.1), (240, 262, -1.6), (342, 384, 0.7)))      # the water main
     for s, o, long, wide in patches:
         patch(m, s, o, long, wide, rng)
 
@@ -232,7 +234,7 @@ def open_road():
         for s in np.arange(3, street.length - 3, 5.5):
             r = rng.uniform(0.05, 0.13)
             cracks.pit((s + rng.uniform(-2, 2), side * (ROAD - 0.5 * r)), (r * rng.uniform(1, 2.2), r), on_road, rng, "crack_dirt", 0.012, (-ROAD + 0.001, ROAD - 0.001))
-    ramps = [161.0] + [s + d for s, _, _ in STREET_JUMPS for d in (0, 5)]
+    ramps = [s + d for s, _, _ in STREET_JUMPS for d in (0, 5)]
     clear = lambda s, o, r: all(abs(s - at) > 5 for at in ramps) and all(abs(s - at) > long + r or abs(o - offset) > wide + r for at, offset, long, wide in patches)
     for k in range(17):
         size = rng.uniform(0.6, 1.2), rng.uniform(0.35, 0.6)
@@ -401,11 +403,16 @@ def paint_lines():
     for side in (-1, 1):
         for k, start in enumerate(np.arange(0.3, street.length - 0.3, 9.0)):
             S = np.arange(start, min(start + 9.2, street.length - 0.3), 0.3)
-            S = S[np.abs(line_offset(S) + side * TRACK_HALF) < ROAD - 0.1]      # it leaves the road at the detour
+            S = S[(np.abs(line_offset(S) + side * TRACK_HALF) < ROAD - 0.1) & raced(S)]
             if len(S) > 2:
                 ribbon(m, CHILDREN[(k + side) % len(CHILDREN)], [(s, line_offset(s) + side * TRACK_HALF) for s in S], 0.2, 0.006, 4.0)
+        for path in (detour, garden):       # and where it leaves the road, up to the kerb
+            S = np.array([s for s in np.arange(0, path.length, 0.3) if street.nearest(*path.at(s, side * TRACK_HALF)[0])[0] < ROAD - 0.1 and not on_a_jump(path, s, 0.2)])
+            for part in np.split(S, np.flatnonzero(np.diff(S) > 0.5) + 1):
+                if len(part) > 2:
+                    ribbon(m, CHILDREN[(3 + side) % len(CHILDREN)], [(s, side * TRACK_HALF) for s in part], 0.2, 0.006, 4.0, path)
     for s in np.arange(1, street.length - 2, 2.6):
-        if not DETOUR[0][0] < s < DETOUR[-1][0]:
+        if not WORKS[0] - 1.5 < s < WORKS[1]:
             ribbon(m, "road_yellow", [(s + d, 0) for d in np.linspace(0, 1.2, 5)], 0.09)
     scene.spread("Foliage", cracks.cut(m))
 
@@ -413,7 +420,6 @@ def paint_lines():
 def decals():
     old, m = Mesh("road_wear"), Mesh("road_signs")
     arrows = itertools.cycle(["chalk_arrow_%d" % k for k in range(4)])
-    closed = lambda s: DETOUR[0][0] - 2 < s < DETOUR[-1][0] + 2
     for s in np.arange(3, street.length - 12, 10.0):        # polished by the cars of every day
         for o in (-2.35, -0.85, 0.85, 2.35):
             ribbon(old, "wheel_track", [(s + d, o + 0.12 * math.sin((s + d) * 0.17 + o)) for d in np.linspace(0, 10, 34)], 0.46, 0.0028, 1.8)
@@ -424,20 +430,17 @@ def decals():
                 ribbon(old, "rubber_marks", [(s, line_offset(s) + shift + track) for s in np.linspace(a, b, 24)], 0.17, 0.005, 1.0)
         for k in range(3):
             s = s0 - 7.0 + 1.5 * k
-            if s > 2 and not closed(s):
+            if s > 2 and raced(s):
                 decal(m, "chalk_chevron", s, line_offset(s), 1.5, 1.1, side * 0.45)
-        if s0 > 16 and not closed(s0 - 11):
+        if s0 > 16 and raced(s0 - 11):
             decal(m, "chalk_slow", s0 - 11, line_offset(s0 - 11), 2.2, 1.6)
     for s in np.arange(4, street.length - 3, 9.5):
-        if not closed(s) and not any(a - 13 < s < b for a, b, _ in corners()) and not any(j - 10 < s < j + 6 for j, _, _ in STREET_JUMPS) and abs(s - START) > 3 and not GATES[0] - 3 < s < GATES[-1] + 3:
+        if raced(s) and not any(a - 13 < s < b for a, b, _ in corners()) and not any(j - 10 < s < j + 6 for j, _, _ in STREET_JUMPS) and abs(s - START) > 3 and not any(abs(s - gate) < 5 for gate in GATES):
             decal(m, next(arrows), s, line_offset(s), 0.9, 1.7)
     for s, _, _ in STREET_JUMPS:
         decal(m, "chalk_jump", s - 7.5, line_offset(s - 5), 2.2, 1.6)
-    for s in np.arange(DETOUR[0][0] - 8, DETOUR[1][0] - 7, 2.6):    # this way
-        lead = line_offset(s + 0.5) - line_offset(s - 0.5)
-        decal(m, next(arrows), s, line_offset(s), 0.9, 1.7, math.atan(lead))
-    for s in (street.length - 7, street.length - 4):
-        decal(m, next(arrows), s, line_offset(s), 0.9, 1.7)
+    for path, s in ((detour, 2.0), (detour, 5.0), (detour, 28.5), (detour, detour.length - 2.0), (garden, 1.0), (garden, 3.6)):       # this way
+        decal(m, next(arrows), s, 0, 0.9, 1.7, path=path)
     for k in range(4):
         decal(m, "chalk_checker", START, (k - 1.5) * ROAD / 2, ROAD / 2, 1.3)
     for s, offset, turn in ((144.2, -1.5, -0.35), (147.0, -2.1, -0.75)):                    # the short cut
@@ -445,7 +448,7 @@ def decals():
     decal(m, "chalk_hopscotch", 26, -2.0, 0.9, 3.4)
     decal(m, "chalk_sun", 164, -1.9, 1.6, 1.6, 0.4)
     decal(m, "chalk_sun", 238, -2.0, 1.5, 1.5, 2.0)
-    for name, s, offset, size, turn in (("chalk_winner", 41, -2.0, 1.4, 0.2), ("chalk_car", 54, -1.9, 1.7, -0.2), ("chalk_flower", 104, -2.0, 1.3, 0.3), ("chalk_rainbow", 126, -1.7, 1.9, -0.1), ("chalk_flower", 153, 2.1, 1.2, -0.4),
+    for name, s, offset, size, turn in (("chalk_winner", 41, -2.0, 1.4, 0.2), ("chalk_car", 54, -1.9, 1.7, -0.2), ("chalk_flower", 104, -2.0, 1.3, 0.3), ("chalk_rainbow", 122, -1.9, 1.7, -0.1), ("chalk_flower", 153, 2.1, 1.2, -0.4),
                                         ("chalk_car", 196, 1.9, 1.6, 0.3), ("chalk_rainbow", 256, 1.9, 1.8, 0.2), ("chalk_winner", 326, -1.9, 1.4, -0.2), ("chalk_flower", 351, -2.0, 1.3, 0.1), ("chalk_car", 366, 1.9, 1.6, 0.0)):
         decal(m, name, s, offset, size, size, turn)
     scene.spread("Foliage", cracks.cut(old))

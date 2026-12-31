@@ -34,12 +34,16 @@ def yaw_matrix(yaw):
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 
 
+SHARED = "shared:Neighbourhood/"        # SeeD keeps one mesh for such a name, whichever scene it is imported from
+
+
 class Mesh:
     """Triangles per material. Without explicit UVs a face is mapped from its position, in metres:
     the material's tile size scales it."""
 
     def __init__(self, name):
         self.name = name
+        self.prop = False   # the same in every scene, see world.shared
         self.parts = {}     # material -> [positions, normals, tangents, uvs, indices]
 
     def _part(self, material):
@@ -218,6 +222,13 @@ class Mesh:
             t[:, :3] = t[:, :3] / np.maximum(np.linalg.norm(t[:, :3], axis=1, keepdims=True), 1e-12) @ R.T
             tan[first:] = t
 
+    def lengthen(self, by):
+        """Its two halves pulled apart along X: what was round becomes long, straight in between."""
+        for part in self.parts.values():
+            pos = np.asarray(part[0], float)
+            part[0] = list(pos + np.outer(np.where(np.abs(pos[:, 0]) < 1e-6, 0, np.sign(pos[:, 0])), [by, 0, 0]))
+        return self
+
     def mirror_x(self):
         for part in self.parts.values():
             for k in (0, 1):
@@ -297,7 +308,7 @@ class Scene:
                 "TANGENT": self._accessor(np.asarray(tan, "<f4"), "VEC4", 5126),
                 "TEXCOORD_0": self._accessor(np.asarray(tex, "<f4") / np.float32(tile), "VEC2", 5126)},
                 "indices": self._accessor(np.asarray(idx, "<u4"), "SCALAR", 5125), "material": names.index(material)})
-        self.meshes.append({"name": mesh.name, "primitives": primitives})
+        self.meshes.append({"name": SHARED * mesh.prop + mesh.name, "primitives": primitives})
         self.index[mesh.name] = len(self.meshes) - 1
         return self.index[mesh.name]
 
@@ -375,7 +386,8 @@ class Scene:
                 out["doubleSided"] = True
             materials.append(out)
         decals = [name for name, m in self.materials.items() if m.get("decal")]
-        self.nodes[0]["extras"] = {"seed_no_ray_tracing": " ".join(decals)}
+        haze = ["%s %d" % (name, m["haze"]) for name, m in self.materials.items() if "haze" in m]
+        self.nodes[0]["extras"] = {"seed_no_ray_tracing": " ".join(decals), "seed_haze_layers": " ".join(haze)}
         gltf = {"asset": {"version": "2.0", "generator": "SeeD Tools/Neighbourhood"}, "extensionsUsed": ["KHR_lights_punctual", "KHR_materials_specular", "KHR_materials_clearcoat", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_emissive_strength"],
                 "extensions": {"KHR_lights_punctual": {"lights": self.lights}},
                 "scene": 0, "scenes": [{"nodes": [0]}], "nodes": self.nodes, "meshes": self.meshes,

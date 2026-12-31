@@ -1,10 +1,10 @@
 # The houses and what is around them: lawns, driveways, the raced garden, the hills beyond.
 import math
 import numpy as np
-import houses, paving, plants, props, roots, vehicles
+import houses, paving, plants, props, roots, scans, vehicles
 from gltf import Mesh, UP, vec
-from layout import CURB, DECK, DETOUR, DETOUR_HALF, GARDEN_HALF, POND, POOL, SANDBOX, VERGE, WALK, Deck, decks, detour, detour_half, dug, garden, garden_half, grades, height, hill, outside, pads, smooth, street, swell, terraces
-from world import EDGE_X, EDGE_Z, add, frame, ground, lane, lawn_height, lowered, off_the_street, on_path, put, rng, scene, shared, slab
+from layout import CURB, DECK, DETOUR, GARDEN_HALF, LAWNS, LEAP, POND, SANDBOX, TRAMPOLINE, VERGE, WALK, WALL, WAY_OUT, Stairs, Terrace, detour, detour_half, dug, garden, garden_half, grades, height, hill, off_the_lanes, on_the_lawn, outside, pads, pool_terraces, smooth, stairs, street, swell, terraces, walkway, walkway_half, way_home, way_home_half
+from world import EDGE_X, EDGE_Z, add, bare, frame, ground, lane, lawn_height, lowered, off_the_street, on_path, paved, put, rng, scene, shared, slab
 
 SETBACK = 13.0                              # from the centre of the street to the front of a house
 LOOKS = [("ranch", "paint_butter", "paint_white", "roof_brown", "paint_forest"), ("colonial", "paint_white", "paint_white", "roof_slate", "paint_navy"),
@@ -15,13 +15,18 @@ LITTER = {"oak": ("leaf_orange", "leaf_yellow"), "maple": ("leaf_red", "leaf_ora
 CARS = [("sedan", vehicles.sedan, "car_blue"), ("wagon", vehicles.wagon, "car_cream"), ("pickup", vehicles.pickup, "car_red"), ("sedan2", vehicles.sedan, "car_silver"), ("wagon2", vehicles.wagon, "car_green")]
 WHEELS = {"sedan": (0.79, 1.40), "sedan2": (0.79, 1.40), "wagon": (0.79, 1.40), "wagon2": (0.79, 1.40), "pickup": (0.79, 1.60)}    # half the track, half the wheelbase
 KINDS = {"oak": ("leaves_green", 3, 10.0), "maple": ("leaves_red", 5, 8.0, 1.0, 2600, 0.55, 0.19, "bark_smooth"), "honey_locust": ("leaves_yellow", 8, 9.0)}
-TREES = [(-46.5, -9.0, "oak"), (-19.0, -5.8, "maple"), (-35.5, 7.0, "honey_locust"), (-26.0, 19.0, "oak"), (-8.5, -14.0, "maple"), (-47.5, 10.0, "maple"), (-9.5, 14.5, "honey_locust")]
-GARDEN_BEDS, PATIO, PICNIC = (-41.0, 2.2), (-22.0, -17.6), (31.0, 4.9)
-BENCHES = [(35.4, 2.5, -2.36), (27.4, 2.3, 2.44)]     # x, z, yaw: in the park, towards the pond
-SEESAW = (41.2, 1.2, 0.7)
-TERRACES = [(*GARDEN_BEDS, 0.0, 5.1, 2.1, 1.6), (-15.0, -9.5, 0.95, 1.7, 1.7, 2.0), (*on_path(garden, 27.5, 4.0, math.pi / 2), 1.7, 1.5, 2.0), (-15.5, 9.5, -2.0, 0.8, 1.7, 1.5),     # x, z, yaw, half sizes, reach
-            (-30.0, -14.0, 0.9, 0.8, 0.9, 1.2), (*PICNIC, 0.4, 1.4, 1.2, 1.5), (*POND[:2], 0.0, 4.6, 2.5, 2.5), *((*bench, 1.5, 0.6, 0.9) for bench in BENCHES), (*SEESAW, 0.5, 1.7, 1.2), (-34.0, -1.0, 2.0, 0.6, 0.6, 0.8), (-33.5, 2.6, 1.0, 0.6, 0.6, 0.8)]
-WORN = [PICNIC, *((x + 0.55 * math.sin(yaw), z + 0.55 * math.cos(yaw)) for x, z, yaw in BENCHES), *((SEESAW[0] + s * 1.5 * math.sin(SEESAW[2] + t), SEESAW[1] + s * 1.5 * math.cos(SEESAW[2] + t)) for s in (-1, 1) for t in (0, math.pi / 2))]      # by feet
+TREES = [(-46.5, -9.0, "oak"), (-19.0, -5.8, "maple"), (-35.5, 7.0, "honey_locust"), (-26.0, 19.0, "oak"), (-8.5, -14.0, "maple"), (-47.5, 10.0, "maple"), (-9.5, 14.5, "honey_locust"),
+         (9.5, -46.5, "oak"), (27.0, -35.8, "maple"), (-32.5, -37.5, "maple"), (-39.0, -29.0, "honey_locust")]
+GARDEN_BEDS, PATIO, PICNIC = (-41.0, 2.2), (-16.5, -31.0), (31.0, 4.9)
+SWING = (-17.2, 2.7, 1.4)                    # the playground, inside the loop of the lap
+SLIDE = (-21.2, 1.9, 0.6)
+BENCH = (27.4, 2.3, 2.44)                   # x, z, yaw: in the park, towards the pond
+LAUNDRY = WAY_OUT + 3.2                     # metres along the garden's lane
+SEESAW = (-18.0, 6.6, 1.45)
+BANKS = [(-3.9, -37.3, 0.42), (-8.8, -29.9, math.pi / 2), (-8.8, -22.4, math.pi / 2)]        # flowers between the lap and the short way: x, z, yaw
+TERRACES = [(*GARDEN_BEDS, 0.0, 5.1, 2.1, 1.6), (*SWING, 1.7, 1.5, 2.0), (*SLIDE, 0.8, 1.7, 1.5),     # x, z, yaw, half sizes, reach
+            (-30.0, -14.0, 0.9, 0.8, 0.9, 1.2), (*PICNIC, 0.4, 1.4, 1.2, 1.5), (*POND[:2], 0.0, 4.6, 2.5, 2.5), (*BENCH, 1.5, 0.6, 0.9), (*SEESAW, 0.5, 1.7, 0.6), (-34.0, -1.0, 2.0, 0.6, 0.6, 0.8), (-33.5, 2.6, 1.0, 0.6, 0.6, 0.8)]
+WORN = [PICNIC, (BENCH[0] + 0.55 * math.sin(BENCH[2]), BENCH[1] + 0.55 * math.cos(BENCH[2])), *((SEESAW[0] + s * 1.5 * math.sin(SEESAW[2] + t), SEESAW[1] + s * 1.5 * math.cos(SEESAW[2] + t)) for s in (-1, 1) for t in (0, math.pi / 2))]      # by feet
 walls_at = []                               # (x, z) along the retaining walls
 drives, mailboxes = Mesh("driveways"), []   # (metres along the street, side)
 mouths, hoops = [], []                      # (metres along the street, side) of the driveways, (x, z, yaw) of the basketball hoops
@@ -46,11 +51,8 @@ def lot_level(plot):
     right, ahead = frame(plot.yaw)
     at = lambda u, v: float(hill(plot.x + u * right[0] + v * ahead[0], plot.z + u * right[1] + v * ahead[1]))
     ground_there, ends = np.mean([at(u, v) for u in (-8, 0, 8) for v in (-9, -3, 2)]), []
-    for u0, u1, v0, v1 in ways(plot):       # to the sidewalk, or to the pool's lane when it passes in front
-        u, V = (u0 + u1) / 2, np.arange(v0 + 0.5, v1, 0.1)
-        crossed = detour.nearest(plot.x + u * right[0] + V * ahead[0], plot.z + u * right[1] + V * ahead[1])[0] < DETOUR_HALF + 0.3
-        v1 = V[crossed.argmax()] if crossed.any() else v1
-        ends.append((v1 - v0, at(u, v1)))
+    for u0, u1, v0, v1 in ways(plot):
+        ends.append((v1 - v0, at((u0 + u1) / 2, v1)))
     kerb = sum(y / run for run, y in ends) / sum(1 / run for run, _ in ends)        # the same slope for both
     drop = 0.08 * min(run for run, _ in ends)
     return float(np.clip(ground_there, kerb - drop, kerb + drop))
@@ -76,14 +78,13 @@ def plan():
         reserved[plot.area] = True
         pads.append((plot.x, plot.z, plot.yaw, -8.8, 10.2, -9.0, 3.2 if plot.setback == SETBACK else 2.2, lot_level(plot)))
     for plot in (Plot(LOOKS[2], 30, 1, mirror=True, car=2), Plot(LOOKS[1], 53, 1, car=0), Plot(LOOKS[3], 82.5, 1, 9.8),
-                 Plot(LOOKS[4], 293, 1, 9.8, mirror=True), Plot(LOOKS[6], 328, 1, car=4), Plot(LOOKS[0], 350.5, 1, mirror=True)):
+                 Plot(LOOKS[4], 224, 1, 9.8), Plot(LOOKS[6], 349, 1, car=4)):
         if not plot.fits(reserved, WALK + 0.7):
             print("the house at %.0f m does not fit" % plot.s)
         keep(plot)
     s, count = 4.0, 0
     while s < street.length - 4:
-        by_the_pool = DETOUR[0][0] - 6 < s < DETOUR[-1][0] + 4
-        plot = Plot(LOOKS[(count * 3 + 4) % len(LOOKS)], s, -1, 14.6 if by_the_pool else SETBACK, count % 2 == 1, None if by_the_pool or count % 3 == 1 else count)
+        plot = Plot(LOOKS[(count * 3 + 4) % len(LOOKS)], s, -1, SETBACK, count % 2 == 1, None if count % 3 == 1 else count)
         if plot.fits(reserved, 10.0):
             keep(plot)
             count += 1
@@ -91,10 +92,13 @@ def plan():
         s += 0.5
     print("%d houses" % len(plots))
     x, z, yaw = on_path(garden, SANDBOX)
-    terrace(x, z, yaw, -3.4, 3.4, -4.4, 3.4, 4.0)
+    terrace(x, z, yaw, -4.0, 4.0, -4.4, 3.4, 4.0)
     for x, z, yaw, w, l, reach in TERRACES:
         terrace(x, z, yaw, -w, w, -l, l, reach)
-    decks.append(Deck(*on_path(street, POOL, -8.8)))
+    pool = Terrace(*on_path(garden, WALL))
+    pool_terraces.append(pool)
+    stairs.append(Stairs())
+    paved.append((pool.x, pool.z, pool.yaw, -DECK[3] - 0.9, DECK[3] + 0.9, -0.35, DECK[2] - 0.1))
     for plot in plots:
         for way in ways(plot):
             corners = [(plot.x + r * u + a * v, plot.z + r2 * u + a2 * v) for (r, r2), (a, a2) in [frame(plot.yaw)] for u, v in ((np.mean(way[:2]), way[2]), (way[0], way[3]), (way[1], way[3]))]
@@ -132,6 +136,7 @@ def build(plot):
 
     centre, front, reach = side * houses.TYPES[kind][1], houses.GARAGE_FRONT[kind], plot.setback - WALK + 0.3
     slab(drives, "concrete", x, z, yaw, centre - 2.6, centre + 2.6, front, reach)
+    paved.append((x, z, yaw, centre - 2.6, centre + 2.6, front, reach))
     def on_drive(u, v):
         px, pz = world(u, v)
         return np.stack([px, lawn_height(px, pz, 0.02), pz], -1)
@@ -158,13 +163,13 @@ def build(plot):
             put(plant, px, pz, k * 1.3, rng.uniform(0.8, 1.05), "Foliage", clear=0.38)
             planted.append((lx, 0.62 if kind != "ranch" or side * lx < 2.4 else 2.2))
     border(world, planted, yaw)
-    if not (plot.side < 0 and DETOUR[0][0] - 4 < along < DETOUR[-1][0] + 4):
+    if not (plot.side < 0 and DETOUR[0][0] - 4 < along < DETOUR[-1][0] + 1):
         mailboxes.append((float(street.nearest(*map(np.array, world(centre + side * 3.0, plot.setback - 4.9)))[1]), plot.side))
     if plot.car is not None:
         park(plot.car, *world(centre + side * 0.3, front + 2.7), yaw + (math.pi if plot.car % 2 else 0), 0.02)
     if kind != "midcentury" and len(lowered) % 2:
         px, pz = world(centre + side * 3.4, front + 0.6)
-        put(shared(props.basketball_hoop, "hoop"), px, pz, yaw, clear=0.8, flat=(0.3, 0.3))
+        put(shared(props.basketball_hoop, "hoop"), px, pz, yaw, clear=0.8, lift=-0.02)
         hoops.append((px, pz, yaw))
     for k, color in enumerate(("plastic_grey", "plastic_blue")):
         px, pz = world(centre - side * 3.2 if kind == "colonial" else centre + side * 3.35, front - 1.2 - k * 0.75)
@@ -263,9 +268,27 @@ def meeting(a, b):
                 yield p
 
 
+def dry_stone(wall, line, keep=None):
+    """Level courses of stone along a line of points 0.2 m apart, wherever the ground steps down across it."""
+    t = np.gradient(line, axis=0)
+    t /= np.hypot(*t.T)[:, None]
+    across = np.stack([-t[:, 1], t[:, 0]], 1)
+    sides = np.stack([height(*(line + across * o).T) for o in (-0.24, 0.24)])
+    low, high = sides.min(0), sides.max(0)
+    for k in range(1, len(line) - 1, 2):
+        if high[k] - low[k] < 0.13 or keep is not None and not keep[k]:
+            continue
+        walls_at.append(line[k])
+        ground.take(*line[k], 0.34)
+        yaw = math.atan2(-t[k, 1], t[k, 0])
+        for course in range(math.floor((low[k] - 0.12) / 0.16), math.ceil((high[k] + 0.02) / 0.16)):
+            x, z = line[k] + t[k] * (0.1 if course % 2 else -0.1)
+            props.stone(wall, x, course * 0.16, z, yaw + rng.normal(0, 0.02), 0.40, 0.16, 0.34 + rng.uniform(-0.03, 0.03), len(walls_at) * 7 + course)
+
+
 def walls():
     """Dry stone where two lots meet at different heights, in level courses down the slope."""
-    wall, block = Mesh("retaining_walls"), 0
+    wall = Mesh("retaining_walls")
     for i, a in enumerate(pads):
         for b in pads[i + 1:]:
             if math.hypot(a[0] - b[0], a[1] - b[1]) > 34:
@@ -275,25 +298,32 @@ def walls():
                 continue
             for _ in range(8):
                 line[1:-1] = (line[:-2] + 2 * line[1:-1] + line[2:]) / 4
-            t = np.gradient(line, axis=0)
-            t /= np.hypot(*t.T)[:, None]
-            across = np.stack([-t[:, 1], t[:, 0]], 1)
-            sides = np.stack([height(*(line + across * o).T) for o in (-0.24, 0.24)])
-            low, high = sides.min(0), sides.max(0)
-            keep = (high - low > 0.13) & (street.nearest(*line.T)[0] > WALK + 0.5) & (detour.nearest(*line.T)[0] > DETOUR_HALF + 0.8)
-            for k in range(1, len(line) - 1, 2):
-                if not keep[k]:
-                    continue
-                walls_at.append(line[k])
-                ground.take(*line[k], 0.34)
-                yaw = math.atan2(-t[k, 1], t[k, 0])
-                for course in range(math.floor((low[k] - 0.12) / 0.16), math.ceil((high[k] + 0.02) / 0.16)):
-                    shift = 0.1 if course % 2 else -0.1
-                    x, z = line[k] + t[k] * shift
-                    block += 1
-                    props.stone(wall, x, course * 0.16, z, yaw + rng.normal(0, 0.02), 0.40, 0.16, 0.34 + rng.uniform(-0.03, 0.03), block)
+            dry_stone(wall, line, (street.nearest(*line.T)[0] > WALK + 0.5) & (off_the_lanes(*line.T) > 0.8))
     scene.spread("Solid", wall)
     print("%.0f m of walls" % (0.4 * len(walls_at)))
+
+
+STEEP = 0.42                                # the slope a lawn cannot hold
+
+
+def rockery():
+    """Boulders that hold the banks too steep for a lawn: the largest first, then what fits between them."""
+    boulders = [scans.scanned(name) for name in scans.names() if name.startswith("rocks_")] or [shared(props.boulder, "boulder_%d" % k, 40 + k) for k in range(5)]
+    laid, step = [], 0.35
+    x, z = (v.ravel() + rng.uniform(-0.1, 0.1, v.size) for v in np.meshgrid(np.arange(-60, 72, step), np.arange(-66, 62, step)))
+    lawn = lambda dx, dz: height(x + dx, z + dz)
+    steep = np.hypot(lawn(0.3, 0) - lawn(-0.3, 0), lawn(0, 0.3) - lawn(0, -0.3)) / 0.6 > STEEP
+    x, z = x[steep], z[steep]
+    room = np.minimum(off_the_lanes(x, z) - 0.3, street.nearest(x, z)[0] - WALK - 0.1)
+    room = np.minimum(room, np.hypot(*(np.array(walls_at)[:, :, None] - (x, z)).transpose(1, 0, 2)).min(0))
+    for size in (1.35, 1.0, 0.7, 0.45):
+        for k in np.flatnonzero((room > size) & (dug(x, z) < 0.02)):
+            if ground.free(x[k], z[k], size) and all(math.hypot(x[k] - a, z[k] - b) > 0.8 * (size + r) for a, b, r in laid):
+                laid.append((x[k], z[k], size))
+                put(boulders[len(laid) % len(boulders)], x[k], z[k], rng.uniform(0, 6.28), size * rng.uniform(0.9, 1.15, 3), lift=-0.15 * size, flat=(0.6 * size, 0.6 * size))
+    for x, z, size in laid:
+        ground.take(x, z, 0.8 * size)
+    print("%d boulders" % len(laid))
 
 
 # ---------------------------------------------------------------- ground
@@ -306,7 +336,8 @@ def lawn():
             wall = any(-1 < x - x0 < 12 and -1 < z - z0 < 13 for x, z in walls_at)
             rooted = any(-3 < x - x0 < 14 and -3 < z - z0 < 15 for x, z in roots.planted)
             wet = dug.y[int((z0 + EDGE_Z) / dug.STEP):int((z0 + 12 + EDGE_Z) / dug.STEP), int((x0 + EDGE_X) / dug.STEP):int((x0 + 11 + EDGE_X) / dug.STEP)].any()
-            step = 0.125 if rooted or wet else 0.25 if wall or near(x0, z0) else 0.5
+            stepped = any(math.hypot(x0 + 5.5 - terrace.x, z0 + 6 - terrace.z) < 16 for terrace in pool_terraces)
+            step = 0.125 if rooted or wet or stepped else 0.25 if wall or near(x0, z0) else 0.5
             x, z = np.arange(x0, x0 + 11 + step / 2, step), np.arange(z0, z0 + 12 + step / 2, step)
             X, Z = np.meshgrid(x, z)
             distance = street.nearest(X, Z)[0]
@@ -333,6 +364,10 @@ def grass():
     small = [[shared(plants.grass_patch, "grass_small_%d_%d" % (n, k), 10 + 3 * n + k, 0.5, 250, *mood) for k in range(2)] for n, mood in enumerate(moods)]
     Y = height(ground.x, ground.z, ground.distance)
     dz, dx = np.gradient(Y, ground.STEP)
+    off, along = garden.nearest(ground.x, ground.z)         # the lap over the lawn, thinned by the wheels
+    driven = (off < garden_half(along) + 0.3) & on_the_lawn(along - 0.4) & ((along < TRAMPOLINE + LEAP[0] - 0.2) | (along > TRAMPOLINE + LEAP[1])) & np.all([way.nearest(ground.x, ground.z)[0] > GARDEN_HALF + 0.3 for way in (walkway, way_home)], axis=0)
+    ground.taken &= ~driven
+    worn[driven] = np.clip(worn[driven], 0.6, 0.9)
     thin = [shared(plants.grass_patch, "grass_thin_%d" % k, 90 + k, 0.5, 80, 0.55) for k in range(3)]
     free = ~ground.taken & (swell(ground.x, ground.z) < 0.04) & ((ground.distance < 16) | (ground.lane < 11))
     free &= worn < 0.97
@@ -356,20 +391,28 @@ def grass():
 # ---------------------------------------------------------------- the raced garden
 
 def fence(points, panel, width, clear=0.12):
-    """Panels lean with the ground along the fence, never across it."""
+    """Panels lean with the ground along the fence, never across it. It leaves the lanes open."""
     for a, b in zip(points, points[1:]):
         a, b = np.array(a, float), np.array(b, float)
-        long = np.hypot(*(b - a))
-        n, d = max(1, round(long / width)), (b - a) / long
-        yaw = math.atan2(-d[1], d[0])
-        for i in range(n):
-            p, q = a + (b - a) * i / n, a + (b - a) * (i + 1) / n
-            y0, y1 = float(height(*p)), float(height(*q))
-            rise = (y1 - y0) * n / long
-            middle = (p + q) / 2
-            add("Solid", panel[i % len(panel)], middle[0], (y0 + y1) / 2, middle[1], yaw, (long / n / width, 1, 1), vec(-d[0] * rise, 1, -d[1] * rise))
-        for f in np.linspace(0, 1, max(2, int(long / 0.2))):
-            ground.take(*(a + (b - a) * f), clear)
+        f = np.linspace(0, 1, max(3, int(np.hypot(*(b - a)) / 0.05)))
+        shut = np.flatnonzero(np.diff(np.concatenate([[0], off_the_lanes(*(a + (b - a) * f[:, None]).T) > 0.42, [0]])))
+        for start, stop in zip(shut[::2], shut[1::2]):
+            if (f[stop - 1] - f[start]) * np.hypot(*(b - a)) > 0.5:
+                run_of_fence(a + (b - a) * f[start], a + (b - a) * f[stop - 1], panel, width, clear)
+
+
+def run_of_fence(a, b, panel, width, clear):
+    long = np.hypot(*(b - a))
+    n, d = max(1, round(long / width)), (b - a) / long
+    yaw = math.atan2(-d[1], d[0])
+    for i in range(n):
+        p, q = a + (b - a) * i / n, a + (b - a) * (i + 1) / n
+        y0, y1 = float(height(*p)), float(height(*q))
+        rise = (y1 - y0) * n / long
+        middle = (p + q) / 2
+        add("Solid", panel[i % len(panel)], middle[0], (y0 + y1) / 2, middle[1], yaw, (long / n / width, 1, 1), vec(-d[0] * rise, 1, -d[1] * rise))
+    for f in np.linspace(0, 1, max(2, int(long / 0.2))):
+        ground.take(*(a + (b - a) * f), clear)
 
 
 def along_street(s0, s1, offset, step):
@@ -377,14 +420,11 @@ def along_street(s0, s1, offset, step):
     return [street.at(s0 + (s1 - s0) * i / n, offset)[0] for i in range(n + 1)]
 
 
-def dress_lane(path, half, gap, lift, bare=(0, 0)):
-    """Chalk lines on the lane, flags beside it: where it goes, seen from a car. bare: from and to where it has no line."""
+def dress_lane(path, half, gap, lift):
+    """Chalk lines on the lane, flags beside it: where it goes, seen from a car."""
     lines = Mesh("lines_%d" % round(path.length))
     for side in (-1, 1):
-        first, last = off_the_street(path, side * half(0), 0.5)
-        for a, b in ((first, bare[0]), (max(first, bare[1]), last)):
-            if b - a < 1:
-                continue
+        for a, b in bare(path, side * half(0), 0.4):
             S, rows = np.linspace(a, b, int((b - a) / 0.3)), []
             for o in (0.48, 0.28)[::side]:
                 p = np.array([path.at(s, side * (half(s) - o))[0] for s in S])
@@ -393,31 +433,41 @@ def dress_lane(path, half, gap, lift, bare=(0, 0)):
     scene.add("Foliage", lines)
     colors = ("red", "yellow", "blue", "orange")
     for side in (-1, 1):
-        first, last = off_the_street(path, side * (half(0) + 0.34), 0.2)
-        for k, s in enumerate(np.arange(first + 0.4, last, gap)):
-            x, z, yaw = on_path(path, s, side * (half(s) + 0.34))
-            put(shared(props.marker_flag, "flag_" + colors[(k + (side > 0)) % 4], colors[(k + (side > 0)) % 4]), x, z, yaw + rng.uniform(-0.7, 0.7) + math.pi / 2, group="Foliage")
+        for a, b in bare(path, side * (half(0) + 0.34), 0.2):
+            for k, s in enumerate(np.arange(a + 0.4, b, gap)):
+                x, z, yaw = on_path(path, s, side * (half(s) + 0.34))
+                put(shared(props.marker_flag, "flag_" + colors[(k + (side > 0)) % 4], colors[(k + (side > 0)) % 4]), x, z, yaw + rng.uniform(-0.7, 0.7) + math.pi / 2, group="Foliage")
+
+
+def fence_boards():
+    return [shared(props.fence_panel, "fence_%d" % k, 2.4, 1.8, k) for k in range(3)]
+
+
+def horseshoe_drive():
+    """In front of the house of the yard sale: gravel from the street to its driveway."""
+    lane("horseshoe_drive", "gravel", detour, detour_half, 0.030)
+    dress_lane(detour, detour_half, 2.2, 0.036)
 
 
 def raced_garden():
     lane("garden_lane", "gravel", garden, garden_half, 0.022)
+    lane("walkway", "gravel", walkway, walkway_half, 0.022)
+    lane("way_home", "gravel", way_home, way_home_half, 0.022)
     first, last = off_the_street(garden, 0.0, 0.1)
     dress_lane(garden, garden_half, 2.6, 0.028)
 
-    boards = [shared(props.fence_panel, "fence_%d" % k, 2.4, 1.8, k) for k in range(3)]
     picket = [shared(props.picket_panel, "picket")]
-    fence([(-51.5, -15.0), (-51.5, 16.5)], boards, 2.4)                     # the west side, towards the fields
-    fence([(-36.2, -21.6), (-31.4, -21.6)], picket, 2.0)
+    fence([(-51.5, -24.0), (-51.5, 16.5)], fence_boards(), 2.4)                     # the west side, towards the fields
     fence([(-38.5, 24.0), (-32.0, 24.0)], picket, 2.0)
     fence(along_street(172, 204, 7.7, 2.0), picket, 2.0)
+    fence([on_path(detour, s, -1.95)[:2] for s in np.arange(18.4, 11.0, -1.0)] + along_street(120.3, 115.8, -7.0, 2.0), picket, 1.0)          # the yard sale: not that way
 
     arch = shared(props.garden_arch, "garden_arch", 2 * GARDEN_HALF + 0.9)
-    for s in (first + 1.2, last - 1.4):
-        put(arch, *on_path(garden, s))
+    put(arch, *on_path(garden, last - 1.4))
     lights = Mesh("string_lights")
     posts = []
-    for k, s in enumerate(np.linspace(first + 7, last - 8, 7)):
-        x, z, _ = on_path(garden, s, (1 if k % 2 else -1) * (garden_half(s) + 0.75))
+    for path, s, side in ((garden, SANDBOX - 6, -1), (way_home, 3.5, -1), (way_home, 9.5, 1), (way_home, 15.5, -1), (garden, garden.length - 9, -1)):
+        x, z, _ = on_path(path, s, side * (GARDEN_HALF + 0.75))
         y = float(height(x, z))
         lights.tube("wood_dark", [(x, y - 0.2, z), (x, y + 2.75, z)], 0.04, 10, grain=True)
         posts.append(vec(x, y + 2.7, z))
@@ -440,9 +490,9 @@ def patio(x, z):
     scene.add("Solid", props.terrace_deck("patio", *half, under), x, floor, z)
     ground.taken |= ground.rectangle(x, z, 0, -half[0] - 0.1, half[0] + 0.1, -half[1] - 0.1, half[1] + 0.9)
     stand = lambda mesh, u, v, yaw=0.0, scale=1.0, group="Solid", up=0.0: add(group, mesh, x + u, floor + up, z + v, yaw, scale)
-    stand(props.pergola("pergola"), 0, -1.9)
+    stand(shared(props.pergola, "pergola"), 0, -1.9)
     stand(shared(props.picnic_table, "picnic_table"), 0.2, -0.3, 0.06)
-    stand(props.grill("grill"), 3.7, -0.8, 0.4)
+    stand(shared(props.grill, "grill"), 3.7, -0.8, 0.4)
     for u, v, yaw, fabric in ((-3.3, 0.6, 0.5, "fabric_red"), (-3.4, -0.7, 1.1, "fabric_blue")):
         stand(shared(props.lawn_chair, "chair_" + fabric, fabric), u, v, yaw)
     warm = Mesh("patio_lights")
@@ -455,13 +505,23 @@ def patio(x, z):
 
 def beds():
     """The vegetable garden in the lane's western bend, sunflowers against the fence."""
-    bed, m = shared(props.raised_bed, "flower_bed"), Mesh("bed_ground")
+    bed, m, flowers = shared(props.raised_bed, "flower_bed"), Mesh("bed_ground"), lambda color: shared(plants.flowers, "bed_" + color, 20 + colors.index(color), color, 20, 0.34, 0.24)
+    colors = ("plastic_red", "plastic_yellow", "plastic_pink", "plastic_violet", "plastic_white")
     slab(m, "mulch", *GARDEN_BEDS, 0, -5.0, 5.0, -2.0, 2.0, 0.025)
+    for n, (x, z, yaw) in enumerate(BANKS):
+        slab(m, "mulch", x, z, yaw, -2.5, 2.5, -0.75, 0.75, 0.025)
+        put(shared(props.sleepers, "sleepers_bank", 2.56, 0.81), x, z, yaw, flat=(2.5, 0.75))
+        ground.taken |= ground.rectangle(x, z, yaw, -2.7, 2.7, -0.95, 0.95)
+        right, ahead = frame(yaw)
+        for side in (-1, 1):
+            put(bed, *(np.array([x, z]) + right * 1.2 * side), yaw, flat=(1.1, 0.5))
+            for i in range(8):
+                px, pz = np.array([x, z]) + right * (1.2 * side - 0.84 + 0.56 * (i % 4)) + ahead * (-0.23 + 0.46 * (i // 4))
+                put(flowers(colors[(2 * n + side + i % 2) % 5]), px, pz, i * 1.7, rng.uniform(1.0, 1.35), "Foliage", 0.235)
     scene.add("Detail", m)
     x, z = GARDEN_BEDS
-    put(props.sleepers("sleepers", 5.06, 2.06), x, z)
+    put(shared(props.sleepers, "sleepers", 5.06, 2.06), x, z)
     ground.taken |= ground.rectangle(x, z, 0, -5.2, 5.2, -2.2, 2.2)
-    colors = ("plastic_red", "plastic_yellow", "plastic_pink", "plastic_violet", "plastic_white")
     for k, (x, z) in enumerate(((-37.5, 1.0), (-37.5, 3.4), (-41.0, 1.0), (-41.0, 3.4), (-44.5, 1.0), (-44.5, 3.4))):
         put(bed, x, z, flat=(1.1, 0.5))
         ground.taken |= ground.rectangle(x, z, 0, -1.2, 1.2, -0.6, 0.6)
@@ -470,8 +530,7 @@ def beds():
             if k % 2:
                 plant = shared(plants.vegetable, "lettuce", 5, "lettuce") if k == 1 else shared(plants.vegetable, "tomato", 6, "tomato")
             else:
-                color = colors[(k + i % 2) % 5]
-                plant = shared(plants.flowers, "bed_" + color, 20 + (k + i % 2) % 5, color, 20, 0.34, 0.24)
+                plant = flowers(colors[(k + i % 2) % 5])
             put(plant, px, pz, i * 1.7, rng.uniform(0.85, 1.15), "Foliage", 0.235)
     for k in range(7):
         put(shared(plants.vegetable, "pumpkin", 7, "pumpkin"), -46.8 + rng.uniform(-0.6, 0.6), -1.5 + 1.1 * k, k, rng.uniform(0.7, 1.2))
@@ -487,17 +546,18 @@ def props_of_the_garden():
         if not ground.free(x, z, room):
             print("no room for %s at %.1f %.1f" % (mesh.name, x, z))
         put(mesh, x, z, yaw, clear=room, **how)
-    place(props.trampoline("trampoline"), -15.0, -9.5, 0.95, 1.6)
-    place(props.swing_set("swing_set"), *on_path(garden, 27.5, 4.0, math.pi / 2), 0.9)
-    place(props.slide("slide"), -15.5, 9.5, -2.0, 1.3)
-    place(props.birdbath("birdbath"), -32.0, 0.5, 0.0, 0.45)
-    place(props.doghouse("doghouse"), -30.0, -14.0, 0.9, 0.9)
-    place(props.clothesline("clothesline"), -24.0, 15.2, 1.45, 0.4)
-    place(props.lawnmower("lawnmower"), -30.5, 18.0, 0.8, 0.6)
-    place(props.sprinkler("sprinkler"), -30.5, 5.0, 0.5, 0.25)
+    place(shared(props.swing_set, "swing_set"), *SWING, 0.9)
+    place(shared(props.seesaw, "seesaw"), *SEESAW, 0.9)
+    place(shared(props.slide, "slide"), *SLIDE, 1.3)
+    place(shared(props.kiddie_pool, "kiddie_pool"), -15.0, 16.4, 0.0, 1.0)
+    place(shared(props.birdbath, "birdbath"), -32.0, 0.5, 0.0, 0.45)
+    place(shared(props.doghouse, "doghouse"), -30.0, -14.0, 0.9, 0.9)
+    put(shared(props.clothesline, "clothesline"), *on_path(garden, LAUNDRY, 0.0, math.pi / 2))         # the lap goes under it
+    place(shared(props.lawnmower, "lawnmower"), -30.5, 18.0, 0.8, 0.6)
+    place(shared(props.sprinkler, "sprinkler"), -34.5, 5.0, 0.5, 0.25)
     for x, z, yaw, fabric in ((-34.0, -1.0, 2.0, "fabric_blue"), (-33.5, 2.6, 1.0, "fabric_red")):
         place(shared(props.lawn_chair, "chair_" + fabric, fabric), x, z, yaw, 0.4)
-    for name, seed, x, z in (("a", 1, -27.4, -11.6), ("b", 2, -29.0, 1.8), ("c", 3, -18.0, 16.5)):
+    for name, seed, x, z in (("a", 1, -28.6, 17.4), ("b", 2, -38.0, 8.6), ("c", 3, -19.0, 16.8)):
         place(shared(plants.leaf_pile, "leaf_pile_" + name, seed), x, z, seed, 0.95, group="Foliage")
     hedge = shared(plants.shrub, "hedge", "leaves_small", 11, (0.62, 0.55, 0.38), 700, 0.2, 6)
     for k in range(28):                     # behind the fence
@@ -523,11 +583,3 @@ def litter(trees):
         x, z = rng.uniform(-60, 70), rng.uniform(-60, 60)
         if float(street.nearest(x, z)[0]) < 16:
             lay(x, z, list(LITTER)[int(rng.integers(3))], 2)
-
-
-# ---------------------------------------------------------------- the pool in the front garden
-
-def pool_lane():
-    lane("pool_lane", "dirt", detour, detour_half, 0.030)
-    pool = float(detour.nearest(*(np.array(v) for v in street.at(POOL, -8.8)[0]))[1])
-    dress_lane(detour, detour_half, 2.2, 0.036, (pool + DECK[0] - 0.3, pool + DECK[2] + 0.3))

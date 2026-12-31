@@ -3,12 +3,10 @@ import math
 import numpy as np
 import cracks, paving, plants, props, town
 from gltf import Mesh
-from layout import BRIDGE, LANES, CURB, DECK, DETOUR, GARDEN_HALF, GARDEN_JUMPS, GUTTER, SANDBOX, POOL, ROAD, START, STREET_JUMPS, VERGE, WALK, detour, garden, garden_half, height, trail, line_offset, outside, road_height, street, surface
+from layout import BRIDGE, CURB, GARDEN_HALF, GUTTER, LANES, ROAD, SANDBOX, START, STREET_JUMPS, VERGE, WALK, garden, garden_half, height, on_a_jump, on_the_lawn, outside, street, surface, trail, walkway, way_home
 from road import ribbon, the_rail
-from yards import drive_edges, front_paths
-from world import frame, ground, kerb_is_whole, off_the_street, on_path, put, rng, scene, shared
-
-works = lambda s: DETOUR[0][0] < s < DETOUR[-1][0]
+from yards import SLIDE, SWING, drive_edges, front_paths
+from world import gravel, bare, frame, ground, kerb_is_whole, off_the_street, on_path, put, rng, scene, shared
 
 
 def lay(mesh, x, z, yaw=None, scale=1.0, lift=0.0, size=0.15):
@@ -38,10 +36,10 @@ def gutters():
     flat = [shared(plants.leaf_litter, "road_leaves_%d" % k, colors[k], 200 + k, 11, 0.9) for k in range(4)]
     for _ in range(330):                    # flattened by the cars, trodden on the sidewalk
         s, d = rng.uniform(3, street.length - 3), rng.choice([-1, 1]) * (rng.uniform(0.4, ROAD - 0.7) if rng.random() < 0.6 else rng.uniform(VERGE + 0.5, WALK - 0.5))
-        if not any(-3 < s - j < 8 for j, _, _ in STREET_JUMPS) and not (d < 0 and works(s)):
+        if not any(-3 < s - j < 8 for j, _, _ in STREET_JUMPS):
             lay(flat[int(rng.integers(4))], *on_path(street, s, d), lift=-0.001, size=0.5)
-    for s in np.arange(3, garden.length - 3, 1.7):
-        if not 13 < s < 24 and not 49 < s < 55:
+    for s in np.arange(off_the_street(garden, 0.0)[0], garden.length - 3, 1.7):
+        if not on_a_jump(garden, s):
             lay(flat[int(rng.integers(4))], *on_path(garden, s, rng.uniform(-1, 1) * (float(garden_half(s)) - 0.8)), lift=0.022, size=0.5)
     for _ in range(170):                    # some of it was dragged onto the road, and onto the garden's lane
         s = rng.uniform(3, street.length - 3)
@@ -81,7 +79,7 @@ def stains():
         for a, b in (((-0.7, 0), (0.7, 0)), ((0.7, 0), (0.45, 0.16)), ((0.7, 0), (0.45, -0.16))):       # the surveyor's arrows
             ribbon(m, color, line(a, b), 0.05, 0.0055)
     scene.spread("Foliage", cracks.cut(m))
-    valve = props.valve_cover("valve_cover")
+    valve = shared(props.valve_cover, "valve_cover")
     for s, o in ((22, 1.7), (49, -1.2), (96, 2.4), (118, -0.7), (140, 1.9), (168, -2.3), (207, 1.1), (244, 0.9), (271, -2.0), (331, 2.2), (344, -1.1), (365, 1.4)):
         lay(valve, *on_path(street, s, o), lift=0.001, size=0.09)
 
@@ -109,7 +107,7 @@ def weeds(trees):
     for side in (-1, 1):                    # in the joints of the kerb and of the sidewalk
         for s in np.arange(1, street.length - 1, 0.9):
             for d, share, scale in ((GUTTER - 0.005, 0.13, 0.42), (VERGE + 0.01, 0.55, 0.62), (WALK + 0.03, 0.60, 0.75), (CURB + 0.04, 0.45, 0.6)):
-                if rng.random() < share and kerb_is_whole(s, side, 0.5) and not (side < 0 and works(s)):
+                if rng.random() < share and kerb_is_whole(s, side, 0.5):
                     x, z, _ = on_path(street, s + rng.uniform(-0.4, 0.4), side * d)
                     if ground.lane[int((z + 84) / ground.STEP), int((x + 88) / ground.STEP)] > 0.4:
                         tuft(x, z, scale)
@@ -123,7 +121,7 @@ def weeds(trees):
         for side in (-1, 1):
             for s in np.arange(1, path.length - 1, 0.55):
                 x, z, _ = on_path(path, s, side * (float(half(s)) + rng.uniform(0.32, 0.65)))
-                if float(street.nearest(x, z)[0]) > WALK + 0.2 and rng.random() < 0.6:
+                if float(street.nearest(x, z)[0]) > WALK + 0.2 and not on_a_jump(path, s, 0, 0) and rng.random() < 0.6:
                     tuft(x, z, 0.8)
     count = 0
     while count < 620:
@@ -141,6 +139,11 @@ def weeds(trees):
         count += 1
 
 
+def on_gravel(x, z):
+    """Metres inside the lane the point is on, where lanes meet: inside any of them."""
+    return max(float(half(s) - off) for path, half in LANES for off, s in [path.nearest(x, z)] if path is not garden or not on_the_lawn(s))
+
+
 def fringe_along(points, inward, paved=()):
     """Grass hanging over an edge that goes through points; inward: the side it leans to, 1 for the left of the way. paved: rectangles where none grows."""
     kinds = [shared(plants.fringe, "fringe_long_%d" % k) for k in range(4)]
@@ -149,7 +152,7 @@ def fringe_along(points, inward, paved=()):
         d = (q - p) / np.hypot(*(q - p))
         lean = np.array([d[1], -d[0]]) * inward
         x, z = (p + q) / 2
-        if float(street.nearest(x, z)[0]) > WALK + 0.15 and float(surface(x, z) - height(x, z)) < 0.05 and all(float(outside(way, x, z)) > 0.15 for way in paved):
+        if float(street.nearest(x, z)[0]) > WALK + 0.15 and float(surface(x, z) - height(x, z)) < 0.05 and on_gravel(x, z) < 0.12 and all(float(outside(way, x, z)) > 0.15 for way in paved):
             put(kinds[int(rng.integers(4))], x, z, math.atan2(lean[0], lean[1]), (float(np.hypot(*(q - p))) / 0.92, rng.uniform(0.7, 1.2), rng.uniform(0.6, 1.3)), "Foliage", lift=0.008, flat=(0.2, 0.05))
 
 
@@ -165,13 +168,16 @@ def junctions():
                 fine = np.linspace(line[0], line[-1], max(6, int(np.hypot(*(line[-1] - line[0])) / 0.07)))
                 paving.lip(m, "crack_dirt", fine, -inward, rng, 0.10, 0.02)
     for along in (-0.75, 0.45):                 # feet under the swings, and at the end of the slide
-        x, z, yaw = on_path(garden, 27.5, 4.0, math.pi / 2)
+        x, z, yaw = SWING
         right, ahead = frame(yaw)
         earth(m, x + right[0] * along + ahead[0] * 0.1, z + right[1] * along + ahead[1] * 0.1, 0.52, along * 7)
-    right, ahead = frame(-2.0)
-    earth(m, -15.5 - ahead[0] * 1.05, 9.5 - ahead[1] * 1.05, 0.55, 1.0)
+    x, z, yaw = SLIDE
+    _, ahead = frame(yaw)
+    earth(m, x - ahead[0] * 1.05, z - ahead[1] * 1.05, 0.55, 1.0)
     for path, half in LANES:
         for s, way in zip(off_the_street(path, 0.0), (-1, 1)):
+            if float(street.nearest(*path.at(s)[0])[0]) > WALK + 0.5:
+                continue                    # it ends on another one
             for k, o in enumerate((-0.9, 0.1, 1.0)):
                 earth(m, *path.at(s + way * 0.25, o)[0], 0.75 + 0.15 * (k % 2), rng.uniform(0, 6))
             for _ in range(420):            # carried out by the wheels
@@ -197,40 +203,33 @@ def earth(m, x, z, radius, turn, lift=0.004, material="earth"):
 def lanes():
     """What the cars drive on in the garden: loose stones, ruts, grass that comes back from the sides."""
     stones = [shared(plants.gravel_patch, "gravel_patch_%d" % k, 400 + k, 0.5, (140, 100, 65)[k % 3]) for k in range(6)]
-    jump = lambda s, o: any((-4.6 if j == SANDBOX else -1.7) < s - j < 2.2 and abs(o) < 1.75 for j, _, _ in GARDEN_JUMPS)
-    spill, ruts, pool = Mesh("lane_edges"), Mesh("ruts"), float(detour.nearest(*(np.array(v) for v in street.at(POOL, -8.8)[0]))[1])
-    boards = (pool + DECK[0] - 0.3, pool + DECK[2] + 0.3)
-    bare = {garden: jump, detour: lambda s, o: boards[0] < s < boards[1], trail: lambda s, o: abs(s - BRIDGE) < 2.0}
-    for (path, half), lift, share in zip(LANES, (0.021, 0.029, 0.021), (0.95, 0.75, 0.7)):
-        first, last = off_the_street(path, 0.0, 0.3)
-        for s in np.arange(first, last, 0.5):
-            wide = float(half(s)) - 0.22
-            for o in np.arange(-wide, wide + 0.01, 0.5):
-                x, z = path.at(s, o)[0]
-                if not bare[path](s, o) and rng.random() < share:
-                    put(stones[int(rng.integers(6))], x, z, rng.integers(4) * math.pi / 2 + rng.uniform(-0.2, 0.2), 1.0, "Foliage", lift, flat=(0.25, 0.25))
-        for side in (-1, 1):
-            line = np.array([path.at(s, side * (float(half(s)) + 0.01))[0] for s in np.arange(first + 0.2, last - 0.2, 0.46)])
-            fringe_along(line, -side, drive_edges + front_paths)
-            fine = np.array([path.at(s, side * (float(half(s)) - 0.05))[0] for s in np.arange(first + 0.4, last - 0.4, 0.08)])
-            clear = np.array([all(float(outside(way, *p)) > 0.1 for way in drive_edges + front_paths) for p in fine])
-            cuts = np.flatnonzero(np.diff(np.concatenate([[0], clear, [0]])))
-            for a, b in zip(cuts[::2], cuts[1::2]):
-                if b - a > 5:
-                    paving.lip(spill, "gravel", fine[a:b], side, rng, 0.34, 0.006, surface, 0.012)
-    around = lambda s: 2.35 * math.exp(-((s - SANDBOX + 0.8) / 3.4) ** 4)
-    first, last = off_the_street(garden, 0.0, 0.5)
-    begin, end = off_the_street(detour, 0.0, 0.4)
-    for a, b in ((begin, boards[0]), (boards[1], end)):     # up to the deck, and after it
-        for shift in (-0.42, -0.10, 0.27, 0.55):
-            for track in (-0.13, 0.13):
-                ribbon(ruts, "rut", [(s, shift + 0.10 * math.sin(s * 0.8 + 9 * shift) + track) for s in np.linspace(a, b, int((b - a) / 0.2))], 0.075, 0.034, 0.9, detour)
-    for k in range(6):                      # one car after the other, both wheels
-        a, b = sorted(rng.uniform(first, last, 2))
-        a, b, side, shift = max(first, a - 6), min(last, b + 6), rng.choice([-1, 1]), rng.uniform(-0.45, 0.45)
-        S = np.linspace(a, b, int((b - a) / 0.2))
-        for track in (-0.13, 0.13):
-            ribbon(ruts, "rut", [(s, side * around(s) + shift * (1 - 0.6 * around(s) / 2.35) + 0.16 * math.sin(s * 0.55 + k) + track) for s in S], 0.075, 0.0265, 0.9, garden)
+    spill, ruts, off_paths = Mesh("lane_edges"), Mesh("ruts"), lambda p: on_gravel(*p) < 0.12 and all(float(outside(way, *p)) > 0.1 for way in drive_edges + front_paths)
+    aside_of_the_box = 3.0
+    around = lambda s: aside_of_the_box * math.exp(-((s - SANDBOX + 0.8) / 3.4) ** 4)
+    for (path, half), lift, share in zip(LANES, (0.021, 0.029, 0.021, 0.021, 0.021), (0.95, 0.75, 0.7, 0.7, 0.7)):
+        for first, last in gravel(path, 0.0, 0.3):
+            for s in np.arange(first, last, 0.5):
+                wide = float(half(s)) - 0.22
+                for o in np.arange(-wide, wide + 0.01, 0.5):
+                    if not on_a_jump(path, s, 0.5, 0.6) and not (path is trail and abs(s - BRIDGE) < 2.0) and rng.random() < share:
+                        put(stones[int(rng.integers(6))], *path.at(s, o)[0], rng.integers(4) * math.pi / 2 + rng.uniform(-0.2, 0.2), 1.0, "Foliage", lift, flat=(0.25, 0.25))
+            for side in (-1, 1):
+                line = np.array([path.at(s, side * (float(half(s)) + 0.01))[0] for s in np.arange(first + 0.2, last - 0.2, 0.46)])
+                fringe_along(line, -side, drive_edges + front_paths)
+                fine = np.array([path.at(s, side * (float(half(s)) - 0.05))[0] for s in np.arange(first + 0.4, last - 0.4, 0.08)])
+                cuts = np.flatnonzero(np.diff(np.concatenate([[0], [off_paths(p) for p in fine], [0]])))
+                for a, b in zip(cuts[::2], cuts[1::2]):
+                    if b - a > 5:
+                        paving.lip(spill, "gravel", fine[a:b], side, rng, 0.34, 0.006, surface, 0.012)
+        for first, last in bare(path, 0.0, 0.3):
+            for k in range(0 if path in (trail, walkway, way_home) else 2 + int((last - first) / 14)):      # one car after the other, both wheels
+                a, b = sorted(rng.uniform(first, last, 2))
+                a, b, side, shift = max(first, a - 6), min(last, b + 6), rng.choice([-1, 1]), rng.uniform(-0.45, 0.45)
+                aside = around if path is garden else lambda s: 0.0
+                S = np.linspace(a, b, int((b - a) / 0.2))
+                for track in (-0.13, 0.13):
+                    ribbon(ruts, "rut", [(s, side * aside(s) + shift * (1 - 0.6 * aside(s) / aside_of_the_box) + 0.16 * math.sin(s * 0.55 + k) + track) for s in S], 0.075, lift + 0.0055, 0.9, path)
+    scene.spread("Foliage", spill)
     scene.spread("Foliage", ruts)
 
 
@@ -302,7 +301,7 @@ def doorsteps(plots, world_of):
         x, z = at(-6.6 if centre > 0 else 7.0, 0.75)
         if np.ptp(height(x + np.array([-0.4, 0.4, 0, 0]), z + np.array([0, 0, -0.4, 0.4]))) < 0.12:
             lay(hose, x, z, size=0.2)
-        if k % 4 == 1 and not (plot.side < 0 and works(plot.s)):
+        if k % 4 == 1:
             x, z = at(-8.5 if centre > 0 else 9.5, plot.setback - WALK - 0.75)
             if ground.free(x, z, 0.4):
                 put(box, x, z, plot.yaw, clear=0.7)

@@ -3,8 +3,8 @@ import math
 import cracks
 import numpy as np
 from gltf import Mesh
-from layout import CURB, VERGE, WALK, rough, smooth, street, surface, swell
-from world import frame, scene, unseen
+from layout import CURB, VERGE, WALK, off_the_lanes, rough, smooth, street, surface, swell
+from world import frame, scene, to_the_sidewalk, unseen
 
 SLAB, LIFT = 1.5, 0.006
 raised = []                                 # joints of the sidewalk lifted by a tree, in metres along the rail
@@ -232,20 +232,34 @@ def lip(m, material, line, out, rng, wide=0.07, lift=0.0, level=surface, high=0.
 
 
 def brick_edging(paths):
-    """Bricks on end along the front paths, and a row of them against the sidewalk; none is quite straight."""
-    m, rng = Mesh("brick_edging"), np.random.default_rng(800)
+    """Bricks on end along the front paths and a row of them wherever one stops, at the sidewalk or at a lane; none is quite straight."""
+    m, rng, CLEAR = Mesh("brick_edging"), np.random.default_rng(800), 0.10
     for x, z, yaw, u0, u1, v0, v1 in paths:
         right, ahead = frame(yaw)
+        ground = lambda u, v: (x + right[0] * u + ahead[0] * v, z + right[1] * u + ahead[1] * v)
 
         def brick(u, v, turn, size):
-            px, pz = x + right[0] * u + ahead[0] * v, z + right[1] * u + ahead[1] * v
+            px, pz = ground(u, v)
             with m.at(px, float(surface(px, pz)) + rng.uniform(-0.004, 0.004), pz, yaw + turn + rng.normal(0, 0.035), pitch=rng.normal(0, 0.03), roll=rng.normal(0, 0.03)):
                 w, l = size
                 shade = "brick_edge" if rng.random() < 0.7 else "brick_edge_dark"
                 m.box(shade, (-w, -0.05, -l), (w, 0.026, l))
+
+        def row(at):
+            """Across the path, along the line v = at(u)."""
+            turn = -math.atan(float(at(u1) - at(u0)) / (u1 - u0))
+            for u in np.arange(u0 + 0.045, u1, 0.092 * math.cos(turn)):
+                brick(u, float(at(u)), turn, (0.041, 0.098))
+        end = lambda u: to_the_sidewalk(x, z, yaw, np.atleast_1d(u), v0, v1 + 0.3)[0]
+        across, V = np.linspace(u0, u1, 9), np.arange(v0, max(end(u0), end(u1)), 0.01)
+        away = off_the_lanes(*ground(*np.meshgrid(across, V))) - CLEAR
+        edges = np.diff((away > 0).astype(int), axis=0) != 0
+        for k in range(int(edges.sum(0).min())):                # both sides of a lane that crosses it
+            line = [V[np.flatnonzero(edges[:, i])[k]] for i in range(len(across))]
+            row(lambda u: np.interp(u, across, line))
+        row(lambda u: end(u) - 0.10)
         for u in (u0 - 0.035, u1 + 0.035):
-            for v in np.arange(v0 + 0.06, v1 - 0.02, 0.108):
-                brick(u, v, 0, (0.048, 0.049))
-        for u in np.arange(u0 + 0.045, u1, 0.092):
-            brick(u, v1 - 0.075, 0, (0.041, 0.098))
+            for v in np.arange(v0 + 0.06, end(u) - 0.02, 0.108):
+                if off_the_lanes(*ground(u, v)) > 0.03:
+                    brick(u, v, 0, (0.048, 0.049))
     scene.spread("Foliage", m)

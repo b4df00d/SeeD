@@ -3,8 +3,7 @@ import math
 import numpy as np
 import plants, props, roots
 from gltf import Mesh, UP
-from layout import CURB, DETOUR, GUTTER, ROAD, START, height, street, surface
-from racing import kerb_ramps
+from layout import CURB, GUTTER, START, WORKS, height, street, surface
 from world import EDGE_X, EDGE_Z, frame, ground, kerb_is_whole, kerbside, on_path, on_street, put, rng, scene, shared, verge_is_free
 from yards import KINDS, mailboxes, park
 
@@ -14,8 +13,7 @@ spans = []                                  # (from, to) of the wires
 
 def clear(s, side, gap=1.0):
     """Room to plant something at the kerb."""
-    at_the_works = side < 0 and DETOUR[0][0] + 1 < s < DETOUR[-1][0] - 1
-    return 2 < s < street.length - 2 and not at_the_works and kerb_is_whole(s, side, gap) and verge_is_free(s, side, 0.9) and all(which != side or not -3.4 < s - r < 7.0 for r, which in kerb_ramps)
+    return 2 < s < street.length - 2 and kerb_is_whole(s, side, gap) and verge_is_free(s, side, 0.9)
 
 
 def spot(s, side, gap, reach):
@@ -49,7 +47,7 @@ def verge():
         s = spot(s, side, 0.75, 16)
         color = ("plastic_black", "plastic_white", "plastic_blue")[k % 3]
         on_street(shared(props.mailbox, "mailbox_" + color, color), s, side * (CURB + 0.45), -side * math.pi / 2)
-    lamp, hydrant = shared(props.street_lamp, "street_lamp"), props.hydrant("hydrant")
+    lamp, hydrant = shared(props.street_lamp, "street_lamp"), shared(props.hydrant, "hydrant")
     for side in (1, -1):
         for s in np.arange(18 + 13 * (side > 0), street.length, 26):
             s = spot(s, side, 0.4, 3)
@@ -59,16 +57,16 @@ def verge():
         s = spot(s, -1, 0.4, 12)
         if s:
             on_street(hydrant, s, -CURB - 0.5, math.pi / 2)
-    manhole, drain = props.manhole("manhole"), props.storm_drain("storm_drain")
+    manhole, drain = shared(props.manhole, "manhole"), shared(props.storm_drain, "storm_drain")
     for s in np.arange(24, street.length, 55):
         on_street(manhole, s, 0.6, flat=(0.3, 0.3))
         for side in (1, -1):
             on_street(drain, s + 12, side * (GUTTER - 0.20), side * math.pi / 2, lift=0.004, flat=(0.1, 0.1))
-    on_street(props.stop_sign("stop_sign"), street.length - 9, -CURB - 0.6, math.pi)
+    on_street(shared(props.stop_sign, "stop_sign"), WORKS[0] - 1.4, -CURB - 0.6, math.pi)
 
 
 def wires():
-    plain, transformer = props.power_pole("pole"), props.power_pole("pole_transformer", True)
+    plain, transformer = shared(props.power_pole, "pole"), shared(props.power_pole, "pole_transformer", True)
     m, tops = Mesh("wires"), []
     for k, s in enumerate(s for s in np.arange(4, street.length, 27) if clear(s, -1, 0.5)):
         x, z, yaw = on_path(street, s, -CURB - 1.15)
@@ -85,14 +83,14 @@ def wires():
 def left_out():
     for s, side, car, turn in ((13, -1, 0, 0), (238, -1, 4, 0), (329, -1, 3, 0), (356, -1, 2, math.pi)):      # parked at the kerb, away from the line
         park(car, *on_path(street, s, side * (GUTTER - 1.15), turn))
-    on_street(props.lemonade_stand("lemonade"), 137.5, -6.0, math.pi / 2)
-    on_street(props.bicycle("bicycle", "plastic_blue"), 91, -5.7, 0.3)
-    on_street(props.bicycle("bicycle_red", "plastic_red"), 226, -5.8, 2.6)
+    on_street(shared(props.lemonade_stand, "lemonade"), 138.8, -6.0, math.pi / 2)
+    on_street(shared(props.bicycle, "bicycle", "plastic_blue"), 91, -5.7, 0.3)
+    on_street(shared(props.bicycle, "bicycle_red", "plastic_red"), 226, -5.8, 2.6)
 
 
 def woods():
     """Trees behind the houses close the horizon, then woods on the hills."""
-    pine, cypress = [plants.conifer("pine_%d" % k, k, 8.5 + 2 * k, 2.0 + 0.25 * k) for k in range(3)], plants.cypress("cypress", 4)
+    pine, cypress = [shared(plants.conifer, "pine_%d" % k, k, 8.5 + 2 * k, 2.0 + 0.25 * k) for k in range(3)], shared(plants.cypress, "cypress", 4)
     broad = [shared(plants.tree, name) for name in ("oak", "maple", "honey_locust")]
     spots = []
     for _ in range(12000):

@@ -3,7 +3,7 @@
 #   python bumps.py
 import json, os
 import numpy as np
-from layout import DETOUR, GUTTER, KERB_RAMPS, ROAD, WALK, detour, garden, trail, line_offset, street, surface
+from layout import DETOUR, LEAVES, ROAD, WALK, detour, garden, trail, line_offset, street, surface
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Source", "CricketHollow")
 STEP, TOO_STEEP, REACH = 0.02, 0.03, 0.45       # metres; a rise above TOO_STEEP in one STEP (56 degrees) is a wall
@@ -71,16 +71,14 @@ def even(points):
 
 
 def lines():
-    for name, a, b in (("start", 0, DETOUR[0][0]), ("end", DETOUR[-1][0], street.length)):
+    for name, a, b in (("start", 0, DETOUR[0][0]), ("end", DETOUR[-1][0], LEAVES + 6)):
         S = np.arange(a, b, 0.25)
         yield "racing line, " + name, np.array([street.at(s, line_offset(s))[0] for s in S])
         for o in (-ROAD + 0.4, ROAD - 0.4):
             yield "road %+.1f, %s" % (o, name), np.array([street.at(s, o)[0] for s in S])
-    for name, path, edge in (("garden", garden, 1.2), ("pool lane", detour, 1.2), ("trail", trail, 0.6)):
+    for name, path, edge in (("garden", garden, 1.2), ("drive", detour, 0.9), ("trail", trail, 0.6)):
         for o in (-edge, 0.0, edge):
             yield "%s %+.1f" % (name, o), np.array([path.at(s, o)[0] for s in path.s])
-    for s, side in KERB_RAMPS:
-        yield "kerb ramp %d" % s, np.array([street.at(s + d, side * (GUTTER + 0.45 * d))[0] for d in np.arange(-3, 6, 0.25)])
     for s in range(6, int(street.length), 40):
         yield "across %d" % s, np.array([street.at(s, o)[0] for o in np.arange(-WALK - 2, WALK + 2, 0.1)])
 

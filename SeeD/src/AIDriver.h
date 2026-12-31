@@ -735,16 +735,20 @@ private:
             float pace = learned->Pace(Lap(i));
             profile[i] = maxSpeed * pace * LearnedTrack::LevelShare(pace, level);
         }
-        // a jump is driven at the speed that clears it, whatever the level, and nothing learned on the way there holds the car back from it
-        for (const auto& [index, box] : jumps)
+        // a jump is driven at the speed that clears it, whatever the level, and nothing learned on the way there holds the car back from it:
+        // the ways there first, as one can start on the jump before
+        for (bool onJump : { false, true })
         {
-            float wanted = learned->jumps[index].Best();
-            float approach = tuning.jumpApproachTime * wanted;
-            for (int i = 0; i < n; i++)
+            for (const auto& [index, box] : jumps)
             {
-                float along = TrackGen::Dot(b.pts[i] - box.centre, box.axis);
-                if (along <= box.straightEnd && box.Covers(b.pts[i], b.hws[i], approach) && fabsf(path.ArcAhead(i, box.sample)) < box.end - box.start + approach)
-                    profile[i] = along < box.start ? maxSpeed : std::min(maxSpeed, wanted);
+                float wanted = learned->jumps[index].Best();
+                float approach = tuning.jumpApproachTime * wanted;
+                for (int i = 0; i < n; i++)
+                {
+                    float along = TrackGen::Dot(b.pts[i] - box.centre, box.axis);
+                    if ((along >= box.start) == onJump && along <= box.straightEnd && box.Covers(b.pts[i], b.hws[i], approach) && fabsf(path.ArcAhead(i, box.sample)) < box.end - box.start + approach)
+                        profile[i] = onJump ? std::min(maxSpeed, wanted) : maxSpeed;
+                }
             }
         }
         if (!b.cyclic)
