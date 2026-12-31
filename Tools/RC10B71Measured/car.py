@@ -510,11 +510,11 @@ def rear_tower():
 BATTERY_Y = 10.0
 
 
-def electronics(wireX=47):
+def electronics(wireX=47, batteryY=BATTERY_Y):
     """wireX: how far out the motor wires pass the battery."""
     base = RIDE_HEIGHT + 2.5
     with group("Electronics"):
-        with at(move(0, BATTERY_Y, base)):
+        with at(move(0, batteryY, base)):
             battery()
         with at(frame((-20.5, *MOTOR), (31, *MOTOR), (0, 0, 1))):
             motor()
@@ -538,7 +538,7 @@ def electronics(wireX=47):
         box("Receiver", "ElectronicsBlack", (-18, -35, base + 6.5), (18, 33, 10), 1.2)
         for i in range(4):
             box("Receiver", "Gold", (-24 + i * 4, -45, base + 11.7), (2.6, 7, .4), .1)
-        wires(base, wireX)
+        wires(base, wireX, batteryY - 7)
 
 
 def motor_fan():
@@ -546,9 +546,10 @@ def motor_fan():
         fan()
 
 
-def wires(base, outer):
+def wires(base, outer, front):
+    """front: y where the motor wires come over the front edge of the battery."""
     for i, (x, bend) in enumerate(((3, -4), (8, -1), (13, 2))):
-        tube("Wires", "ElectronicsBlack", [(x, -14, base + 11), (x + bend, -5, base + 14), (x + bend + outer - 15, 3, base + 25),
+        tube("Wires", "ElectronicsBlack", [(x, -14, base + 11), (x + bend, front - 8, base + 14), (x + bend + outer - 15, front, base + 25),
                                            (outer - i * 1.5, 25, base + 25 + i), (outer - 4 - i, 54, base + 24 + i), (30, 70, base + 34),
                                            (16 + i * 4.5, 81.3, base + 39.2)], 1.7, 10, 6)
     tube("Wires", "ElectronicsBlack", [(15, -68, base + 12), (22, -57, base + 6.5), (-6, -54, base + 6.5), (-18, -52, base + 10)], 1.1, 8, 6)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from mathutils import Matrix, Vector
 
 import geometry as g
-from geometry import at, ball, beam, box, circle, cyl, frame, hull, move, plate, ring, rot
+from geometry import at, ball, beam, box, circle, cyl, frame, hull, move, plate, ring, rot, tube
 from hardware import bearing, lock_nut, shock, socket_screw
 
 PUSHROD = 27.8  # ball to ball: two 11.9 mm joints on an M3 grub screw and a 4 mm spacer
@@ -176,7 +176,7 @@ def rails(corners, stations, base):
 
 
 def battery_hold_down(y, railX, railTop, height):
-    """Carbon hooks before and behind the pack, and the two elastic rods stretched over it from rail to rail."""
+    """Carbon hooks before and behind the pack, and the two elastic bands stretched over it, down its sides to the rails."""
     for m in (Matrix.Identity(4), g.MIRROR):
         with at(m):
             for s in (-1, 1):
@@ -186,7 +186,6 @@ def battery_hold_down(y, railX, railTop, height):
                     plate("BatteryStops", "CarbonFibre", hook if s > 0 else hook[::-1], 2.5, [], .25, 1)
                 cyl("BatteryStops", "Aluminium", (railX - 3.4, y + s * 34, railTop - 4), (railX - 3.4, y + s * 34, railTop + .8), 3)
                 socket_screw('B', (railX - 3.4, y + s * 34, railTop + 3.2), (0, 0, 1), 6)
-            cyl("BatteryRods", "NylonBlack", (railX - 1, y, railTop - 2), (railX - 1, y, height - 1), 3, .4)
-            box("BatteryRods", "NylonBlack", (railX - 1, y, height), (6, 17, 5), 1)
     for dy in (-5.5, 5.5):
-        cyl("BatteryRods", "NylonBlack", (-railX + 2, y + dy, height), (railX - 2, y + dy, height), 1.9)
+        path = [(48.8, railTop - 2), (48.8, height - 2), (47, height), (-47, height), (-48.8, height - 2), (-48.8, railTop - 2)]
+        tube("BatteryBands", "NylonBlack", [(x, y + dy, z) for x, z in path], .8)

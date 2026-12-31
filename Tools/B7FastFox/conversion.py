@@ -19,9 +19,10 @@ SHOCK_INVERTED = {"FrontShock": False, "RearShock": False}  # caps on the rails
 PLATE = 2.0
 BASE = car.RIDE_HEIGHT + 2.5  # top of the chassis plate, where the donor's parts stand
 RIDE_HEIGHT = BASE - PLATE
+BATTERY_Y = 1.0
 
 FRONT = Corner("front", fastfox.FRONT, (53.9, -126.5, BASE + 12.6), car.FRONT_SHOCK_BOTTOM, (57, -65.8, BASE + 7.4), car.FRONT_SHOCK)
-REAR = Corner("rear", fastfox.REAR, (55.8, 63.9, BASE + 18.3), car.REAR_SHOCK_BOTTOM, (59, -1.5, BASE + 4.5), car.REAR_SHOCK)
+REAR = Corner("rear", fastfox.REAR, (55.8, 63.9, BASE + 18.3), car.REAR_SHOCK_BOTTOM, (62, -1.5, BASE + 4.5), car.REAR_SHOCK)
 
 CHASSIS_HALF = [(0, 157), (12, 157, 1), (12, 113.5, 2), (21.5, 113), (50.4, 74.5, 3), (50.4, -78.8, 3), (40.5, -115.5),
                 (29.6, -131.5), (15, -134.4), (0, -134.4)]
@@ -53,7 +54,7 @@ def chassis():
             with at(m):
                 fastfox.rails((FRONT, REAR), RAIL, BASE)
                 cyl("Rails", "Aluminium", (33, -105, BASE), (33, -105, 43), 5)
-        fastfox.battery_hold_down(car.BATTERY_Y, 51.5, BASE + 11, BASE + 26)
+        fastfox.battery_hold_down(BATTERY_Y, 51.5, BASE + 11, BASE + 23)
         car.front_brace()
         car.bulkhead()
 
@@ -72,7 +73,7 @@ def kick_up():
 def build():
     chassis()
     car.servo()
-    car.electronics(wireX=38)
+    car.electronics(38, BATTERY_Y)
     car.gearbox()
     with group("RearWing"), at(move(0, car.TOWER_Y - 138, 4)):
         b7.wing_mount()

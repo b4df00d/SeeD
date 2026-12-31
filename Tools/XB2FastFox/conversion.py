@@ -55,7 +55,7 @@ def chassis():
                 with at(move(39.5, 78, BASE + 1)):  # steel ballast under the motor
                     plate("WeightPlate", "Aluminium", pocket(-4, 4, -20, 20, 2), 2, [], .3, 0)
                 car.upper_deck()
-        fastfox.battery_hold_down(6.5, 56, BASE + 11, BASE + 26)
+        fastfox.battery_hold_down(6.5, 56, BASE + 11, BASE + 23)
         car.rear_brace()
         car.front_end()
 
