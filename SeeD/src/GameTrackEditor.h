@@ -419,6 +419,7 @@ private:
 
     void DrawSettings(Components::Track& t)
     {
+        LearningButton();
         if (canvas.target.Has<Components::Name>())
             ImGui::TextUnformatted((const char*)canvas.target.Get<Components::Name>().name);
         if (const TrackGen::Build* b = canvas.preview.get(); b && b->ok)

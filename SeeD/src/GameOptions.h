@@ -30,7 +30,7 @@ public:
     float keySteeringRamp = 0.15f;
 
     float opponents = 0.0f;         // AI cars to race against (RCBuggy::Opponents), a whole number
-    float opponentLevel = 1.15f;    // AIDriver::opponentLevel: 1 is the fastest, higher is slower
+    float opponentLevel = 0.7f;     // AIDriver::opponentLevel: 0 is the fastest, higher is slower
 
     float nextCheckpointOpacity = 0.0f;     // of the green line across the next checkpoint (RCBuggy::LapTimer). 0 is off
 

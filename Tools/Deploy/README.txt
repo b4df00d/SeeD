@@ -138,14 +138,18 @@ AI DRIVER
 ---------
 Press I: the AI drives your car around the track. Press I again to take the
 car back. Options > "AI cars" adds up to 7 opponents, on a track with a start
-line, and "Difficulty" sets how fast they are. Cars pass through each other.
-The AI starts a new track slowly and learns it as it drives: slower before the
-places where it crashed, faster where nothing happened. It crashes a lot in the
-first minutes. What it learned is kept.
-To teach it a track, choose "AI learning" in the main menu: every car starts from
-nothing and learns together. It runs faster than real time, without raytracing,
-when VSync is off. The line on the track shows the speeds: green is flat out,
-blue half, red slowest. Stop with the same button, or I.
+line. "Difficulty" sets how fast they take the corners and how often they make
+a mistake: Easy spoils about every other lap, Expert makes none on purpose. Cars
+pass through each other.
+The AI learns a track by driving it: slower before the places where it crashed,
+faster where nothing happened. On a new track it does so during the first race,
+slowly and with many crashes. Later races only use what it learned. A warning
+stays on screen until the track had a proper learning session.
+To run one, choose "AI learning" in the main menu: every car starts from nothing
+and learns, for 10 minutes of driving or more. The speeds of each car's best lap
+are kept. It runs faster than real time, without raytracing, when VSync is off.
+The line on the track shows the speeds: green is flat out, blue half, red
+slowest. Stop with the same button, or I.
 
 TRACK EDITOR
 ------------
@@ -346,15 +350,19 @@ PILOTE IA
 ---------
 Appuyez sur I : l'IA conduit votre voiture autour de la piste. Appuyez encore
 sur I pour reprendre la voiture. Options > "AI cars" ajoute jusqu'à 7
-adversaires, sur une piste qui a une ligne de départ, et "Difficulty" règle leur
-vitesse. Les voitures passent les unes à travers les autres.
-L'IA commence une nouvelle piste doucement et l'apprend en roulant : moins vite
-avant les endroits où elle a eu un accident, plus vite là où tout s'est bien
-passé. Elle a beaucoup d'accidents les premières minutes. Ce qu'elle a appris
-est gardé.
-Pour lui apprendre une piste, choisissez "AI learning" dans le menu principal :
-toutes les voitures repartent de zéro et apprennent ensemble. C'est plus rapide
-que le temps réel, sans raytracing, quand la VSync est coupée. La ligne sur la
+adversaires, sur une piste qui a une ligne de départ. "Difficulty" règle leur
+vitesse en virage et la fréquence de leurs erreurs : Easy gâche environ un tour
+sur deux, Expert n'en fait aucune exprès. Les voitures passent les unes à travers
+les autres.
+L'IA apprend une piste en y roulant : moins vite avant les endroits où elle a eu
+un accident, plus vite là où tout s'est bien passé. Sur une nouvelle piste, elle
+le fait pendant la première course, doucement et avec beaucoup d'accidents. Les
+courses suivantes utilisent seulement ce qu'elle a appris. Un avertissement reste
+à l'écran tant que la piste n'a pas eu une vraie séance d'apprentissage.
+Pour en lancer une, choisissez "AI learning" dans le menu principal : toutes les
+voitures repartent de zéro et apprennent, pendant 10 minutes de conduite ou plus.
+Les vitesses du meilleur tour de chaque voiture sont gardées.
+C'est plus rapide que le temps réel, sans raytracing, quand la VSync est coupée. La ligne sur la
 piste montre les vitesses : vert à fond, bleu à moitié, rouge le plus lent.
 Arrêtez avec le même bouton, ou I.
 

@@ -15,7 +15,7 @@
 //   -aiFast                     fixed frame time and no vsync: a scripted run takes less time (AIDriver.h)
 //   -aiLearn                    a new learning session, as from the game's menu (AIDriver.h)
 //   -aiForget                   the AI starts with nothing learned of the tracks, and saves nothing (AIDriver.h)
-//   -aiOpponents=n, -aiLevel=x  AI cars to race against and the power on their speeds, over the player's options (GameOptions.h)
+//   -aiOpponents=n, -aiLevel=x  AI cars to race against and their level (0 fastest), over the player's options (GameOptions.h)
 //   -aiSet=name=value,...       the AI driver's tuning at launch, names as in its panel (AIDriver.h)
 struct CommandLine
 {

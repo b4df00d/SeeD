@@ -215,10 +215,10 @@ private:
     static constexpr float fullWidth = columnWidth * 2.0f + columnGap;
     static constexpr float iconWidth = 104.0f;
 
-    // The power on the opponents' speeds (AIDriver.h), by name.
+    // The opponents' level (AIDriver.h), by name.
     static void Level()
     {
-        static constexpr struct { const char* name; float level; } levels[] = { { "Easy", 1.6f }, { "Medium", 1.35f }, { "Hard", 1.15f }, { "Expert", 1.0f } };
+        static constexpr struct { const char* name; float level; } levels[] = { { "Easy", 6.0f }, { "Medium", 2.0f }, { "Hard", 0.7f }, { "Expert", 0.0f } };
         ImGui::SetNextItemWidth(fullWidth);
         int current = 0;
         for (int i = 1; i < IM_ARRAYSIZE(levels); i++)

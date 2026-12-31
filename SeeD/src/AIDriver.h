@@ -23,9 +23,14 @@
 //   learning: every speed is learned, from half the max speed (LearnedTrack), 0..1: less on the way to where the car's rear slid
 //             out, where it hit a wall or left the road, where it had to be reset; more where it held the learned
 //             speed without trouble. Nothing is planned from the track's shape.
+//             Only in a learning session, or in the first run of a car on a track (LearnedTrack::learning), at level 0.
+//             The player is warned until the track had a proper session (AIDriver::Taught).
 //             A jump learns which take-off speeds clear it instead (LearnedTrack::Jump): slower can be worse there.
-//   level:    a slower driver raises each speed, as a fraction of `max speed`, to a power over 1: it loses
-//             the most in the slow corners and nothing at full speed. Jumps keep their speed.
+//   level:    0 drives at the learned speed. A higher one is slower in the corners, down to `slowestShare` of what was
+//             learned there and never less, and keeps its speed flat out and on the jumps (LearnedTrack::LevelShare).
+//   mistakes: the higher the level, the more often a driver makes one. In a corner it turns too little or too much,
+//             then often slows down a little while it corrects; on a straight it goes too fast or too slow for a moment.
+//             A car that is learning makes none.
 //   jumps:    from `jump approach time` x speed (at least `jump approach` metres) before a jump, pursue the jump's own axis instead of the
 //             centerline, over its footprint too, and hold the wheels straight while airborne: a jump
 //             is taken straight on. On the ground, `jump heading` also turns the car to face the axis.
@@ -64,9 +69,10 @@ struct AITuning
     float jumpHeading = 1.0f;       // steering per radian between the car's heading and a jump's axis
     float throttleRamp = 0.3f;      // s from 0 to full throttle at full lock, scaled down with the steering
     float tractionSlip = 1.5f;      // x the tire's peak slip ratio: a driven wheel spinning past it cuts the throttle
+    float mistakes = 0.0133f;       // per second and level of the opponents: Expert, level 0, makes none
 
     struct Setting { const char* name; float* value; float min, max; const char* format; };
-    const Setting settings[16] = {
+    const Setting settings[17] = {
         { "max speed", &maxSpeed, 1.0f, 30.0f, "%.1f m/s" },
         { "braking", &brakeDecel, 0.1f, 3.0f, "%.2f g" },
         { "jump approach", &jumpApproach, 0.0f, 5.0f, "%.2f m" },
@@ -83,6 +89,7 @@ struct AITuning
         { "coast margin", &coastMargin, 0.0f, 5.0f, "%.1f m/s" },
         { "throttle ramp", &throttleRamp, 0.0f, 1.0f, "%.2f s" },
         { "traction slip", &tractionSlip, 0.5f, 10.0f, "%.2f x peak" },
+        { "mistakes", &mistakes, 0.0f, 0.5f, "%.4f /s" },
     };
 
     AITuning() {}
@@ -109,20 +116,10 @@ struct AITuning
     }
 };
 
-// What the AI knows of one track with one car: at points evenly spread along the lap, the speed it may
-// carry there, 0..1 of the max speed. Kept in <project>\AILearned, a text file per car and
-// track shape. Every AI driving that car on that track learns into the same one.
-// `lap` is a place on the centerline, 0..1 along its samples.
-struct LearnedTrack
+// The speeds along a track and over its jumps.
+struct LearnedSpeeds
 {
     static constexpr int pointCount = 64;
-    static constexpr float slowest = 0.15f;
-    static constexpr float lowestCarried = 0.5f;    // x the learned pace: a car slower than that was held up, not driving to it
-    static constexpr float ceilingCut = 0.3f;       // of the cut, off the speed that led to trouble: the new ceiling
-    static constexpr float knownLead = 0.5f;        // of the slowed way to a crash: the part nearest to it, where the ceiling comes down too
-    static constexpr float comeBack = 0.3f;         // of the way back to the ceiling, per clean pass
-    static constexpr float step = 0.003f;           // over the ceiling
-
     struct Point
     {
         float pace = 0.5f;              // slowest..1: starts careful, and clean passes speed it up quickly until the first trouble
@@ -183,9 +180,34 @@ struct LearnedTrack
         }
     };
     Jump jumps[TRACK_MAX_JUMPS];
+};
+
+// What the AI knows of one track with one car: at points evenly spread along the lap, the speed it may
+// carry there, 0..1 of the max speed. Kept in <project>\AILearned, a text file per car and
+// track shape. Every AI driving that car on that track learns into the same one.
+// `lap` is a place on the centerline, 0..1 along its samples.
+struct LearnedTrack : LearnedSpeeds
+{
+    static constexpr float slowest = 0.15f;
+    static constexpr float lowestCarried = 0.5f;    // x the learned pace: a car slower than that was held up, not driving to it
+    static constexpr float ceilingCut = 0.3f;       // of the cut, off the speed that led to trouble: the new ceiling
+    static constexpr float knownLead = 0.5f;        // of the slowed way to a crash: the part nearest to it, where the ceiling comes down too
+    static constexpr float firstLaps = 5.0f;        // driven by a car learning on its own: races do not change it any more
+    static constexpr float comeBack = 0.3f;         // of the way back to the ceiling, per clean pass
+    static constexpr float step = 0.003f;           // over the ceiling
+    static constexpr float slowestShare = 0.6f;     // of the learned pace, what the slowest driver keeps in the slowest corner
+
+    // What a driver of `level` keeps of the learned pace: all of it flat out or at level 0.
+    static float LevelShare(float pace, float level) { return slowestShare + (1.0f - slowestShare) * powf(pace, level); }
+
+    LearnedSpeeds best;                 // those the fastest lap was driven at: what is kept of the learning
+    float bestLap = FLT_MAX;            // s, while learning
     std::string file;
     uint64_t track = 0;                 // its shape
     bool changed = false;
+    float laps = 0.0f;                  // driven while learning
+    bool taught = false;                // by a proper learning session
+    bool learning = true;               // for this run: it knew too little when it was loaded
 
     // Between the two points around `lap`.
     float Pace(float lap) const
@@ -205,7 +227,7 @@ struct LearnedTrack
     // caused it was carried in from before. The far part of it comes back to its speed in a few laps, the near part remembers.
     // `carried`: the pace the car had at each point. The cut is from there when it was under the learned one,
     // which on a straight is often more than the motor can do.
-    void Slow(float lap, float lead, int dir, float cut, float level, const float (&carried)[pointCount])
+    void Slow(float lap, float lead, int dir, float cut, const float (&carried)[pointCount])
     {
         for (int i = 0; i < pointCount; i++)
         {
@@ -215,10 +237,9 @@ struct LearnedTrack
             if (slowed <= 0.0f)
                 continue;
             Point& p = points[i];
-            float ownShare = powf(p.pace, level - 1.0f);     // it crashed at the speed of its level, not at the learned one
             float held = std::max(carried[i], lowestCarried * p.pace);
             p.pace = std::max(slowest, p.pace + (std::min(held, p.pace) * (1.0f - cut) - p.pace) * slowed);
-            p.ceiling = std::max(p.pace, (p.ceiling + (std::min(held, p.ceiling) * (1.0f - ceilingCut * cut) - p.ceiling) * known) * (1.0f + (ownShare - 1.0f) * slowed));
+            p.ceiling = std::max(p.pace, p.ceiling + (std::min(held, p.ceiling) * (1.0f - ceilingCut * cut) - p.ceiling) * known);
             p.calm *= 1.0f - 0.5f * known;
             if (slowed > 0.5f)
                 p.clean = 0;
@@ -227,14 +248,12 @@ struct LearnedTrack
     }
 
     // A pass without trouble: most of the way back to the ceiling in a few laps, then over it in steps
-    // that grow with each clean pass in a row, smaller where there was trouble often. Only a pass at the
-    // learned speed itself (`full`), not at a slower driver's, tells that there may be more.
-    void Raise(int point, bool full)
+    // that grow with each clean pass in a row, smaller where there was trouble often.
+    void Raise(int point)
     {
         Point& p = points[point];
-        p.clean += full;
-        float over = full ? step * p.calm * (float)p.clean : 0.0f;
-        p.pace = std::min(1.0f, p.pace + std::max(comeBack * (p.ceiling - p.pace), over));
+        p.clean++;
+        p.pace = std::min(1.0f, p.pace + std::max(comeBack * (p.ceiling - p.pace), step * p.calm * (float)p.clean));
         p.ceiling = std::max(p.ceiling, p.pace);
         changed = true;
     }
@@ -250,6 +269,9 @@ struct LearnedTrack
         for (Jump& jump : jumps)
             for (int v = 0; v < Jump::speedCount; v++)
                 in >> jump.clean[v] >> jump.crashed[v];
+        if (!(in >> laps >> taught))
+            laps = firstLaps;       // a file from before they were written
+        learning = laps < firstLaps;
         return true;
     }
 
@@ -261,14 +283,16 @@ struct LearnedTrack
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
         std::ofstream out(file);
-        for (const Point& p : points)
+        const LearnedSpeeds& kept = bestLap < FLT_MAX ? best : *this;
+        for (const Point& p : kept.points)
             out << p.pace << " " << p.ceiling << " " << p.calm << " " << p.clean << "\n";
-        for (const Jump& jump : jumps)
+        for (const Jump& jump : kept.jumps)
         {
             for (int v = 0; v < Jump::speedCount; v++)
                 out << jump.clean[v] << " " << jump.crashed[v] << " ";
             out << "\n";
         }
+        out << laps << " " << taught << "\n";
         if (!out)
             IOs::Log("AI driver: cannot write {}", file);
     }
@@ -277,7 +301,10 @@ struct LearnedTrack
     {
         std::fill(std::begin(points), std::end(points), Point());
         std::fill(std::begin(jumps), std::end(jumps), Jump());
-        changed = true;
+        laps = 0.0f;
+        bestLap = FLT_MAX;
+        taught = false;
+        learning = changed = true;
     }
 };
 
@@ -287,9 +314,15 @@ class AICar
 public:
     World::Entity vehicle;
     std::string name;
-    float level = 1.0f;             // the power on its speeds: 1 as fast as it learned to, higher is slower
+    float level = 0.0f;             // 0 as fast as it learned to, higher is slower
+    float clumsiness = 0.0f;        // x the rate of mistakes
+    std::minstd_rand random;        // of its mistakes
     bool playerCar = false;         // R and the pad reset it
     LearnedTrack* learned = nullptr;
+    bool learning = false;          // it changes what is learned, else it only drives by it
+    LearnedSpeeds lapSpeeds;        // when it started its lap: learning only changes a place once the car is past it
+    double lapStart = -1.0;         // on the lap timer, -1: not looked at yet
+    uint laps = 0;                  // timed
     TrackPath path;                 // of the last Drive
 
     // readouts
@@ -298,7 +331,7 @@ public:
     const char* status = "";
     uint slides = 0, walls = 0, resets = 0;
     uint incidents = 0;             // troubles, those that follow from one another counted once
-    std::string event;              // the last trouble, for the log; emptied by its reader
+    std::string event;              // the troubles and mistakes of the last Drive, for the log
 
     // Reads the car and the track, writes the car's inputs and what it learns.
     void Drive(const AITuning& tuning, float dt)
@@ -339,13 +372,15 @@ public:
                 Trouble(crash, crashCut);
             driver.ResetVehicle(vehicle, crash != nullptr);
             passes.clear();
-            nearest = lastPoint = jumping = -1;
+            nearest = lastPoint = jumping = lastSample = -1;
             sinceTrouble = troubleGap;
             sinceReset = 0.0f;
             resets++;
             return Idle("reset");
         }
 
+        MakeMistakes(tuning.mistakes * clumsiness * dt);
+        sinceMistake += dt;
         FollowJump(*rt, car, dt);
         Learn(*rt, position, float4x4(normalize(rotation))[1].y, dt);
 
@@ -379,6 +414,13 @@ public:
             : std::clamp(Pursue(tuning, car, heading, target) + tuning.centering * offLine + tuning.jumpHeading * headingError, -1.0f, 1.0f);
 
         targetSpeed = LowestAhead(tuning.speedPreview * fabsf(speed));
+        if (!onJump && sinceMistake < mistakeTime)
+        {
+            steering = std::clamp(steering * steeringError, -1.0f, 1.0f);
+            targetSpeed = std::min(maxSpeed, targetSpeed * speedError);
+        }
+        else if (!onJump && sinceMistake < mistakeTime + correctionTime)
+            targetSpeed *= correctionSpeed;
         float over = speed - targetSpeed;
         float demand = over <= 0.0f ? std::min(1.0f, targetSpeed / TopSpeed(rt->P) - tuning.speedGain * over)
             : over < tuning.coastMargin || speed < 0.5f ? 0.0f    // coast; never reverse
@@ -467,17 +509,48 @@ private:
     // A car still getting back up to speed was not driving to the asked one: only its own speed is to judge.
     void JumpEnded(int jump, float cleanShare, float crashShare)
     {
-        learned->jumps[jump].Tried(takeOff, askedTakeOff < 0.0f ? takeOff : askedTakeOff, cleanShare, crashShare);
-        learned->changed = true;
+        if (learning)
+        {
+            learned->jumps[jump].Tried(takeOff, askedTakeOff < 0.0f ? takeOff : askedTakeOff, cleanShare, crashShare);
+            learned->changed = true;
+        }
         if (crashShare > 0.0f)
             event += std::format("{}after jump {} taken at {:.1f} m/s", event.empty() ? "" : ", ", jump, takeOff);
+    }
+
+    // ---- mistakes
+    static constexpr float mistakeTime = 1.0f;      // s
+    static constexpr float correctionTime = 1.5f;   // s after it
+    static constexpr float mistakeWake = 2.0f;      // s after it: trouble still comes from it
+    static constexpr float cornerSteering = 0.2f;   // turning more than that: a mistake is one of steering
+    float sinceMistake = FLT_MAX;
+    float steeringError = 1.0f;         // x the steering
+    float speedError = 1.0f;            // x the target speed
+    float correctionSpeed = 1.0f;       // x the target speed, while correcting
+    float Random(float from, float to) { return std::uniform_real_distribution<float>(from, to)(random); }
+    bool Mistaken() const { return sinceMistake < mistakeTime + mistakeWake; }
+
+    void MakeMistakes(float chance)
+    {
+        if (Mistaken() || !upToSpeed || jumping >= 0 || Random(0.0f, 1.0f) >= chance)
+            return;
+        sinceMistake = 0.0f;
+        steeringError = speedError = correctionSpeed = 1.0f;
+        bool less = Random(0.0f, 1.0f) < 0.5f, careful = Random(0.0f, 1.0f) < 0.75f;
+        if (fabsf(steering) < cornerSteering)
+            speedError = less ? Random(0.4f, 0.7f) : Random(1.4f, 1.8f);
+        else
+        {
+            steeringError = less ? Random(0.0f, 0.5f) : Random(1.7f, 2.5f);
+            correctionSpeed = careful ? 0.6f : 1.0f;
+        }
+        event += std::format("{}mistake at {:.1f} m: speed x{:.2f}, steering x{:.2f}", event.empty() ? "" : ", ", arc, speedError, steeringError);
     }
 
     // ---- learning
     int lastPoint = -1;                 // the learned point the car is at
     bool pointHeld = false;             // the car reached the speed it wanted around it
-    bool pointFull = false;             // and the learned speed itself, which a slower level does not want
-    struct Pass { int point; bool full; float age = 0.0f; };
+    struct Pass { int point; float age = 0.0f; };
     std::deque<Pass> passes;            // the places just driven at the wanted speed, oldest first, until provenTime or trouble
     float carried[LearnedTrack::pointCount] = {};   // the pace it had at each point, the last time
     float approachSpeed = 0.0f;         // m/s, the highest of the last moments: a car that lost it is already slower
@@ -486,6 +559,7 @@ private:
     float troubleArc = 0.0f, troubleCut = 0.0f;
     bool blamed = false;                // on the speed: something to learn
     float sinceReset = 0.0f;
+    int lastSample = -1;
     bool upToSpeed = false;             // since the last incident: before that, no speed is to blame for the next one
     float3 lastPosition = float3(0, 0, 0);
 
@@ -527,31 +601,34 @@ private:
             Trouble(rt.hitWall ? "wall" : "off the road", wallCut);
         else if (travel > slideSpeed && RearLost(rt))
             Trouble("slide", slideCut);
+        if (!learning)
+            return;
+
+        if (lastSample >= 0)
+            learned->laps += path.ArcAhead(lastSample, nearest) / (path.SampleCount() * path.build->ds);
+        lastSample = nearest;
 
         int point = LearnedTrack::PointAt(Lap(nearest));
         if (point != lastPoint)
         {
             if (lastPoint >= 0 && pointHeld)
-                passes.push_back({ lastPoint, pointFull });
+                passes.push_back({ lastPoint });
             lastPoint = point;
             carried[point] = travel / maxSpeed;
-            pointHeld = pointFull = false;
+            pointHeld = false;
         }
         // Flat out the motor sets the speed: nothing more to learn there.
         float pace = learned->Pace(Lap(nearest));
         if (sinceTrouble < troubleGap)
-            pointHeld = pointFull = false;
+            pointHeld = false;
         else if (pace < 0.99f)
-        {
-            pointHeld = pointHeld || speed > heldSpeed * maxSpeed * powf(pace, level);
-            pointFull = pointFull || speed > heldSpeed * maxSpeed * pace;
-        }
+            pointHeld = pointHeld || speed > heldSpeed * maxSpeed * pace;
 
         for (Pass& pass : passes)
             pass.age += dt;
         while (!passes.empty() && passes.front().age >= provenTime)
         {
-            learned->Raise(passes.front().point, passes.front().full);
+            learned->Raise(passes.front().point);
             passes.pop_front();
         }
     }
@@ -583,14 +660,14 @@ private:
         troubleCut = cut;
         slides += cut == slideCut;
         walls += cut == wallCut;
-        event += std::format("{}{} at {:.1f} m{}", event.empty() ? "" : ", ", why, arc, blamed ? "" : " getting back up to speed");
+        event += std::format("{}{} at {:.1f} m{}", event.empty() ? "" : ", ", why, arc, Mistaken() ? " by mistake" : blamed ? "" : " getting back up to speed");
         if (troubleJump >= 0)
             return JumpEnded(troubleJump, 0.0f, more / crashCut);
-        if (!blamed)
+        if (!learning || !blamed)
             return;
         int sample = std::min((int)(troubleArc / path.build->ds), path.SampleCount() - 1);
         float lead = std::max(minLead, leadTime * approachSpeed);
-        learned->Slow(Lap(sample), std::min(lead / (path.SampleCount() * path.build->ds), 0.5f), path.dir, more, level, carried);
+        learned->Slow(Lap(sample), std::min(lead / (path.SampleCount() * path.build->ds), 0.5f), path.dir, more, carried);
     }
 
     // The throttle ceiling: down while a driven wheel on the ground spins past tractionSlip x the
@@ -643,7 +720,7 @@ private:
         return lowest;
     }
 
-    // Per sample: the learned share of the max speed, to the power of the level, then a backward pass
+    // Per sample: the learned share of the max speed, as this driver's level drives it, then a backward pass
     // (against the driving direction) so each sample is slow enough to brake down to the next one: v^2 <= v_next^2 + 2 a ds. Twice around a closed track.
     float maxSpeed = 1.0f;              // m/s, the tuning's, of the last profile
     void BuildProfile(const AITuning& tuning)
@@ -654,7 +731,10 @@ private:
         maxSpeed = tuning.maxSpeed;
         profile.resize(n);
         for (int i = 0; i < n; i++)
-            profile[i] = maxSpeed * std::max(LearnedTrack::slowest, powf(learned->Pace(Lap(i)), level));
+        {
+            float pace = learned->Pace(Lap(i));
+            profile[i] = maxSpeed * pace * LearnedTrack::LevelShare(pace, level);
+        }
         // a jump is driven at the speed that clears it, whatever the level, and nothing learned on the way there holds the car back from it
         for (const auto& [index, box] : jumps)
         {
@@ -696,7 +776,7 @@ public:
     AIDriver(Engine& engine, std::vector<SystemBase*> runAfter) : SystemBase(engine, Systems::SystemTypeId<AIDriver>(), runAfter) {}
 
     AITuning tuning;                // of every AI, shown in the panel
-    float opponentLevel = 1.0f;     // AICar::level of the first opponent, the next ones are a little slower. Set by the player's options (GameOptions.h)
+    float opponentLevel = 0.0f;     // AICar::level of the first opponent, the next ones are a little slower. Set by the player's options (GameOptions.h)
     bool driving = false;           // the player's car too
 
     // A learning session: every car the project has, the player's too, learns the track from nothing, at full level.
@@ -710,9 +790,13 @@ public:
         uint lapsBefore = 0;                // the lap timer's count last frame: its Reset button starts it again
         uint laps = 0;
         float best = 0.0f;                  // s, 0: no lap yet
+        bool Proper() const { return driven >= 60.0f * properMinutes; }
     };
+    static constexpr int properMinutes = 10;    // of driving: after that the speeds hardly change
     Session session;
     static constexpr const char* learningTooltip = "Plays, with every car learning this track from nothing. With vsync off it runs faster than real time, without raytracing.";
+
+    static constexpr const char* untaught = "The AI had no proper learning session on this track";
 
     // What is missing to learn here, null when nothing is.
     const char* MissingToLearn()
@@ -725,6 +809,34 @@ public:
         PhysicsGetWorldPose(car, position, rotation);
         TrackPath path;
         return path.Find(position, float3(0, 0, 1)) ? nullptr : "There is no track in this scene.";
+    }
+
+    // The track the player's car is on had a proper learning session, with any car.
+    bool Taught()
+    {
+        World::Entity car = world.GetSystem<RCBuggy::Driver>().FindVehicle(&world);
+        if (!car.IsValid())
+            return false;
+        float3 position;
+        quaternion rotation;
+        PhysicsGetWorldPose(car, position, rotation);
+        TrackPath path;
+        if (!path.Find(position, float3(0, 0, 1)))
+            return false;
+        uint64_t track = ShapeOf(*path.build);
+        if (track == lookedUpTrack)
+            return lookedUpTaught;
+        lookedUpTrack = track;
+        lookedUpTaught = false;
+        std::error_code missing;
+        for (auto& entry : std::filesystem::directory_iterator((std::string)project.SceneAbs("AILearned"), missing))
+        {
+            LearnedTrack learned;
+            learned.file = entry.path().string();
+            if (learned.file.ends_with(std::format(" {:016x}.txt", track)) && learned.Load())
+                lookedUpTaught = lookedUpTaught || learned.taught;
+        }
+        return lookedUpTaught;
     }
 
     void StartLearning()
@@ -750,12 +862,13 @@ public:
         session.on = false;
         RunFast(false);
         if (session.laps > 0)
-            SaveLearned();
-        else
         {
-            learnedTracks.clear();
-            cars.clear();
+            for (auto& [file, learned] : learnedTracks)
+                learned.taught = session.Proper();
+            SaveLearned();
         }
+        learnedTracks.clear();
+        cars.clear();
         if (driving)
             TakeOver(world.GetSystem<RCBuggy::Driver>(), false);
     }
@@ -785,6 +898,7 @@ public:
         SystemBase::Stop();
         StopLearning();
         SaveLearned();
+        learnedTracks.clear();      // the first run on a track ends here
         cars.clear();
     }
 
@@ -814,7 +928,11 @@ public:
         for (AICar& car : cars)
         {
             car.learned = LearnedFor(car);
+            car.learning = session.on || (car.learned && car.learned->learning);
+            car.event.clear();
             car.Drive(tuning, dt);
+            if (car.learning)
+                KeepBestLap(car);
         }
         playerHandedOver = {};
         RunFast(session.on && !gpu.features.vSync);
@@ -825,7 +943,7 @@ public:
     }
 
 private:
-    static constexpr float levelStep = 0.03f;   // between one opponent and the next: they spread out
+    static constexpr float levelStep = 0.1f;    // between one opponent and the next: they spread out
 
     std::vector<AICar> cars;
     std::map<std::string, LearnedTrack> learnedTracks;     // by file; the cars point into it
@@ -859,6 +977,23 @@ private:
         for (auto& [id, car] : world.GetSystem<RCBuggy::LapTimer>().cars)
             laps += car.count;
         return laps;
+    }
+
+    void KeepBestLap(AICar& car)
+    {
+        auto& timed = world.GetSystem<RCBuggy::LapTimer>().cars;
+        auto found = timed.find(car.vehicle.id);
+        if (found == timed.end() || !car.learned || found->second.lapStart == car.lapStart)
+            return;
+        const RCBuggy::LapTimer::CarLaps& laps = found->second;
+        if (car.lapStart >= 0.0 && laps.count > car.laps && laps.laps.front() < car.learned->bestLap)
+        {
+            car.learned->bestLap = (float)laps.laps.front();
+            car.learned->best = car.lapSpeeds;
+        }
+        car.laps = laps.count;
+        car.lapStart = laps.lapStart;
+        car.lapSpeeds = *car.learned;
     }
 
     void FollowSession(float dt)
@@ -897,6 +1032,7 @@ private:
                 return car;
         AICar car;
         car.vehicle = vehicle;
+        car.random.seed(vehicle.id + 1);       // each its own mistakes
         cars.push_back(car);
         return cars.back();
     }
@@ -921,21 +1057,31 @@ private:
         {
             AICar& car = Take(opponents[i].car);
             car.name = opponents[i].name.c_str();
-            car.level = session.on ? 1.0f : opponentLevel + levelStep * i;
+            car.level = car.learning ? 0.0f : opponentLevel + levelStep * i;
+            car.clumsiness = car.learning ? 0.0f : opponentLevel;
         }
     }
 
     // ---- what was learned
+    uint64_t lookedUpTrack = 0;     // the last answer of Taught
+    bool lookedUpTaught = false;
+
+    // Another track, or an edited one, is learned from the start.
+    static uint64_t ShapeOf(const TrackGen::Build& build)
+    {
+        uint64_t hash = 14695981039346656037ull;
+        for (const TrackGen::V2& p : build.pts)
+            for (float v : { p.x, p.y })
+                hash = (hash ^ (uint64_t)(int64_t)lroundf(v * 1000.0f)) * 1099511628211ull;
+        return hash;
+    }
+
     // The learned track of the car's own path (its last Drive), read from its file the first time.
     LearnedTrack* LearnedFor(const AICar& car)
     {
         if (!car.path.build)
             return nullptr;
-        // the shape of the track: another track, or an edited one, is learned from the start
-        uint64_t hash = 14695981039346656037ull;
-        for (const TrackGen::V2& p : car.path.build->pts)
-            for (float v : { p.x, p.y })
-                hash = (hash ^ (uint64_t)(int64_t)lroundf(v * 1000.0f)) * 1099511628211ull;
+        uint64_t hash = ShapeOf(*car.path.build);
         std::string file = (std::string)project.SceneAbs("AILearned\\") + std::format("{} {:016x}.txt", car.name, hash);
         auto [entry, isNew] = learnedTracks.try_emplace(file);
         LearnedTrack& learned = entry->second;
@@ -948,8 +1094,7 @@ private:
             for (auto& [otherFile, other] : learnedTracks)
                 if (!known && &other != &learned && other.track == hash)
                 {
-                    std::copy(std::begin(other.points), std::end(other.points), learned.points);
-                    std::copy(std::begin(other.jumps), std::end(other.jumps), learned.jumps);
+                    (LearnedSpeeds&)learned = other;
                     known = true;
                 }
         }
@@ -958,6 +1103,7 @@ private:
 
     void SaveLearned()
     {
+        lookedUpTrack = 0;
         if (!commandLine.Has("aiForget"))
             for (auto& [file, learned] : learnedTracks)
                 learned.Save();
@@ -984,6 +1130,8 @@ private:
         {
             launchLog.open("..\\..\\aiDrive.txt");
             editorState.show = false;
+            if (!Taught())
+                Log("{}", untaught);
         }
         driven += dt;
         auto& laps = world.GetSystem<RCBuggy::LapTimer>().cars;
@@ -992,7 +1140,6 @@ private:
             std::string who = car.name + (car.playerCar ? " (player)" : "");
             if (!car.event.empty())
                 Log("{:6.1f} s {}: {}", driven, who, car.event);
-            car.event.clear();
             auto timed = laps.find(car.vehicle.id);
             uint count = timed != laps.end() ? timed->second.count : 0;
             uint& seen = reported[car.vehicle.id].laps;
@@ -1027,9 +1174,10 @@ public:
     {
         if (ai.session.on && !ai.cars.empty())
             DrawLearned(ai.cars.front());
-        for (AICar& car : ai.cars)
-            if (car.playerCar)
-                DrawPanel(car);
+        DrawWarning();
+        auto player = std::find_if(ai.cars.begin(), ai.cars.end(), [](const AICar& car) { return car.playerCar; });
+        if (player != ai.cars.end())
+            DrawPanel(*player);     // may stop the session, which empties ai.cars
     }
 
 private:
@@ -1056,6 +1204,24 @@ private:
             DrawWorldLine(path.PointToWorld(path.build->pts[i], i) + float3(0, height, 0), path.PointToWorld(path.build->pts[next % n], next % n) + float3(0, height, 0),
                 PaceColor(car.learned->Pace((float)i / n)), 4.0f);
         }
+    }
+
+    // Racing on a track that had no proper learning session.
+    void DrawWarning()
+    {
+        if (ai.session.on || ai.cars.empty() || ai.Taught())
+            return;
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 24.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        if (ImGui::Begin("AI warning##game", nullptr, GameWindow::baseFlags | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoInputs))
+        {
+            bool font = GameStyle::PushFont(GameStyle::fontSmall, 1.25f);
+            bool learning = std::any_of(ai.cars.begin(), ai.cars.end(), [](const AICar& car) { return car.learning; });
+            ImGui::TextColored(GameStyle::gold, "%s", AIDriver::untaught);
+            ImGui::TextColored(GameStyle::dim, learning ? "The cars learn it during this first run. Main menu > AI learning does it properly." : "Main menu > AI learning does it properly.");
+            GameStyle::PopFont(font);
+        }
+        ImGui::End();
     }
 
     void DrawPanel(AICar& car)
@@ -1085,6 +1251,8 @@ private:
         ImGui::Text("%d min %02d s driven, at %.1f x real time", seconds / 60, seconds % 60, engineTime.deltaSeconds * ImGui::GetIO().Framerate);
         if (gpu.features.vSync)
             ImGui::TextColored(GameStyle::dim, "Faster with vsync off");
+        if (!session.Proper())
+            ImGui::TextColored(GameStyle::dim, "A proper session takes %d min of driving", AIDriver::properMinutes);
         if (session.laps > 0)
             ImGui::Text("%u laps, best %.2f s", session.laps, session.best);
         else
@@ -1098,7 +1266,7 @@ private:
             ImGui::TextColored(GameStyle::dim, "after the first minute");
         if (ImGui::Button("Stop learning"))
             ai.StopLearning();
-        ImGui::SetItemTooltip("%s", session.laps > 0 ? "Keeps what was learned." : "No lap yet: what the AI knew before is kept.");
+        ImGui::SetItemTooltip("%s", session.laps > 0 ? "Keeps the speeds of each car's best lap." : "No lap yet: what the AI knew before is kept.");
     }
 
     void DrawDriving(AICar& car)
@@ -1138,5 +1306,10 @@ void LearningButton()
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", missing ? missing : AIDriver::learningTooltip);
+    if (missing || ai.Taught())
+        return;
+    ImGui::PushStyleColor(ImGuiCol_Text, GameStyle::gold);
+    ImGui::TextWrapped("%s", AIDriver::untaught);
+    ImGui::PopStyleColor();
 }
 }
